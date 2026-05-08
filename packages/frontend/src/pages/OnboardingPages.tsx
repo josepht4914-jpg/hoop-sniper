@@ -13,6 +13,7 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "@clerk/clerk-react";
 import { Logo } from "../components/Logo";
+import { track } from "../lib/analytics";
 
 export function OnboardingSuccessPage() {
   const { getToken } = useAuth();
@@ -26,6 +27,11 @@ export function OnboardingSuccessPage() {
       setStatus("error");
       return;
     }
+    // Fire once when the user lands on the success page with a valid
+    // session_id from Stripe. The actual subscription is confirmed by
+    // the polling loop below, but this is the moment that maps to
+    // "the customer paid" from the user's perspective.
+    track("subscribe_completed");
     let cancelled = false;
     (async () => {
       // Wait briefly for Clerk session to be ready (same race we hit

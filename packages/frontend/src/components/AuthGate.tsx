@@ -10,6 +10,7 @@
 import { ReactNode, useEffect, useRef, useState } from "react";
 import { useAuth } from "@clerk/clerk-react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { track } from "../lib/analytics";
 
 interface SubscriptionState {
   hasAccess: boolean;
@@ -229,6 +230,7 @@ function PaywallScreen({
   async function startCheckout() {
     setLoading(true);
     setError(null);
+    track("subscribe_clicked", { source: "paywall" });
     try {
       const token = await getToken();
       const res = await fetch(

@@ -20,6 +20,7 @@ import {
 } from "../api";
 import { DocumentHead } from "../components/DocumentHead";
 import { useTheme } from "../hooks/useTheme";
+import { track } from "../lib/analytics";
 
 // Primary team colors — official NBA brand colors, tuned slightly for
 // readability on a white background (a few hex codes bumped a touch darker).
@@ -559,6 +560,11 @@ function TeamRow({
 
 export function GameMatchupPage() {
   const { id } = useParams<{ id: string }>();
+  // Track once per game-id mount. id-keyed so navigating between
+  // games re-fires the event but a re-render with the same id doesn't.
+  useEffect(() => {
+    if (id) track("pick_viewed", { gameId: id });
+  }, [id]);
   const [data, setData] = useState<MatchupFullResponse["data"] | null>(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);

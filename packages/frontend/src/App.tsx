@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { BrowserRouter, Routes, Route, NavLink, useLocation } from "react-router-dom";
 import { ClerkProvider, UserButton } from "@clerk/clerk-react";
+import { Analytics } from "@vercel/analytics/react";
+import { SpeedInsights } from "@vercel/speed-insights/react";
 import { PlayersPage } from "./pages/PlayersPage";
 import { PlayerPage } from "./pages/PlayerPage";
 import { MatchupExplorer } from "./pages/MatchupExplorer";
@@ -265,6 +267,14 @@ export function App() {
               <AppRoutes />
             </AuthGate>
           </ErrorBoundary>
+          {/* Vercel Analytics — auto pageviews + custom events via
+              src/lib/analytics.ts. No-op outside Vercel (local dev /
+              non-Vercel hosts) so the dashboard stays clean. */}
+          <Analytics />
+          {/* Vercel Speed Insights — real-user Core Web Vitals (LCP,
+              CLS, INP) reported to the project's Speed Insights tab.
+              Same no-op-outside-Vercel behavior. */}
+          <SpeedInsights />
         </BrowserRouter>
       </ThemeProvider>
     </ClerkProvider>

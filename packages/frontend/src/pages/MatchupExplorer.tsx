@@ -4,8 +4,13 @@ import { ShotChart } from "../components/ShotChart";
 import { DocumentHead } from "../components/DocumentHead";
 import { PlayerAvatar, nbaHeadshotUrl } from "../components/PlayerAvatar";
 import { teamColor } from "./UpcomingGamesPage";
+import { track } from "../lib/analytics";
 
 export function MatchupExplorer() {
+  // Mount-only — tracks "user opened the matchup explorer".
+  useEffect(() => {
+    track("matchup_explored");
+  }, []);
   const [players, setPlayers] = useState<Player[]>([]);
   const [loadingPlayers, setLoadingPlayers] = useState(true);
   const [offPlayerId, setOffPlayerId] = useState("");
@@ -123,6 +128,18 @@ export function MatchupExplorer() {
     if (last && last.off === offPlayerId && last.def === defPlayerId) return;
     void runCompare(offPlayerId, defPlayerId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [offPlayerId, defPlayerId]);
+
+  // Track shot chart views — fires once per shooter selection, not on
+  // every re-render. defPlayerId is reported as a property so we can
+  // distinguish "shooter only" views from "shooter vs defender" views
+  // in the dashboard.
+  useEffect(() => {
+    if (!offPlayerId) return;
+    track("shot_chart_viewed", {
+      shooterId: offPlayerId,
+      defenderId: defPlayerId || null,
+    });
   }, [offPlayerId, defPlayerId]);
 
   // Swap auto-fires the comparison so the user sees the inverse matchup

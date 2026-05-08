@@ -5,6 +5,7 @@ import { readableTeamColor } from "./UpcomingGamesPage";
 import { useTheme } from "../hooks/useTheme";
 import { TeamLogo } from "../components/TeamLogo";
 import { DocumentHead } from "../components/DocumentHead";
+import { track } from "../lib/analytics";
 
 export function EloTeamPage() {
   const { teamId } = useParams<{ teamId: string }>();
@@ -14,6 +15,11 @@ export function EloTeamPage() {
   const [highlightGameId, setHighlightGameId] = useState<string | null>(null);
   const rowRefs = useRef<Record<string, HTMLTableRowElement | null>>({});
   const { theme } = useTheme();
+
+  // Track once per teamId mount.
+  useEffect(() => {
+    if (teamId) track("elo_team_viewed", { teamId });
+  }, [teamId]);
 
   useEffect(() => {
     if (!teamId) return;

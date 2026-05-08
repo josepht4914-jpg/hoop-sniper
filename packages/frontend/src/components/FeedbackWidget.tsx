@@ -11,6 +11,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useAuth } from "@clerk/clerk-react";
+import { track } from "../lib/analytics";
 
 type Category = "love" | "bug" | "idea" | "confusion" | "other";
 
@@ -109,6 +110,11 @@ export function FeedbackWidget() {
       }
       setSubmitted(true);
       setSubmitting(false);
+      track("feedback_submitted", {
+        category: category ?? null,
+        rating: rating ?? null,
+        signedIn: !!isSignedIn,
+      });
       // Auto-close after 1.6s so the user sees the confirmation.
       setTimeout(() => setOpen(false), 1600);
     } catch (caughtErr) {

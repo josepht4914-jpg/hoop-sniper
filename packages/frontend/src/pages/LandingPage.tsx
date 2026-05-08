@@ -24,6 +24,7 @@ import { SignUpButton, SignInButton, useAuth } from "@clerk/clerk-react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useEffect, useState } from "react";
 import { Logo } from "../components/Logo";
+import { track } from "../lib/analytics";
 
 export function LandingPage() {
   const { isSignedIn, getToken } = useAuth();
@@ -143,6 +144,7 @@ export function LandingPage() {
   async function startCheckout() {
     if (startingCheckout) return;
     setStartingCheckout(true);
+    track("subscribe_clicked", { source: "landing" });
     // 30s safety timeout — Azure cold-start can take 5-30s; longer
     // than that is genuinely wedged and the user deserves a clear
     // error instead of a frozen "Loading..." button.
