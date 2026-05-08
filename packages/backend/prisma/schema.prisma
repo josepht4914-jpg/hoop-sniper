@@ -1,0 +1,1120 @@
+// Basketball Analytics — Prisma Schema
+// Court coordinates use NBA standard: x in [-250, 250], y in [-47, 423] (tenths of feet from basket)
+// See docs/ingestion.md for coordinate system details.
+
+generator client {
+  provider = "prisma-client-js"
+  // `native` generates the binary for the developer's machine
+  // (Windows/Mac in our case). `debian-openssl-3.0.x` adds the
+  // engine for Azure App Service Linux runtime (Ubuntu 22.04 with
+  // OpenSSL 3.x). Without this, `prisma db push` and runtime queries
+  // fail on App Service with "Could not find Query Engine for the
+  // current platform". `linux-musl-openssl-3.0.x` covers Alpine
+  // (used by our Docker dev image and any future Container Apps move).
+  binaryTargets = ["native", "debian-openssl-3.0.x", "linux-musl-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Team {
+  id           String   @id @default(cuid())
+  externalId   String   @unique @map("external_id")
+  name         String
+  abbreviation String   @db.VarChar(5)
+  conference   String?
+  division     String?
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  players   Player[]
+  homeGames Game[]   @relation("HomeTeam")
+  awayGames Game[]   @relation("AwayTeam")
+  plays     Play[]
+  shots     Shot[]
+
+  eloRating     EloRating?
+  eloHistory    EloHistory[]
+  formSummaries FormSummary[]
+  advancedStats TeamAdvancedStats[]
+  scheduleContext TeamScheduleContext[]
+
+  @@map("teams")
+}
+
+model Player {
+  id         String   @id @default(cuid())
+  externalId String   @unique @map("external_id")
+  firstName  String   @map("first_name")
+  lastName   String   @map("last_name")
+  teamId     String?  @map("team_id")
+  position   String?  @db.VarChar(5)
+  jersey     Int?
+  impactValue Float   @default(0) @map("impact_value")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  team          Team?          @relation(fields: [teamId], references: [id])
+  shots         Shot[]
+  plays         Play[]         @relation("PlayPlayer")
+  assists       Play[]         @relation("PlayAssist")
+  injuryReports InjuryReport[]
+  stats         PlayerStats[]
+  gameLogs      PlayerGameLog[]
+  dailyPicks    DailyPick[]
+  propPredictions PlayerPropPrediction[]
+  expertPicks   ExpertPick[]
+  statsProjections StatsProjection[]
+  teammateEffectsAsBeneficiary TeammateOutEffect[] @relation("TeammateEffectBeneficiary")
+  teammateEffectsAsOut         TeammateOutEffect[] @relation("TeammateEffectOut")
+  defenderMatchups             PlayerDefenderMatchup[] @relation("DefenderMatchups")
+  shooterMatchups              PlayerDefenderMatchup[] @relation("ShooterMatchups")
+  defenderEffectsAsDef         DefenderShooterEffect[] @relation("DefenderEffectDef")
+  defenderEffectsAsShoot       DefenderShooterEffect[] @relation("DefenderEffectShoot")
+  injuryStints                 PlayerInjuryStint[]
+  oppPresenceEffectsAsBenef    OpponentPresenceEffect[] @relation("OPEBeneficiary")
+  oppPresenceEffectsAsOpp      OpponentPresenceEffect[] @relation("OPEOpponent")
+
+  @@index([teamId])
+  @@index([lastName, firstName])
+  @@map("players")
+}
+
+model Game {
+  id         String   @id @default(cuid())
+  externalId String   @unique @map("external_id")
+  date       DateTime
+  homeTeamId String   @map("home_team_id")
+  awayTeamId String   @map("away_team_id")
+  homeScore  Int?     @map("home_score")
+  awayScore  Int?     @map("away_score")
+  season     String?  @db.VarChar(10)
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  homeTeam        Team              @relation("HomeTeam", fields: [homeTeamId], references: [id])
+  awayTeam        Team              @relation("AwayTeam", fields: [awayTeamId], references: [id])
+  plays           Play[]
+  shots           Shot[]
+  lineupSnapshots LineupSnapshot[]
+  eloHistory      EloHistory[]
+  matchupAnalyses MatchupAnalysis[]
+  predictions     MatchupPrediction[]
+  playerGameLogs  PlayerGameLog[]
+  dailyPicks      DailyPick[]
+  propPredictions PlayerPropPrediction[]
+  expertPicks     ExpertPick[]
+  statsProjections StatsProjection[]
+  defenderMatchups PlayerDefenderMatchup[]
+  gameOfficials   GameOfficial[]
+  scheduleContext TeamScheduleContext[]
+
+  @@index([date])
+  @@index([homeTeamId])
+  @@index([awayTeamId])
+  @@index([season])
+  @@map("games")
+}
+
+model Play {
+  id            String   @id @default(cuid())
+  externalId    String   @unique @map("external_id")
+  gameId        String   @map("game_id")
+  period        Int
+  timeRemaining String   @map("time_remaining") @db.VarChar(10)
+  eventType     String   @map("event_type")
+  playerId      String?  @map("player_id")
+  teamId        String?  @map("team_id")
+  points        Int      @default(0)
+  assistId      String?  @map("assist_id")
+  description   String?
+  homeScore     Int?     @map("home_score")
+  awayScore     Int?     @map("away_score")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  game   Game    @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  player Player? @relation("PlayPlayer", fields: [playerId], references: [id])
+  team   Team?   @relation(fields: [teamId], references: [id])
+  assist Player? @relation("PlayAssist", fields: [assistId], references: [id])
+
+  @@index([gameId, period, timeRemaining])
+  @@index([playerId])
+  @@index([eventType])
+  @@map("plays")
+}
+
+model Shot {
+  id            String  @id @default(cuid())
+  externalId    String  @unique @map("external_id")
+  gameId        String  @map("game_id")
+  playerId      String  @map("player_id")
+  teamId        String? @map("team_id")
+  period        Int
+  timeRemaining String  @map("time_remaining") @db.VarChar(10)
+
+  // Court coordinates: NBA standard tenths-of-feet from basket center
+  // x: [-250, 250], y: [-47, 423]. See docs/ingestion.md.
+  x    Float
+  y    Float
+  made Boolean
+
+  shotDistance Float?  @map("shot_distance")
+  shotType     String  @map("shot_type") @db.VarChar(30)
+  shotZone     String? @map("shot_zone") @db.VarChar(50)
+
+  // Optional defender info for matchup analytics
+  defenderId String? @map("defender_id")
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  game   Game   @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  player Player @relation(fields: [playerId], references: [id])
+  team   Team?  @relation(fields: [teamId], references: [id])
+
+  @@index([playerId])
+  @@index([gameId])
+  @@index([playerId, made])
+  @@index([shotZone])
+  @@index([defenderId])
+  @@index([teamId])
+  @@map("shots")
+}
+
+model LineupSnapshot {
+  id     String @id @default(cuid())
+  gameId String @map("game_id")
+  period Int
+
+  timeStart String @map("time_start") @db.VarChar(10)
+  timeEnd   String @map("time_end") @db.VarChar(10)
+
+  // Store lineup as sorted comma-separated player IDs
+  homePlayers String @map("home_players")
+  awayPlayers String @map("away_players")
+
+  homePoints Int @default(0) @map("home_points")
+  awayPoints Int @default(0) @map("away_points")
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  game Game @relation(fields: [gameId], references: [id], onDelete: Cascade)
+
+  @@index([gameId])
+  @@index([homePlayers])
+  @@index([awayPlayers])
+  @@map("lineup_snapshots")
+}
+
+// =======================================================================
+// Prediction-market + ELO extensions
+// =======================================================================
+
+model EloRating {
+  id           String    @id @default(cuid())
+  teamId       String    @unique @map("team_id")
+  rating       Float     @default(1500)
+  gamesPlayed  Int       @default(0) @map("games_played")
+  lastGameId   String?   @map("last_game_id")
+  lastGameDate DateTime? @map("last_game_date")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  team Team @relation(fields: [teamId], references: [id], onDelete: Cascade)
+
+  @@map("elo_ratings")
+}
+
+// Pulled nightly from NBA.com Stats (the upstream source for basketball-
+// reference, Cleaning the Glass, etc). Per-100-possession ratings are the
+// gold-standard for total/spread modeling. We store multiple "scopes" per
+// team — full season for stability, last-15 games for recency, home/road
+// for venue splits — all from the same upstream API, just different
+// LastNGames / Location params.
+// Per-player single-game box score line. Pulled from NBA.com after games
+// finalize so we can compare our player projections against actual scoring.
+// One row per player per game (some game IDs require name+date matching
+// because NBA.com's leaguegamelog uses a different game_id format than our
+// schedule ingest — we resolve via team + date when externalId mismatches).
+model PlayerGameLog {
+  id          String   @id @default(cuid())
+  playerId    String   @map("player_id")
+  gameId      String   @map("game_id")
+  points      Int
+  rebounds    Int
+  assists     Int
+  threesMade  Int      @map("threes_made")
+  minutes     Float
+  fgMade      Int      @map("fg_made")
+  fgAttempted Int      @map("fg_attempted")
+  ftMade      Int      @map("ft_made")
+  ftAttempted Int      @map("ft_attempted")
+  // Extended box-score fields. Optional/nullable because older
+  // ingested rows don't have them populated — new ingest pulls fill
+  // them in. Surfaced on the player page so the user can read a full
+  // ESPN-style box score per game (offensive/defensive rebounds,
+  // steals, blocks, turnovers, personal fouls, three-point attempts,
+  // free-throw breakdowns are already in fgAttempted etc., plus
+  // plus/minus).
+  threesAttempted Int? @map("threes_attempted")
+  steals          Int?
+  blocks          Int?
+  turnovers       Int?
+  personalFouls   Int? @map("personal_fouls")
+  offensiveReb    Int? @map("offensive_reb")
+  defensiveReb    Int? @map("defensive_reb")
+  plusMinus       Int? @map("plus_minus")
+  fetchedAt   DateTime @default(now()) @map("fetched_at")
+
+  player Player @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  game   Game   @relation(fields: [gameId], references: [id], onDelete: Cascade)
+
+  @@unique([playerId, gameId])
+  @@index([gameId])
+  @@map("player_game_logs")
+}
+
+// Per-player season + recent stats from NBA.com. The "rough PPG" we were
+// computing from shot makes alone systematically misses free throws (a star
+// like Shai loses ~6 PPG when FTs aren't counted) and can overcount when
+// the Shot table has incomplete PBP coverage (dividing by games-with-shots
+// instead of true games-played inflates per-game numbers). Real PPG from
+// NBA.com is the right baseline for prop projections.
+model PlayerStats {
+  id          String   @id @default(cuid())
+  playerId    String   @map("player_id")
+  season      String   @db.VarChar(10)
+  scope       String   @db.VarChar(20) // "season" | "last15" | "last5"
+  gamesPlayed Int      @map("games_played")
+  minutesPerGame  Float @map("minutes_per_game")
+  pointsPerGame   Float @map("points_per_game")
+  reboundsPerGame Float @map("rebounds_per_game")
+  assistsPerGame  Float @map("assists_per_game")
+  threesMadePerGame Float? @map("threes_made_per_game")
+  fieldGoalPct    Float? @map("field_goal_pct")
+  threePct        Float? @map("three_pct")
+  freeThrowPct    Float? @map("free_throw_pct")
+  usagePct        Float? @map("usage_pct")
+  fetchedAt       DateTime @default(now()) @map("fetched_at")
+
+  player Player @relation(fields: [playerId], references: [id], onDelete: Cascade)
+
+  @@unique([playerId, season, scope])
+  @@index([season, scope])
+  @@map("player_stats")
+}
+
+model TeamAdvancedStats {
+  id          String   @id @default(cuid())
+  teamId      String   @map("team_id")
+  season      String   @db.VarChar(10) // "2025-26"
+  scope       String   @db.VarChar(20) // "season" | "last15" | "last5" | "home" | "road"
+  gamesPlayed Int      @map("games_played")
+  offRating   Float    @map("off_rating") // points per 100 poss
+  defRating   Float    @map("def_rating")
+  netRating   Float    @map("net_rating")
+  pace        Float // possessions per 48 minutes
+  tsPct       Float?   @map("ts_pct") // true shooting %
+  efgPct      Float?   @map("efg_pct") // effective FG%
+  astPct      Float?   @map("ast_pct") // % of made FGs assisted
+  tovPct      Float?   @map("tov_pct") // turnover rate
+  orebPct     Float?   @map("oreb_pct") // offensive rebound %
+  drebPct     Float?   @map("dreb_pct") // defensive rebound %
+  fetchedAt   DateTime @default(now()) @map("fetched_at")
+
+  team Team @relation(fields: [teamId], references: [id], onDelete: Cascade)
+
+  @@unique([teamId, season, scope])
+  @@index([season, scope])
+  @@map("team_advanced_stats")
+}
+
+model EloHistory {
+  id              String   @id @default(cuid())
+  teamId          String   @map("team_id")
+  gameId          String   @map("game_id")
+  preRating       Float    @map("pre_rating")
+  postRating      Float    @map("post_rating")
+  delta           Float
+  opponentRating  Float    @map("opponent_rating")
+  marginOfVictory Int      @map("margin_of_victory")
+  won             Boolean
+  isHome          Boolean  @map("is_home")
+  gameDate        DateTime @map("game_date")
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  team Team @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  game Game @relation(fields: [gameId], references: [id], onDelete: Cascade)
+
+  @@unique([teamId, gameId])
+  @@index([teamId, gameDate])
+  @@index([gameDate])
+  @@map("elo_history")
+}
+
+model InjuryReport {
+  id         String   @id @default(cuid())
+  playerId   String   @map("player_id")
+  status     String   @db.VarChar(20) // out | doubtful | questionable | probable | day_to_day | healthy
+  note       String?
+  reportedAt DateTime @map("reported_at")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  player Player @relation(fields: [playerId], references: [id], onDelete: Cascade)
+
+  @@index([playerId, reportedAt])
+  @@index([reportedAt])
+  @@map("injury_reports")
+}
+
+model FormSummary {
+  id              String   @id @default(cuid())
+  teamId          String   @map("team_id")
+  asOfDate        DateTime @map("as_of_date")
+  gamesConsidered Int      @map("games_considered")
+  wins            Int
+  losses          Int
+  weightedWinPct  Float    @map("weighted_win_pct")
+  avgMargin       Float    @map("avg_margin")
+  avgOpponentElo  Float    @map("avg_opponent_elo")
+  summary         String   @db.Text
+  contextNotes    String?  @map("context_notes") @db.Text
+  generatedAt     DateTime @default(now()) @map("generated_at")
+
+  team Team @relation(fields: [teamId], references: [id], onDelete: Cascade)
+
+  @@unique([teamId, asOfDate])
+  @@index([teamId])
+  @@map("form_summaries")
+}
+
+model MatchupAnalysis {
+  id                    String   @id @default(cuid())
+  gameId                String   @map("game_id")
+  homeMismatchScore     Float    @map("home_mismatch_score")
+  awayMismatchScore     Float    @map("away_mismatch_score")
+  homeOffenseTendencies Json     @map("home_offense_tendencies")
+  awayOffenseTendencies Json     @map("away_offense_tendencies")
+  homeDefenseTendencies Json     @map("home_defense_tendencies")
+  awayDefenseTendencies Json     @map("away_defense_tendencies")
+  injuryAdjustedNotes   String?  @map("injury_adjusted_notes") @db.Text
+  summary               String   @db.Text
+  playerProjections     Json?    @map("player_projections")
+  // Cached model projection summary (favoredTeam / impliedMargin /
+  // impliedTotal / homeWinProb / marginRange / totalRange / notes).
+  // Persisted on the row so cached reads via /api/games/:id/matchup
+  // return the predicted score / spread / win-prob without
+  // re-running analyzeMatchup. Without this, only fresh-generation
+  // responses included modelProjection, so the frontend had no
+  // spread/total/winProb to display once the analysis was cached —
+  // user-visible bug: "I can't see the predicted score for today's
+  // CLE/TOR game".
+  modelProjection       Json?    @map("model_projection")
+  generatedAt           DateTime @default(now()) @map("generated_at")
+
+  game Game @relation(fields: [gameId], references: [id], onDelete: Cascade)
+
+  @@unique([gameId])
+  @@index([generatedAt])
+  @@map("matchup_analyses")
+}
+
+// Self-calibration data — every time we run analyzeMatchup, we snapshot the
+// raw model outputs *before* sportsbook lines or actual scores are visible.
+// Once the game finishes, the cron job back-fills actualHomeScore /
+// actualAwayScore. From those (predicted, actual) pairs we derive ongoing
+// bias corrections that the analyzer applies to future predictions.
+//
+// Critical: predictions are immutable once written. We never overwrite the
+// projection after seeing the actual score — that would be data leakage.
+// `correctionVersion` tags which calibration profile was active when the
+// prediction was made, so we can audit how predictions improved over time.
+model MatchupPrediction {
+  id                  String   @id @default(cuid())
+  gameId              String   @map("game_id")
+  predictedAt         DateTime @default(now()) @map("predicted_at")
+  // Raw model outputs (pre-calibration values)
+  predictedTotal      Float    @map("predicted_total")
+  predictedHomeMargin Float    @map("predicted_home_margin")
+  predictedHomeWinProb Float   @map("predicted_home_win_prob")
+  // Calibration applied (so we can reconstruct whether bias-correction helped)
+  calibratedTotal      Float?  @map("calibrated_total")
+  calibratedHomeMargin Float?  @map("calibrated_home_margin")
+  // Widened from 160→400 in May 2026: the version string accumulates
+  // every learned coefficient as the calibration loop adds factors.
+  // After the audit-driven factor expansion (referee, schedule context,
+  // home-court residuals, etc) the string regularly exceeds 200 chars
+  // and was silently truncating in Prisma writes — every recordPrediction
+  // failed with "value too long for column type", leaving games with
+  // no MatchupPrediction row and the admin tab incorrectly labeling
+  // them "added before the prediction system was wired."
+  correctionVersion    String? @map("correction_version") @db.VarChar(400)
+  // Sportsbook line captured the FIRST time we recorded a prediction for this
+  // game. Locked at that point so we can grade real ATS bets — the admin tab
+  // compares model margin to this line, then to actuals after reconcile.
+  // homeSpread is from the home team's perspective (e.g. -11.5 = home is the
+  // 11.5-point favorite). Null = no line was available at pick time.
+  bookSpreadHome      Float?  @map("book_spread_home")
+  bookSpreadBook      String? @map("book_spread_book") @db.VarChar(40)
+  bookTotal           Float?  @map("book_total")
+  bookTotalBook       String? @map("book_total_book") @db.VarChar(40)
+  bookCapturedAt      DateTime? @map("book_captured_at")
+  // ----- Extended context features (v3 calibration) -----
+  // Each one is captured at prediction time and fed back into the
+  // calibration fitter post-reconciliation as an OLS feature on the
+  // residual. Coefficients are Bayesian-shrunk per output.
+  // ctxOffRatingAvg:  (home.offRating + away.offRating) / 2 minus 113.
+  //                   Positive when both teams score efficiently —
+  //                   high-rating matchups historically blow past the
+  //                   model's total estimate, so we want a slope here.
+  // ctxStarOutImpact: total injury drain (home + away) in ELO points.
+  //                   Captures "Wemby out" vs "Wemby playing" — when
+  //                   a team's top scorer sits, the model has been
+  //                   underestimating the total reduction.
+  // ctxRestDiff:      home rest days − away rest days. Positive = home
+  //                   better-rested. Asymmetric rest predicts margin
+  //                   beyond the binary B2B flags we already track.
+  ctxOffRatingAvg   Float?   @map("ctx_off_rating_avg")
+  ctxStarOutImpact  Float?   @map("ctx_star_out_impact")
+  ctxRestDiff       Float?   @map("ctx_rest_diff")
+  // Defensive rating average across both teams (mean-centered at
+  // league-average 113). Mirrors the off-rating feature — a high
+  // value means both teams are POOR defensively, which produces
+  // higher-scoring games independent of off-rating signal.
+  ctxDefRatingAvg   Float?   @map("ctx_def_rating_avg")
+  // H2H recent-meeting context: average TOTAL points across the most
+  // recent meetings between these teams, mean-centered at 226 (league
+  // average). Series rivalries develop a "scoring rhythm" that often
+  // outweighs each team's general offensive tendency. Captured here
+  // to let the calibrator learn how much weight to give H2H history.
+  ctxH2HTotalDelta  Float?   @map("ctx_h2h_total_delta")
+  // Recent form differential — home team's last-10 winning percentage
+  // minus away team's last-10 winning percentage. Captures hot/cold
+  // streaks beyond what season ELO has caught up to.
+  ctxFormDiff       Float?   @map("ctx_form_diff")
+  // Context features stored at prediction time, used to fit a
+  // context-aware bias correction model. Currently we capture pace
+  // (matchup avg vs league) and the restier of the two teams' rest
+  // situations. As we have more reconciled games, the calibrator
+  // can fit residuals against these features instead of computing
+  // a single global offset across all games.
+  ctxPaceVsLeague   Float?   @map("ctx_pace_vs_league")
+  ctxHomeBackToBack Boolean? @map("ctx_home_b2b")
+  ctxAwayBackToBack Boolean? @map("ctx_away_b2b")
+  // Filled in after the game finishes by reconcilePredictions()
+  actualTotal       Float?    @map("actual_total")
+  actualHomeMargin  Float?    @map("actual_home_margin")
+  actualHomeWon     Boolean?  @map("actual_home_won")
+  reconciledAt      DateTime? @map("reconciled_at")
+
+  game Game @relation(fields: [gameId], references: [id], onDelete: Cascade)
+
+  @@unique([gameId])
+  @@index([reconciledAt])
+  @@map("matchup_predictions")
+}
+
+// Per-player-prop snapshot for the calibration flywheel. Mirrors what
+// MatchupPrediction does at the game level, but at the (player, stat)
+// granularity. Written once per (game, player, stat) the FIRST time we
+// generate a prop projection — frozen thereafter so post-game data
+// can't leak into the bias-correction sample.
+//
+// Workflow:
+//   1) analyzeMatchup() runs and produces a StatProjection (low/mid/
+//      high + factors). Right after, recordPlayerPropPredictions()
+//      snapshots the projection here.
+//   2) After the game finishes, reconcilePlayerPropPredictions()
+//      pairs each row with the player's actual line from
+//      PlayerGameLog and stamps actualValue / reconciledAt.
+//   3) Future analyses can read the reconciled rows to compute per-
+//      stat biases (the points projection averages +1.2 over actual
+//      → trim future projections), per-archetype biases (sub-25-MPG
+//      backups consistently overprojected), and per-factor accuracy
+//      (which factors actually predict and which add noise).
+//
+// Data-leakage guarantee: predictions are locked when first generated
+// — we never overwrite a row whose `reconciledAt` is set, so the
+// frozen projection always pre-dates the actual outcome.
+model PlayerPropPrediction {
+  id                  String   @id @default(cuid())
+  gameId              String   @map("game_id")
+  playerId            String   @map("player_id")
+  stat                String   @db.VarChar(20) // points / rebounds / assists / threes / pra
+  // Projection snapshot. Mirrors StatProjection — low/mid/high define
+  // the band, baseline is the anchor before factor deltas were
+  // applied (so we can attribute model error to baseline drift vs
+  // factor weights). leaning is whichever side the model favored.
+  predictedLow        Float    @map("predicted_low")
+  predictedMid        Float    @map("predicted_mid")
+  predictedHigh       Float    @map("predicted_high")
+  baseline            Float
+  leaning             String   @db.VarChar(10) @map("leaning") // over / under / neutral
+  // The book line at projection time (if captured). When null, the
+  // pick wasn't gradable against a real market — calibration code
+  // can grade against the projection band only or skip these rows.
+  bookLine            Float?   @map("book_line")
+  bookLineSource      String?  @db.VarChar(20) @map("book_line_source")
+  // Factor breakdown frozen at projection time, as a JSON array of
+  // {label, delta}. Used by per-factor accuracy summaries: "when
+  // 'Heating up' fires with delta +1.5, does the actual outcome go
+  // over the baseline by ~1.5?"
+  factors             Json?
+  // Player meta at projection time — used to bucket biases by
+  // archetype rather than per-player (per-player overfits on small
+  // samples). minutesPerGame is the last-7-with-fallback baseline.
+  position            String?  @db.VarChar(5)
+  minutesPerGame      Float    @map("minutes_per_game")
+  // Player archetype tag stamped at predict time (alpha-volume-scorer,
+  // shooting-wing, rim-big, role, etc.). Drives the per-archetype tier
+  // of factor calibration — see playerArchetype.ts. Nullable for
+  // backwards compatibility with rows predicted before this column
+  // existed; cold-start rows fall back to per-stat-global calibration.
+  archetype           String?  @db.VarChar(30) @map("archetype")
+  predictedAt         DateTime @default(now()) @map("predicted_at")
+  // Stamped on reconciliation. actualValue is the outcome read from
+  // PlayerGameLog (computed per stat: points = log.points, etc.).
+  // dnp = true when the player didn't appear in the box score
+  // (suspended, late scratch, etc.) — those rows shouldn't count in
+  // bias calculations because the pick was effectively voided.
+  actualValue         Float?   @map("actual_value")
+  dnp                 Boolean? @map("dnp")
+  hitOver             Boolean? @map("hit_over") // null when no bookLine, or push, or dnp
+  reconciledAt        DateTime? @map("reconciled_at")
+
+  game   Game   @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  player Player @relation(fields: [playerId], references: [id], onDelete: Cascade)
+
+  @@unique([gameId, playerId, stat])
+  @@index([reconciledAt])
+  @@index([stat, reconciledAt])
+  @@index([playerId, stat])
+  @@index([archetype, stat])
+  @@map("player_prop_predictions")
+}
+
+// Email-gate signups. Anyone reaching the site has to drop an email before
+// they can browse — collected here so the operator can follow up for
+// retention (newsletter, product updates, churn re-engagement, etc.).
+// `firstSeenAt` is when the email was first captured; `lastSeenAt` ticks
+// on every subsequent identify ping, so we can tell who's coming back.
+model Subscriber {
+  id          String   @id @default(cuid())
+  email       String   @unique @db.VarChar(255)
+  firstSeenAt DateTime @default(now()) @map("first_seen_at")
+  lastSeenAt  DateTime @default(now()) @map("last_seen_at")
+  visits      Int      @default(1)
+  // Free-form context the frontend can attach (referrer, device, etc.)
+  // without forcing a schema change every time we collect more.
+  source      String?  @db.VarChar(80)
+  userAgent   String?  @map("user_agent") @db.VarChar(255)
+
+  @@index([firstSeenAt])
+  @@index([lastSeenAt])
+  @@map("subscribers")
+}
+
+// Authenticated user account. Distinct from `Subscriber` (email-only
+// lead capture, pre-auth) — `User` represents someone who signed up
+// through Clerk and may have an active Stripe subscription. The
+// `clerkUserId` is the canonical link to Clerk's auth records; we
+// upsert this row on first authenticated request via the Clerk JWT
+// `sub` claim. Stripe fields are populated when the user starts a
+// subscription via Checkout.
+model User {
+  id                   String    @id @default(cuid())
+  // Clerk's user_xxx ID — passed in the JWT `sub` claim.
+  clerkUserId          String    @unique @map("clerk_user_id")
+  email                String    @unique @db.VarChar(255)
+  firstName            String?   @map("first_name") @db.VarChar(80)
+  lastName             String?   @map("last_name") @db.VarChar(80)
+  // Stripe customer + subscription pointers. Customer is created on
+  // first checkout; subscription is created when checkout completes.
+  // Both nullable until the user starts a paid trial.
+  stripeCustomerId     String?   @unique @map("stripe_customer_id")
+  stripeSubscriptionId String?   @unique @map("stripe_subscription_id")
+  // Subscription status mirrored from Stripe webhooks. Values match
+  // Stripe's `subscription.status`: trialing, active, past_due,
+  // canceled, unpaid, incomplete, incomplete_expired, paused.
+  // We treat `trialing` and `active` as "has access" — everything
+  // else gates content behind the paywall.
+  subscriptionStatus   String?   @map("subscription_status") @db.VarChar(30)
+  // The end of the current period (trial OR paid). Used for grace
+  // displays ("Renews on May 15"). Null until first checkout.
+  currentPeriodEnd     DateTime? @map("current_period_end")
+  // For trial-only users — separates "user is trialing right now"
+  // from "user has paid". When trialEndsAt is in the future AND
+  // status=trialing, show "X days left in trial" UI.
+  trialEndsAt          DateTime? @map("trial_ends_at")
+  createdAt            DateTime  @default(now()) @map("created_at")
+  updatedAt            DateTime  @updatedAt @map("updated_at")
+
+  @@index([stripeCustomerId])
+  @@index([subscriptionStatus])
+  @@map("users")
+}
+
+// Daily picks digest log. One row per pick included in a daily email
+// Persistent per-pick analysis cache. AI-generated prose for a given
+// (game, player, stat, side) tuple. Generation is expensive (Gemini /
+// Claude API call per pick, ~4-8s + token cost) so we never want to
+// regenerate the same pick's analysis twice unless the underlying
+// projection meaningfully changes.
+//
+// Lifecycle:
+//   - First visitor opens a pick → generate, write row here
+//   - Every subsequent visitor → read from DB, no API call
+//   - Admin can invalidate by `delete from pick_analyses where ...`
+//     to force a regeneration
+//   - When the matchup's projection re-analyzes with new numbers,
+//     the existing row stays — keeping projection text consistent
+//     with what users have already read. Manual delete is the
+//     "force refresh" mechanism.
+model PickAnalysis {
+  id          String   @id @default(cuid())
+  gameId      String   @map("game_id")
+  playerId    String   @map("player_id")
+  stat        String   @db.VarChar(10)
+  side        String   @db.VarChar(8)
+  // The full long-form analysis prose, plain text with paragraph
+  // breaks. Sized at TEXT (not VarChar) since some go 600+ words.
+  analysis    String   @db.Text
+  // Provider attribution — which AI generated it. Useful for
+  // debugging "why does this one read differently" later.
+  provider    String?  @db.VarChar(20)
+  generatedAt DateTime @default(now()) @map("generated_at")
+
+  // One row per (game, player, stat, side). Composite uniqueness
+  // means upserts are safe and idempotent.
+  @@unique([gameId, playerId, stat, side])
+  @@index([gameId])
+  @@map("pick_analyses")
+}
+
+// User-submitted feedback. Stored from the floating "Feedback" button
+// in the app shell — anyone (signed-in user or anonymous visitor) can
+// submit. Used by the operator to triage product feedback / bug
+// reports / feature requests without needing a third-party tool.
+//
+// Privacy: we capture page URL and user-agent for context (which
+// page they were on, what browser) but no PII beyond the email the
+// user voluntarily enters. Signed-in users get their email + userId
+// auto-populated; anonymous users supply email manually.
+model Feedback {
+  id          String   @id @default(cuid())
+  // Optional Clerk-backed user when the submitter is authenticated.
+  // Null for anonymous submissions from the public landing page.
+  userId      String?  @map("user_id")
+  email       String?  @db.VarChar(255)
+  // Free-form sentiment tag the user picks: "love", "bug", "idea",
+  // "confusion". Lets the admin triage faster without reading prose.
+  category    String   @db.VarChar(20)
+  // 1-5 NPS-like rating, optional. -1 sentinel = not rated.
+  rating      Int?     @db.SmallInt
+  message     String   @db.Text
+  // Page URL where the feedback was submitted (e.g. /best-bets).
+  pageUrl     String?  @map("page_url") @db.VarChar(500)
+  userAgent   String?  @map("user_agent") @db.VarChar(255)
+  // Operator workflow flags. resolvedAt + resolvedNote let the admin
+  // mark items handled (replied to / shipped a fix / dismissed) and
+  // jot a quick disposition note. Keeps the inbox manageable.
+  resolvedAt  DateTime? @map("resolved_at")
+  resolvedNote String?  @map("resolved_note") @db.VarChar(500)
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@index([createdAt])
+  @@index([category])
+  @@index([resolvedAt])
+  @@map("feedback")
+}
+
+// digest — used for dedupe (don't pitch the same player two days in a
+// row) and for the admin "what did we send" history. We keep the rendered
+// PNG card so the user can re-download it from the admin tab if their
+// email client mangled the attachment.
+model DailyPick {
+  id              String   @id @default(cuid())
+  emailedAt       DateTime @default(now()) @map("emailed_at")
+  // Position in the daily email (0/1/2 = top/2nd/3rd pick of the day).
+  slot            Int
+  scheduledFor    DateTime @map("scheduled_for")
+  // What was picked.
+  gameId          String   @map("game_id")
+  playerId        String   @map("player_id")
+  stat            String   @db.VarChar(20) // points / rebounds / assists / threes / pra
+  bookLine        Float    @map("book_line")
+  bookSide        String   @db.VarChar(10) @map("book_side") // over / under
+  modelMid        Float    @map("model_mid")
+  edgeMagnitude   Float    @map("edge_magnitude")
+  strengthTier    String   @db.VarChar(20) @map("strength_tier") // strong / moderate / lean
+  // The ready-to-paste tweet text + image bytes (so the user can copy-paste
+  // and download the PNG from the admin endpoint as a fallback).
+  tweetText       String   @db.Text @map("tweet_text")
+  imagePng        Bytes?   @map("image_png")
+  // Email send status — "sent" / "skipped" / "failed".
+  status          String   @db.VarChar(20)
+  error           String?  @db.Text
+
+  game   Game   @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  player Player @relation(fields: [playerId], references: [id], onDelete: Cascade)
+
+  @@index([emailedAt])
+  @@index([playerId, emailedAt])
+  @@index([scheduledFor])
+  @@map("daily_picks")
+}
+
+// (Markets / drift / bot models removed — predictions-only product. Old
+// tables remain in the database until the next migration prunes them.)
+
+// Per-pair "without-this-teammate" effects. Captures correlation-bet
+// signals like "KAT out → Brunson averages 4.2 fewer points" or
+// "Edwards out → Reed Sheppard averages +6 minutes / +3 points." A
+// row exists for every (beneficiaryId, outTeammateId, stat) tuple
+// that has at least one historical game where the out-teammate had
+// 0 min and the beneficiary played — so the table is rebuilt-from-
+// scratch by `recomputeTeammateOutEffects()` rather than upserted
+// per game.
+//
+// `withoutMean` is the beneficiary's average on this stat in games
+// where the teammate was out. `baseline` is their average across
+// games where the teammate played. `samples` is how many "without"
+// games we have. The displayed effect = (withoutMean - baseline)
+// after Bayesian shrinkage by sample size.
+//
+// At projection time, for each starter we check tonight's injury
+// list and look up calibrated effects on each stat. The effects
+// emit as factors on the player projection (e.g. "Brunson without
+// KAT: −2.4 PPG over 8 games").
+model TeammateOutEffect {
+  id              String   @id @default(cuid())
+  beneficiaryId   String   @map("beneficiary_id")
+  outTeammateId   String   @map("out_teammate_id")
+  stat            String   @db.VarChar(20) // points / rebounds / assists / threes
+  samples         Int      // games where out-teammate had 0 min and beneficiary played
+  withoutMean     Float    @map("without_mean")
+  baseline        Float    // beneficiary's avg in games teammate DID play
+  // Bayesian-shrunk delta. Below ~5 samples this drifts toward 0
+  // (no confident effect); above 20+ samples it tracks the raw
+  // observed delta closely.
+  shrunkDelta     Float    @map("shrunk_delta")
+  computedAt      DateTime @default(now()) @map("computed_at")
+
+  beneficiary  Player @relation("TeammateEffectBeneficiary", fields: [beneficiaryId], references: [id], onDelete: Cascade)
+  outTeammate  Player @relation("TeammateEffectOut",         fields: [outTeammateId], references: [id], onDelete: Cascade)
+
+  @@unique([beneficiaryId, outTeammateId, stat], name: "uniq_teammate_effect")
+  @@index([beneficiaryId, stat])
+  @@index([outTeammateId])
+  @@map("teammate_out_effects")
+}
+
+// Per-pair effect when an OPPOSING-TEAM player is on the floor.
+// Mirror of TeammateOutEffect but for opponent-side: captures
+// "Rudy averages 8 RPG when Wemby plays vs his 11 RPG baseline".
+//
+// Computed from PlayerGameLog joined on game_id where both players
+// had non-trivial minutes (≥15) on opposing teams. Bayesian-shrunk
+// to avoid over-fitting on small pair samples.
+//
+// Application is exposure-gated at projection time: if the player's
+// recent baseline games already include matchups with this opponent
+// (e.g., they're in a playoff series), the factor scales by the
+// residual to avoid double-counting the suppression that's already
+// in the recent baseline median.
+model OpponentPresenceEffect {
+  id             String   @id @default(cuid())
+  beneficiaryId  String   @map("beneficiary_id")
+  opponentId     String   @map("opponent_id")
+  stat           String   @db.VarChar(20) // points / rebounds / assists / threes
+  samples        Int      // games where both played ≥15 min on opposing teams
+  withMean       Float    @map("with_mean")     // beneficiary's stat in those games
+  baseline       Float    // beneficiary's baseline stat (when opponent did NOT play)
+  shrunkDelta    Float    @map("shrunk_delta")   // Bayesian-shrunk (with - baseline)
+  computedAt     DateTime @default(now()) @map("computed_at")
+
+  beneficiary  Player @relation("OPEBeneficiary", fields: [beneficiaryId], references: [id], onDelete: Cascade)
+  opponent     Player @relation("OPEOpponent",    fields: [opponentId],    references: [id], onDelete: Cascade)
+
+  @@unique([beneficiaryId, opponentId, stat], name: "uniq_opp_presence_effect")
+  @@index([beneficiaryId, stat])
+  @@index([opponentId])
+  @@map("opponent_presence_effects")
+}
+
+// Expert prop picks scraped from public sources (Reddit r/sportsbook daily
+// thread, public preview articles, etc.). Used as a *consensus signal* —
+// when multiple independent experts pick the same side as the model, we
+// upgrade the pick's strength tier; when they pick the opposite side, we
+// downgrade. Stored normalized so the join against MatchupAnalysis is a
+// cheap indexed lookup.
+//
+// Per-source: one row per (gameId, playerId, stat, source). Multiple
+// sources can agree, and the count of agreeing sources is the actual
+// signal (a single-source "expert pick" is barely better than noise).
+//
+// Stale rows are deleted by gameId after the game finishes — no
+// historical archive of what experts said yesterday is needed; we only
+// care about what they're saying for tonight's slate.
+model ExpertPick {
+  id              String   @id @default(cuid())
+  gameId          String   @map("game_id")
+  // Player matched against our roster via canonName(). Null when the
+  // article mentioned a player we couldn't resolve (typo, pseudonym,
+  // alternate spelling); those rows are kept for debugging but
+  // excluded from the consensus join.
+  playerId        String?  @map("player_id")
+  // Free-text player name as the expert wrote it — kept for debugging
+  // failed matches and so we can re-attempt resolution later.
+  playerNameRaw   String   @db.VarChar(120) @map("player_name_raw")
+  stat            String   @db.VarChar(20) // points / rebounds / assists / threes / pra
+  // Side they took. "over" / "under". Null is allowed for "lean" with
+  // no explicit side, but we filter those at consensus time.
+  side            String?  @db.VarChar(10)
+  // The line they referenced (if quoted). Used to filter out picks
+  // against a line that's drifted off the current market — if the
+  // expert took over 19.5 but the line is now 23.5, their pick is
+  // stale and shouldn't count.
+  line            Float?
+  // Source label: "reddit-r/sportsbook", "actionnetwork-free", etc.
+  source          String   @db.VarChar(40)
+  sourceUrl       String?  @db.VarChar(255) @map("source_url")
+  // The Claude extraction confidence — 0..1. Low-confidence rows
+  // (Claude flagged the picker as a hot take or a parlay leg without
+  // explicit reasoning) are kept but down-weighted in the consensus.
+  extractionConfidence Float? @map("extraction_confidence")
+  // Optional one-line rationale the expert gave, so we can show "why"
+  // alongside the consensus indicator. Trimmed to 200 chars.
+  rationale       String?  @db.VarChar(255)
+  fetchedAt       DateTime @default(now()) @map("fetched_at")
+  // Reconciliation fields — populated by reconcileExpertPicks() once
+  // the game finishes and the player's actuals are ingested. Powers
+  // the source-accuracy leaderboard: which expert sites have actually
+  // been right? Hit-rate per source feeds back into Best Bets scoring
+  // so empirically-accurate sources get weighted heavier than ones
+  // with bad records.
+  //
+  // actualValue: the player's actual stat value from PlayerGameLog
+  //              (points if stat="points", points+rebounds+assists if
+  //              stat="pra", etc.). Null when the game isn't final or
+  //              the player DNP'd.
+  // hit:         true if the pick covered (over and actual > line, or
+  //              under and actual < line). Null when ungradable
+  //              (DNP, no line in pick, etc.).
+  // reconciledAt: stamped when the row is graded. Idempotent —
+  //               reconciliation is a no-op once stamped.
+  actualValue     Float?    @map("actual_value")
+  hit             Boolean?  @map("hit")
+  reconciledAt    DateTime? @map("reconciled_at")
+
+  game   Game    @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  player Player? @relation(fields: [playerId], references: [id], onDelete: SetNull)
+
+  @@unique([gameId, playerId, stat, source], name: "uniq_expert_pick")
+  @@index([gameId])
+  @@index([gameId, playerId, stat])
+  @@index([source, reconciledAt]) // for leaderboard queries
+  @@map("expert_picks")
+}
+
+// Per-player per-stat projected value from external aggregator/model
+// sources (FantasyPros consensus, etc.). DELIBERATELY kept separate
+// from ExpertPick because:
+//   - Stat projections are a NUMERICAL forecast (e.g. "Tatum 28.4
+//     points"), not a directional pick (over/under). Mixing them
+//     into ExpertPick would force fake side/line values and
+//     contaminate the expert-agreement aggregation.
+//   - They feed a different factor in the projection stack — used
+//     as a Bayesian prior on the model's own projected value, not
+//     as an "expert agrees with the model's pick" signal.
+//   - Per-source accuracy is graded differently: ExpertPick hits
+//     are over/under outcomes; StatsProjection hits are |projected -
+//     actual| residuals.
+//
+// One row per (gameId, playerId, stat, source). When the same source
+// publishes a new projection (e.g. updated minutes after an injury
+// designation), we upsert and overwrite.
+model StatsProjection {
+  id            String   @id @default(cuid())
+  gameId        String   @map("game_id")
+  playerId      String?  @map("player_id")
+  // Free-text player name as the source published it. Kept for
+  // re-resolution when name matching fails on first try.
+  playerNameRaw String   @db.VarChar(120) @map("player_name_raw")
+  stat          String   @db.VarChar(20) // points / rebounds / assists / threes / pra / minutes
+  source        String   @db.VarChar(40)
+  // The projected value (e.g. 28.4 PPG). Distinct from ExpertPick's
+  // "line" which is a sportsbook offered number, not a projection.
+  projectedValue Float   @map("projected_value")
+  // Optional minutes projection alongside the stat — when source
+  // publishes both. Lets the projection stack adjust the projection
+  // by tonight's expected minutes vs the source's assumed minutes.
+  projectedMinutes Float? @map("projected_minutes")
+  fetchedAt     DateTime @default(now()) @map("fetched_at")
+  // Reconciliation — populated when the game finishes.
+  actualValue   Float?   @map("actual_value")
+  reconciledAt  DateTime? @map("reconciled_at")
+
+  game   Game    @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  player Player? @relation(fields: [playerId], references: [id], onDelete: SetNull)
+
+  @@unique([gameId, playerId, stat, source], name: "uniq_stats_projection")
+  @@index([gameId])
+  @@index([gameId, playerId, stat])
+  @@index([source, reconciledAt])
+  @@map("stats_projections")
+}
+
+// Per-game per-pair matchup snapshot pulled from NBA's
+// boxscorematchupsv3 endpoint. One row per (game, defender, shooter)
+// where the defender guarded the shooter for any nonzero partial
+// possessions. The aggregated DefenderShooterEffect table sits on
+// top of this.
+model PlayerDefenderMatchup {
+  id                  String   @id @default(cuid())
+  gameId              String   @map("game_id")
+  defenderId          String   @map("defender_id")
+  shooterId           String   @map("shooter_id")
+  partialPossessions  Float    @map("partial_possessions")
+  points              Int
+  fga                 Int
+  fgm                 Int
+  threesAttempted     Int      @map("threes_attempted")
+  threesMade          Int      @map("threes_made")
+  assists             Int      // shooter's matchupAssists when guarded by this defender
+  turnovers           Int
+  blocks              Int
+  matchupMinutes      Float    @map("matchup_minutes")
+  fetchedAt           DateTime @default(now()) @map("fetched_at")
+  game                Game   @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  defender            Player @relation("DefenderMatchups",  fields: [defenderId], references: [id], onDelete: Cascade)
+  shooter             Player @relation("ShooterMatchups",   fields: [shooterId],  references: [id], onDelete: Cascade)
+  @@unique([gameId, defenderId, shooterId])
+  @@index([defenderId, shooterId])
+  @@index([shooterId])
+  @@map("player_defender_matchups")
+}
+
+// Aggregated per-(defender, shooter) effects: how does THIS specific
+// defender guarding THIS specific shooter shift the shooter's
+// per-100-possession rates vs the shooter's overall baseline (across
+// all defenders)? Bayesian-shrunk so thin-sample pairs (rare crossings)
+// don't take wild slopes. Wholesale-rebuilt by
+// recomputeDefenderEffects() on every new statline.
+model DefenderShooterEffect {
+  id                   String   @id @default(cuid())
+  defenderId           String   @map("defender_id")
+  shooterId            String   @map("shooter_id")
+  partialPossessions   Float    @map("partial_possessions")
+  fga                  Int
+  fgm                  Int
+  points               Int
+  threesAttempted      Int      @map("threes_attempted")
+  threesMade           Int      @map("threes_made")
+  assists              Int
+  ptsPer100            Float    @map("pts_per_100")
+  fgPct                Float    @map("fg_pct")
+  threesPer100         Float    @map("threes_per_100")
+  astPer100            Float    @map("ast_per_100")
+  baselinePtsPer100    Float    @map("baseline_pts_per_100")
+  baselineFgPct        Float    @map("baseline_fg_pct")
+  baselineThreesPer100 Float    @map("baseline_threes_per_100")
+  baselineAstPer100    Float    @map("baseline_ast_per_100")
+  shrunkPtsDelta       Float    @map("shrunk_pts_delta")
+  shrunkThreesDelta    Float    @map("shrunk_threes_delta")
+  shrunkAstDelta       Float    @map("shrunk_ast_delta")
+  samples              Float    // total partial possessions across season
+  computedAt           DateTime @default(now()) @map("computed_at")
+  defender             Player @relation("DefenderEffectDef",   fields: [defenderId], references: [id], onDelete: Cascade)
+  shooter              Player @relation("DefenderEffectShoot", fields: [shooterId],  references: [id], onDelete: Cascade)
+  @@unique([defenderId, shooterId])
+  @@index([shooterId])
+  @@index([defenderId])
+  @@map("defender_shooter_effects")
+}
+
+// NBA officials/referees. Names + IDs come from NBA.com's
+// boxscoresummaryv2 endpoint (post-game) and the official Referee
+// Assignments page (pre-tip). RefereeFoulStats stores the per-ref
+// foul-call rate aggregated over their officiated games — fed into
+// the projection as a "High-foul crew" / "Low-foul crew" factor when
+// the assigned 3-ref crew's combined effect ≥ ±2 pts on team total.
+model Official {
+  id            String   @id @default(cuid())
+  externalId    String   @unique @map("external_id")
+  name          String   @db.VarChar(80)
+  gameOfficials GameOfficial[]
+  refereeStats  RefereeFoulStats?
+  @@map("officials")
+}
+
+// Many-to-many between Game and Official. role = 1 (crew chief), 2
+// (referee), or 3 (umpire) — kept for downstream filters when only
+// the crew chief's tendencies matter (they make the calls; subsequent
+// officials defer in close calls per NBA convention).
+model GameOfficial {
+  gameId     String   @map("game_id")
+  officialId String   @map("official_id")
+  role       Int
+  game       Game     @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  official   Official @relation(fields: [officialId], references: [id], onDelete: Cascade)
+  @@id([gameId, officialId])
+  @@index([officialId])
+  @@map("game_officials")
+}
+
+// Per-official aggregated foul/FT/points rates vs league average.
+// Recomputed by recomputeRefereeFoulStats(). Bayesian-shrunk so
+// low-sample refs don't get extreme deltas. fta_vs_league and
+// total_points_vs_league are the two values consumed by the projection.
+model RefereeFoulStats {
+  officialId            String   @id @map("official_id")
+  gamesOfficiated       Int      @map("games_officiated")
+  avgTotalFouls         Float    @map("avg_total_fouls")
+  avgFtaPerTeam         Float    @map("avg_fta_per_team")
+  avgTotalPoints        Float    @map("avg_total_points")
+  ftaVsLeague           Float    @map("fta_vs_league")
+  totalPointsVsLeague   Float    @map("total_points_vs_league")
+  computedAt            DateTime @default(now()) @map("computed_at")
+  official              Official @relation(fields: [officialId], references: [id], onDelete: Cascade)
+  @@map("referee_foul_stats")
+}
+
+// Contiguous OUT periods derived from InjuryReport history. Lets us
+// detect "Game N back from injury" without re-querying the full
+// InjuryReport timeline at projection time. endDate null means the
+// player is still out as of the most recent report. backfillInjuryStints
+// is idempotent and recomputed from InjuryReport on each ingest.
+model PlayerInjuryStint {
+  id            String    @id @default(cuid())
+  playerId      String    @map("player_id")
+  startDate     DateTime  @map("start_date")
+  endDate       DateTime? @map("end_date")
+  gamesMissed   Int       @map("games_missed")
+  noteSnapshot  String?   @db.VarChar(255) @map("note_snapshot")
+  player        Player    @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  @@index([playerId, endDate])
+  @@map("player_injury_stints")
+}
+
+// Per-game-per-team schedule context: travel/rest/altitude markers
+// derived from the raw Game.date sequence. Pure analysis — no NBA
+// ingest. Computed once per game per team and refreshed when the
+// schedule changes (rare). Drives the road-trip-leg, altitude, and
+// time-zone-shift factors at projection time.
+model TeamScheduleContext {
+  gameId            String   @map("game_id")
+  teamId            String   @map("team_id")
+  daysOfRest        Int      @map("days_of_rest")
+  roadTripLeg       Int      @map("road_trip_leg")
+  homeStreakLength  Int      @map("home_streak_length")
+  tzShiftFromPrev   Int      @map("tz_shift_from_prev")
+  altitudeFlag      Boolean  @map("altitude_flag")
+  isDayGame         Boolean  @map("is_day_game")
+  computedAt        DateTime @default(now()) @map("computed_at")
+  game              Game     @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  team              Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  @@id([gameId, teamId])
+  @@index([teamId])
+  @@map("team_schedule_context")
+}

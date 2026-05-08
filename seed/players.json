@@ -1,0 +1,12 @@
+[
+  { "external_id": "p1", "first_name": "Marcus", "last_name": "Johnson", "team_external_id": "team_lal", "position": "SG", "jersey": 23 },
+  { "external_id": "p2", "first_name": "David", "last_name": "Williams", "team_external_id": "team_lal", "position": "PG", "jersey": 1 },
+  { "external_id": "p3", "first_name": "Andre", "last_name": "Smith", "team_external_id": "team_lal", "position": "SF", "jersey": 7 },
+  { "external_id": "p4", "first_name": "Kevin", "last_name": "Brown", "team_external_id": "team_lal", "position": "PF", "jersey": 34 },
+  { "external_id": "p5", "first_name": "James", "last_name": "Davis", "team_external_id": "team_lal", "position": "C", "jersey": 50 },
+  { "external_id": "p6", "first_name": "Tyler", "last_name": "Anderson", "team_external_id": "team_bos", "position": "SG", "jersey": 11 },
+  { "external_id": "p7", "first_name": "Chris", "last_name": "Miller", "team_external_id": "team_bos", "position": "PG", "jersey": 4 },
+  { "external_id": "p8", "first_name": "Ryan", "last_name": "Taylor", "team_external_id": "team_bos", "position": "SF", "jersey": 22 },
+  { "external_id": "p9", "first_name": "Jason", "last_name": "Wilson", "team_external_id": "team_bos", "position": "PF", "jersey": 32 },
+  { "external_id": "p10", "first_name": "Mike", "last_name": "Thomas", "team_external_id": "team_bos", "position": "C", "jersey": 44 }
+]

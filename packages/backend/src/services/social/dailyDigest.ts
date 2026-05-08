@@ -1,0 +1,292 @@
+// Builds and sends the daily picks digest email.
+//
+// Flow per fire:
+//   1. selectTopPicks(count=3) — same logic the X poster used. Dedupes
+//      against the last 5 days of DailyPick rows so we don't re-pitch the
+//      same player two days in a row.
+//   2. For each pick: render the 1200×675 PNG card + generate the
+//      ready-to-paste tweet text via Claude (or template fallback).
+//   3. Compose an HTML email — one card per pick, with the tweet text in a
+//      monospace block styled as a copy-pasteable code area, and the PNG
+//      both embedded inline (cid:) AND attached so the user can download.
+//   4. Send via Resend.
+//   5. Record one DailyPick row per pick included in the email.
+//
+// Idempotency: the scheduler checks "already sent today?" before calling
+// fire(), so this function trusts the caller. Manual /fire endpoints should
+// be aware they'll send a duplicate email if called twice the same day.
+
+import type { PrismaClient } from "@prisma/client";
+import { selectTopPicks, type SelectedPick } from "./pickSelector";
+import { renderPickCard } from "./cardRenderer";
+import { generateTweetText } from "./tweetCopy";
+import { generateLongFormAnalysis } from "./longFormAnalysis";
+import { sendEmail } from "./emailClient";
+
+export interface FireResult {
+  status: "sent" | "skipped" | "failed";
+  reason?: string;
+  emailId?: string;
+  pickCount?: number;
+  picks?: Array<{ player: string; stat: string; side: string; line: number }>;
+}
+
+export async function fireDailyDigest(
+  prisma: PrismaClient,
+  opts: {
+    recipient: string;
+    count?: number;
+    dryRun?: boolean; // if true, builds but doesn't send
+    scheduledFor?: Date;
+    logger?: { info: (...a: unknown[]) => void; error: (...a: unknown[]) => void };
+  },
+): Promise<FireResult> {
+  const count = opts.count ?? 3;
+  const scheduledFor = opts.scheduledFor ?? new Date();
+
+  const picks = await selectTopPicks(prisma, { count, dedupeWindowDays: 5 });
+  if (picks.length === 0) {
+    opts.logger?.info({ digest: "skip", reason: "no-picks" });
+    return { status: "skipped", reason: "no-picks" };
+  }
+
+  // Render cards + tweet text + long-form analysis in parallel for each
+  // pick. Three Claude Haiku calls per pick (tweet copy + analysis +
+  // image render) but the renders run in parallel and the user is the
+  // only recipient, so total cost is ~$0.01 per email.
+  const built = await Promise.all(
+    picks.map(async (pick, i) => {
+      const [imagePng, tweetText, analysis] = await Promise.all([
+        renderPickCard(pick).catch(() => null),
+        generateTweetText(pick),
+        generateLongFormAnalysis(pick),
+      ]);
+      return { pick, imagePng, tweetText, analysis, index: i };
+    }),
+  );
+
+  const html = composeHtmlEmail(built, scheduledFor);
+  const text = composePlainTextEmail(built, scheduledFor);
+  const attachments = built
+    .filter((b) => b.imagePng)
+    .map((b, i) => ({
+      filename: `pick-${i + 1}-${slug(b.pick.player.name)}.png`,
+      contentBase64: b.imagePng!.toString("base64"),
+      contentType: "image/png",
+    }));
+
+  const subject = `PropEdge · ${formatDate(scheduledFor)} · ${picks.length} ${picks.length === 1 ? "pick" : "picks"}`;
+
+  if (opts.dryRun) {
+    opts.logger?.info({ digest: "dry-run", picks: picks.length });
+    await persistPicks(prisma, built, scheduledFor, "skipped", "dry-run");
+    return {
+      status: "skipped",
+      reason: "dry-run",
+      pickCount: picks.length,
+      picks: built.map((b) => ({
+        player: b.pick.player.name,
+        stat: b.pick.statLabel,
+        side: b.pick.side,
+        line: b.pick.bookLine,
+      })),
+    };
+  }
+
+  try {
+    const { id } = await sendEmail({
+      to: opts.recipient,
+      subject,
+      html,
+      text,
+      attachments,
+    });
+    opts.logger?.info({ digest: "sent", emailId: id, picks: picks.length });
+    await persistPicks(prisma, built, scheduledFor, "sent");
+    return {
+      status: "sent",
+      emailId: id,
+      pickCount: picks.length,
+      picks: built.map((b) => ({
+        player: b.pick.player.name,
+        stat: b.pick.statLabel,
+        side: b.pick.side,
+        line: b.pick.bookLine,
+      })),
+    };
+  } catch (err) {
+    opts.logger?.error({ digest: "send-failed", err: (err as Error).message });
+    await persistPicks(prisma, built, scheduledFor, "failed", (err as Error).message);
+    return { status: "failed", reason: (err as Error).message };
+  }
+}
+
+async function persistPicks(
+  prisma: PrismaClient,
+  built: Array<{ pick: SelectedPick; imagePng: Buffer | null; tweetText: string; analysis: string; index: number }>,
+  scheduledFor: Date,
+  status: "sent" | "skipped" | "failed",
+  error?: string,
+): Promise<void> {
+  for (const b of built) {
+    await prisma.dailyPick.create({
+      data: {
+        slot: b.index,
+        scheduledFor,
+        gameId: b.pick.gameId,
+        playerId: b.pick.player.id,
+        stat: b.pick.stat,
+        bookLine: b.pick.bookLine,
+        bookSide: b.pick.side,
+        modelMid: b.pick.modelMid,
+        edgeMagnitude: b.pick.edgeMagnitude,
+        strengthTier: b.pick.strengthTier,
+        tweetText: b.tweetText,
+        // Cast Buffer → Uint8Array<ArrayBuffer> for Prisma's stricter
+        // typing under newer @types/node (Buffer<ArrayBufferLike> no
+        // longer auto-narrows to Uint8Array<ArrayBuffer>). Runtime
+        // semantics are identical — Buffer is a Uint8Array subclass
+        // and Node's Buffer is always backed by a regular ArrayBuffer
+        // (never SharedArrayBuffer) so the cast is safe.
+        imagePng: b.imagePng as unknown as Uint8Array<ArrayBuffer> | null,
+        status,
+        error,
+      },
+    });
+  }
+}
+
+// ---------- HTML email composition ---------------------------------------
+
+function composeHtmlEmail(
+  built: Array<{ pick: SelectedPick; imagePng: Buffer | null; tweetText: string; analysis: string; index: number }>,
+  scheduledFor: Date,
+): string {
+  const cards = built
+    .map((b, i) => {
+      const tierColor =
+        b.pick.strengthTier === "strong" ? "#7c5cff" :
+        b.pick.strengthTier === "moderate" ? "#5a8dff" :
+        "#aab1c5";
+      const sideColor = b.pick.side === "over" ? "#36c896" : "#ff6b6b";
+      return `
+        <tr><td style="padding-top: 32px;">
+          <h2 style="font-family: -apple-system, Segoe UI, Roboto, sans-serif; font-size: 20px; color: #f4f6fb; margin: 0 0 8px 0;">
+            #${i + 1} · ${escapeHtml(b.pick.player.name)} <span style="color:${tierColor}; font-size: 14px; padding: 3px 10px; border-radius: 999px; background:${tierColor}22; margin-left: 6px;">${b.pick.strengthTier.toUpperCase()}</span>
+          </h2>
+          <p style="font-family: -apple-system, Segoe UI, Roboto, sans-serif; font-size: 15px; color: #aab1c5; margin: 0 0 12px 0;">
+            <span style="color:${sideColor}; font-weight: 700;">${b.pick.side.toUpperCase()} ${b.pick.bookLine.toFixed(1)} ${escapeHtml(b.pick.statLabel)}</span> ·
+            ${escapeHtml(b.pick.matchup)} ·
+            Model ${b.pick.modelMid.toFixed(1)} (range ${b.pick.modelLow.toFixed(1)}–${b.pick.modelHigh.toFixed(1)}) ·
+            edge ${b.pick.edge >= 0 ? "+" : ""}${b.pick.edge.toFixed(1)} ·
+            line via ${escapeHtml(b.pick.bookSource)}
+          </p>
+          ${b.imagePng ? `<div style="background: #161b29; border: 1px solid #2a2f44; border-radius: 8px; padding: 12px 16px; margin: 0 0 16px 0;">
+            <p style="font-family: -apple-system, Segoe UI, Roboto, sans-serif; font-size: 13px; color: #aab1c5; margin: 0;">📎 <strong>Card image attached:</strong> <span style="font-family: ui-monospace, Menlo, Consolas, monospace; color: #f4f6fb;">pick-${i + 1}-${slug(b.pick.player.name)}.png</span> — drag onto your X post.</p>
+          </div>` : ""}
+          <!-- Full analysis (primary content). Each paragraph rendered with
+               a small bottom margin so spacing in Gmail/Outlook stays
+               consistent. -->
+          <div style="margin: 0 0 16px 0;">
+            <p style="font-family: -apple-system, Segoe UI, Roboto, sans-serif; font-size: 12px; color: #aab1c5; margin: 0 0 12px 0; letter-spacing: 1.5px;">FULL ANALYSIS</p>
+            ${b.analysis
+              .split(/\n\n+/)
+              .map((p) => `<p style="font-family: -apple-system, Segoe UI, Roboto, sans-serif; font-size: 15px; line-height: 1.6; color: #d8dceb; margin: 0 0 14px 0;">${escapeHtml(p.trim())}</p>`)
+              .join("")}
+          </div>
+          <!-- Compressed tweet text in a code block for fast copy-paste. -->
+          <div style="background: #161b29; border: 1px solid #2a2f44; border-radius: 8px; padding: 16px; margin: 0 0 12px 0;">
+            <p style="font-family: -apple-system, Segoe UI, Roboto, sans-serif; font-size: 12px; color: #aab1c5; margin: 0 0 8px 0; letter-spacing: 1.5px;">QUICK-POST TWEET (≤280 CHARS)</p>
+            <pre style="font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 14px; color: #f4f6fb; white-space: pre-wrap; word-wrap: break-word; margin: 0;">${escapeHtml(b.tweetText)}</pre>
+          </div>
+          <p style="font-family: -apple-system, Segoe UI, Roboto, sans-serif; font-size: 12px; color: #6c7691; margin: 0;">
+            ${b.tweetText.length} / 280 chars · ${wordCount(b.analysis)} words in full analysis · attached: pick-${i + 1}-${slug(b.pick.player.name)}.png
+          </p>
+        </td></tr>
+      `;
+    })
+    .join("");
+
+  return `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin: 0; padding: 0; background: #0b0e16; color: #f4f6fb;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background: #0b0e16;">
+    <tr><td align="center" style="padding: 32px 16px;">
+      <table role="presentation" width="640" cellspacing="0" cellpadding="0" style="max-width: 640px;">
+        <tr><td style="padding-bottom: 8px; border-bottom: 1px solid #2a2f44;">
+          <h1 style="font-family: -apple-system, Segoe UI, Roboto, sans-serif; font-size: 22px; color: #f4f6fb; margin: 0; letter-spacing: 2px;">PROPEDGE</h1>
+          <p style="font-family: -apple-system, Segoe UI, Roboto, sans-serif; font-size: 14px; color: #aab1c5; margin: 4px 0 0 0;">Daily picks · ${escapeHtml(formatDate(scheduledFor))}</p>
+        </td></tr>
+        <tr><td style="padding-top: 16px;">
+          <p style="font-family: -apple-system, Segoe UI, Roboto, sans-serif; font-size: 14px; color: #aab1c5; line-height: 1.5; margin: 0;">
+            ${built.length} ${built.length === 1 ? "pick" : "picks"} from tonight's slate, sorted by edge × strength tier.
+            For each, the tweet text below is ready to copy-paste — and the matching PNG card is attached
+            (and embedded above) so you can drag it onto your post.
+          </p>
+        </td></tr>
+        ${cards}
+        <tr><td style="padding-top: 32px; padding-top: 32px; border-top: 1px solid #2a2f44;">
+          <p style="font-family: -apple-system, Segoe UI, Roboto, sans-serif; font-size: 12px; color: #6c7691; margin: 0; line-height: 1.6;">
+            Generated by <span style="color:#aab1c5;">propedge.com</span> ·
+            edge magnitudes are |model − line|; tier thresholds match the admin grader ·
+            picks dedupe against the last 5 days, so you won't see the same player back-to-back.
+          </p>
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+</body></html>`;
+}
+
+function composePlainTextEmail(
+  built: Array<{ pick: SelectedPick; imagePng: Buffer | null; tweetText: string; analysis: string; index: number }>,
+  scheduledFor: Date,
+): string {
+  const lines: string[] = [];
+  lines.push(`PROPEDGE — Daily picks · ${formatDate(scheduledFor)}`);
+  lines.push("");
+  for (const b of built) {
+    lines.push(`────────────────────────────────────────`);
+    lines.push(`#${b.index + 1} · ${b.pick.player.name} [${b.pick.strengthTier.toUpperCase()}]`);
+    lines.push(`${b.pick.side.toUpperCase()} ${b.pick.bookLine.toFixed(1)} ${b.pick.statLabel} · ${b.pick.matchup}`);
+    lines.push(`Model ${b.pick.modelMid.toFixed(1)} · edge ${b.pick.edge >= 0 ? "+" : ""}${b.pick.edge.toFixed(1)} · line via ${b.pick.bookSource}`);
+    lines.push("");
+    lines.push("FULL ANALYSIS");
+    lines.push(b.analysis);
+    lines.push("");
+    lines.push("QUICK-POST TWEET");
+    lines.push(b.tweetText);
+    lines.push("");
+  }
+  return lines.join("\n");
+}
+
+function formatDate(d: Date): string {
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Chicago",
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+  }).format(d);
+}
+
+function escapeHtml(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function slug(s: string): string {
+  return s
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 30);
+}
+
+function wordCount(s: string): number {
+  return s.trim().split(/\s+/).filter(Boolean).length;
+}

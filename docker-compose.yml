@@ -1,0 +1,61 @@
+# Local stack — postgres + backend + frontend.
+#
+# Always-on:
+#   `restart: unless-stopped` keeps every container alive across host
+#   reboots and Docker Desktop restarts. The container only stops when
+#   you explicitly run `docker compose stop` (or `down`); after that it
+#   stays down until you bring it back up. If a container crashes, it
+#   auto-recovers within seconds. Combined with the Docker Desktop
+#   "Start when you sign in" setting (Settings → General), this means
+#   you never need to manually start anything — log into Windows and
+#   `http://localhost:5173` is already live.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: lfg
+      POSTGRES_PASSWORD: lfg_password
+      POSTGRES_DB: lfg_basketball
+    ports:
+      - "5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lfg -d lfg_basketball"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: .
+      dockerfile: packages/backend/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "3001:3001"
+    environment:
+      DATABASE_URL: postgresql://lfg:lfg_password@postgres:5432/lfg_basketball?schema=public
+      PORT: "3001"
+      HOST: "0.0.0.0"
+      JWT_SECRET: change-me-in-production
+      NODE_ENV: development
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./seed:/app/seed
+
+  frontend:
+    build:
+      context: .
+      dockerfile: packages/frontend/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "5173:80"
+    depends_on:
+      - backend
+
+volumes:
+  pgdata:

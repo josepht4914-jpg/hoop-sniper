@@ -1,0 +1,6 @@
+[
+  { "external_id": "team_lal", "name": "Los Angeles Lions", "abbreviation": "LAL", "conference": "West", "division": "Pacific" },
+  { "external_id": "team_bos", "name": "Boston Bears", "abbreviation": "BOS", "conference": "East", "division": "Atlantic" },
+  { "external_id": "team_chi", "name": "Chicago Chargers", "abbreviation": "CHI", "conference": "East", "division": "Central" },
+  { "external_id": "team_gsw", "name": "Golden State Waves", "abbreviation": "GSW", "conference": "West", "division": "Pacific" }
+]

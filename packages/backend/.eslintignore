@@ -1,0 +1,5 @@
+node_modules
+dist
+# Archived one-shot scripts (May 2026 cleanup) — see tsconfig.json
+# `exclude` for matching tsc behavior.
+src/scripts/_archive

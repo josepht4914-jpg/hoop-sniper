@@ -1,0 +1,6 @@
+game_id,date,home_team_id,away_team_id,home_score,away_score,season
+game_001,2025-01-15,team_lal,team_bos,112,105,2025
+game_002,2025-01-20,team_bos,team_lal,98,101,2025
+game_003,2025-02-01,team_lal,team_chi,120,115,2025
+game_004,2025-02-10,team_chi,team_bos,108,110,2025
+game_005,2025-02-20,team_gsw,team_lal,105,112,2025

@@ -1,0 +1,8 @@
+User-agent: *
+Allow: /
+
+# Operator-only. The page guards itself with a password and we don't
+# want it surfaced in search anyway.
+Disallow: /admin
+
+Sitemap: https://propedge.app/sitemap.xml

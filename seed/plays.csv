@@ -1,0 +1,41 @@
+play_id,game_id,period,time_remaining,event_type,player_id,team_id,points,assist_id,description,home_score,away_score
+pl001,game_001,1,10:30,made_shot,p1,team_lal,2,p2,Driving layup,2,0
+pl002,game_001,1,09:15,missed_shot,p1,team_lal,0,,Mid-range jumper,2,0
+pl003,game_001,1,09:10,rebound,p5,team_lal,0,,Offensive rebound,2,0
+pl004,game_001,1,07:45,made_shot,p1,team_lal,3,p2,Corner three,5,0
+pl005,game_001,1,07:00,turnover,p7,team_bos,0,,Bad pass,5,0
+pl006,game_001,1,06:30,made_shot,p6,team_bos,3,,Corner three,5,3
+pl007,game_001,1,05:20,made_shot,p1,team_lal,3,p3,Pull-up three,8,3
+pl008,game_001,1,04:10,made_shot,p2,team_lal,2,,Layup,10,3
+pl009,game_001,1,03:00,foul,p4,team_lal,0,,Personal foul,10,3
+pl010,game_001,1,02:50,made_shot,p6,team_bos,2,,Free throw 1 of 2,10,5
+pl011,game_001,2,10:00,missed_shot,p2,team_lal,0,,Three-pointer,10,5
+pl012,game_001,2,08:30,made_shot,p7,team_bos,2,,Mid-range,10,7
+pl013,game_001,2,06:00,made_shot,p1,team_lal,2,,Layup,12,7
+pl014,game_001,2,04:00,missed_shot,p1,team_lal,0,,Three-pointer,12,7
+pl015,game_001,2,02:00,made_shot,p6,team_bos,3,,Three-pointer,12,10
+pl016,game_001,3,09:00,made_shot,p1,team_lal,2,p2,Mid-range jumper,14,10
+pl017,game_001,3,07:00,missed_shot,p1,team_lal,0,,Three-pointer,14,10
+pl018,game_001,3,05:00,made_shot,p6,team_bos,2,,Layup,14,12
+pl019,game_001,3,03:00,made_shot,p3,team_lal,3,p1,Three-pointer,17,12
+pl020,game_001,3,01:00,missed_shot,p8,team_bos,0,,Layup,17,12
+pl021,game_001,4,10:00,made_shot,p1,team_lal,2,,Layup,19,12
+pl022,game_001,4,08:00,made_shot,p1,team_lal,3,p2,Corner three,22,12
+pl023,game_001,4,06:00,missed_shot,p6,team_bos,0,,Mid-range,22,12
+pl024,game_001,4,04:00,missed_shot,p6,team_bos,0,,Three-pointer,22,12
+pl025,game_002,1,11:00,made_shot,p1,team_lal,2,,Layup,0,2
+pl026,game_002,1,08:00,made_shot,p1,team_lal,3,,Three-pointer,0,5
+pl027,game_002,1,06:00,made_shot,p6,team_bos,2,,Floater,2,5
+pl028,game_002,1,04:00,missed_shot,p6,team_bos,0,,Three-pointer,2,5
+pl029,game_002,2,10:00,made_shot,p1,team_lal,2,,Layup,2,7
+pl030,game_002,2,07:00,missed_shot,p1,team_lal,0,,Three-pointer,2,7
+pl031,game_002,2,05:00,made_shot,p7,team_bos,2,,Jump shot,4,7
+pl032,game_002,2,03:00,made_shot,p2,team_lal,3,,Corner three,4,10
+pl033,game_002,3,09:00,missed_shot,p1,team_lal,0,,Mid-range,4,10
+pl034,game_002,3,07:00,made_shot,p6,team_bos,2,,Layup,6,10
+pl035,game_002,3,05:00,made_shot,p1,team_lal,3,,Three-pointer,6,13
+pl036,game_002,3,03:00,missed_shot,p8,team_bos,0,,Three-pointer,6,13
+pl037,game_002,4,10:00,made_shot,p1,team_lal,2,,Layup,6,15
+pl038,game_002,4,08:00,made_shot,p6,team_bos,3,,Three-pointer,9,15
+pl039,game_002,4,06:00,missed_shot,p1,team_lal,0,,Mid-range,9,15
+pl040,game_002,4,04:00,made_shot,p6,team_bos,2,,Layup,11,15

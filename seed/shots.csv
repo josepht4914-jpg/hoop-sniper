@@ -1,0 +1,41 @@
+shot_id,game_id,player_id,team_id,period,time_remaining,x,y,made,shot_distance,shot_type,shot_zone,defender_id
+s001,game_001,p1,team_lal,1,10:30,-22,15,true,2.7,2PT,Restricted Area,p6
+s002,game_001,p1,team_lal,1,09:15,50,85,false,9.8,2PT,Right Mid-Range,p6
+s003,game_001,p1,team_lal,1,07:45,-180,40,true,18.4,3PT,Left Corner 3,p8
+s004,game_001,p1,team_lal,1,05:20,0,240,true,24.0,3PT,Center 3,p6
+s005,game_001,p6,team_bos,1,11:00,30,10,true,3.2,2PT,Restricted Area,p1
+s006,game_001,p6,team_bos,1,08:40,-100,180,false,20.6,2PT,Left Mid-Range,p3
+s007,game_001,p6,team_bos,1,06:30,220,30,true,22.2,3PT,Right Corner 3,p1
+s008,game_001,p2,team_lal,1,04:10,0,5,true,0.5,2PT,Restricted Area,p7
+s009,game_001,p2,team_lal,2,10:00,150,200,false,25.0,3PT,Right Wing 3,p7
+s010,game_001,p7,team_bos,2,08:30,-60,100,true,11.7,2PT,Left Mid-Range,p2
+s011,game_001,p1,team_lal,2,06:00,10,30,true,3.2,2PT,Restricted Area,p6
+s012,game_001,p1,team_lal,2,04:00,-200,50,false,20.6,3PT,Left Wing 3,p6
+s013,game_001,p6,team_bos,2,02:00,0,250,true,25.0,3PT,Center 3,p1
+s014,game_001,p1,team_lal,3,09:00,80,60,true,10.0,2PT,Right Mid-Range,p8
+s015,game_001,p1,team_lal,3,07:00,-150,250,false,29.2,3PT,Left Wing 3,p6
+s016,game_001,p6,team_bos,3,05:00,0,0,true,0.0,2PT,Restricted Area,p3
+s017,game_001,p3,team_lal,3,03:00,100,200,true,22.4,3PT,Right Wing 3,p9
+s018,game_001,p8,team_bos,3,01:00,-30,20,false,3.6,2PT,Restricted Area,p4
+s019,game_001,p1,team_lal,4,10:00,0,10,true,1.0,2PT,Restricted Area,p6
+s020,game_001,p1,team_lal,4,08:00,230,50,true,23.5,3PT,Right Corner 3,p6
+s021,game_001,p6,team_bos,4,06:00,-50,150,false,15.8,2PT,Left Mid-Range,p1
+s022,game_001,p6,team_bos,4,04:00,0,260,false,26.0,3PT,Center 3,p3
+s023,game_002,p1,team_lal,1,11:00,10,20,true,2.2,2PT,Restricted Area,p6
+s024,game_002,p1,team_lal,1,08:00,-100,250,true,26.9,3PT,Left Wing 3,p8
+s025,game_002,p6,team_bos,1,06:00,40,40,true,5.7,2PT,Paint (Non-RA),p1
+s026,game_002,p6,team_bos,1,04:00,200,250,false,32.0,3PT,Right Wing 3,p1
+s027,game_002,p1,team_lal,2,10:00,-20,10,true,2.2,2PT,Restricted Area,p6
+s028,game_002,p1,team_lal,2,07:00,0,260,false,26.0,3PT,Center 3,p6
+s029,game_002,p7,team_bos,2,05:00,100,100,true,14.1,2PT,Right Mid-Range,p2
+s030,game_002,p2,team_lal,2,03:00,-230,40,true,23.3,3PT,Left Corner 3,p7
+s031,game_002,p1,team_lal,3,09:00,60,80,false,10.0,2PT,Right Mid-Range,p6
+s032,game_002,p6,team_bos,3,07:00,0,5,true,0.5,2PT,Restricted Area,p3
+s033,game_002,p1,team_lal,3,05:00,-10,250,true,25.0,3PT,Center 3,p8
+s034,game_002,p8,team_bos,3,03:00,150,200,false,25.0,3PT,Right Wing 3,p4
+s035,game_002,p1,team_lal,4,10:00,0,0,true,0.0,2PT,Restricted Area,p6
+s036,game_002,p6,team_bos,4,08:00,-200,50,true,20.6,3PT,Left Wing 3,p1
+s037,game_002,p1,team_lal,4,06:00,100,150,false,18.0,2PT,Right Mid-Range,p6
+s038,game_002,p6,team_bos,4,04:00,10,10,true,1.4,2PT,Restricted Area,p1
+s039,game_003,p1,team_lal,1,10:00,-30,10,true,3.2,2PT,Restricted Area,
+s040,game_003,p1,team_lal,1,07:00,240,40,true,24.3,3PT,Right Corner 3,

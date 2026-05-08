@@ -1,0 +1,33 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "outDir": "./dist",
+    "rootDir": "./src",
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["./src/*"]
+    }
+  },
+  "include": ["src/**/*"],
+  "exclude": [
+    "node_modules",
+    "dist",
+    "tests",
+    // Ad-hoc debug + probe scripts — invoked manually via tsx, not part
+    // of the production runtime. They drift from upstream Prisma
+    // generated types as the schema evolves and we don't keep them
+    // green; excluding them from the project compile keeps `tsc`
+    // (and therefore the Docker build) passing.
+    "src/scripts/debug*.ts",
+    "src/scripts/probe*.ts",
+    // Archived one-shot scripts (May 2026 cleanup). 91 files moved
+    // here from src/scripts/ — diagnostics, audits, smoke tests, and
+    // session-specific debug utilities whose underlying migration
+    // already shipped or whose findings already landed as production
+    // changes. Kept under git so they can be referenced for future
+    // similar audits, but no longer compiled / linted by CI. To run
+    // one: `npx tsx src/scripts/_archive/<name>.ts`. Some imports
+    // may need their relative paths bumped from ../ to ../../.
+    "src/scripts/_archive/**/*"
+  ]
+}

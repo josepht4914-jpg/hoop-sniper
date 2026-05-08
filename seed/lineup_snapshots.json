@@ -1,0 +1,18 @@
+[
+  { "game_external_id": "game_001", "period": 1, "time_start": "12:00", "time_end": "06:00", "home_players": "p1,p2,p3,p4,p5", "away_players": "p6,p7,p8,p9,p10", "home_points": 8, "away_points": 3 },
+  { "game_external_id": "game_001", "period": 1, "time_start": "06:00", "time_end": "00:00", "home_players": "p1,p2,p3,p4,p5", "away_players": "p6,p7,p8,p9,p10", "home_points": 5, "away_points": 5 },
+  { "game_external_id": "game_001", "period": 2, "time_start": "12:00", "time_end": "06:00", "home_players": "p1,p2,p3,p4,p5", "away_players": "p6,p7,p8,p9,p10", "home_points": 2, "away_points": 4 },
+  { "game_external_id": "game_001", "period": 2, "time_start": "06:00", "time_end": "00:00", "home_players": "p2,p3,p4,p5", "away_players": "p6,p7,p8,p9,p10", "home_points": 3, "away_points": 6 },
+  { "game_external_id": "game_001", "period": 3, "time_start": "12:00", "time_end": "06:00", "home_players": "p1,p2,p3,p4,p5", "away_players": "p6,p7,p8,p9,p10", "home_points": 5, "away_points": 2 },
+  { "game_external_id": "game_001", "period": 3, "time_start": "06:00", "time_end": "00:00", "home_players": "p1,p3,p4,p5", "away_players": "p6,p7,p8,p9,p10", "home_points": 6, "away_points": 3 },
+  { "game_external_id": "game_001", "period": 4, "time_start": "12:00", "time_end": "06:00", "home_players": "p1,p2,p3,p4,p5", "away_players": "p6,p7,p8,p9,p10", "home_points": 8, "away_points": 2 },
+  { "game_external_id": "game_001", "period": 4, "time_start": "06:00", "time_end": "00:00", "home_players": "p1,p2,p3,p4,p5", "away_players": "p6,p7,p8,p9,p10", "home_points": 4, "away_points": 3 },
+  { "game_external_id": "game_002", "period": 1, "time_start": "12:00", "time_end": "06:00", "home_players": "p6,p7,p8,p9,p10", "away_players": "p1,p2,p3,p4,p5", "home_points": 2, "away_points": 7 },
+  { "game_external_id": "game_002", "period": 1, "time_start": "06:00", "time_end": "00:00", "home_players": "p6,p7,p8,p9,p10", "away_players": "p1,p2,p3,p4,p5", "home_points": 4, "away_points": 3 },
+  { "game_external_id": "game_002", "period": 2, "time_start": "12:00", "time_end": "06:00", "home_players": "p6,p7,p8,p9,p10", "away_players": "p1,p2,p3,p4,p5", "home_points": 2, "away_points": 5 },
+  { "game_external_id": "game_002", "period": 2, "time_start": "06:00", "time_end": "00:00", "home_players": "p6,p7,p8,p9,p10", "away_players": "p2,p3,p4,p5", "home_points": 5, "away_points": 3 },
+  { "game_external_id": "game_002", "period": 3, "time_start": "12:00", "time_end": "06:00", "home_players": "p6,p7,p8,p9,p10", "away_players": "p1,p2,p3,p4,p5", "home_points": 4, "away_points": 3 },
+  { "game_external_id": "game_002", "period": 3, "time_start": "06:00", "time_end": "00:00", "home_players": "p6,p7,p8,p9,p10", "away_players": "p1,p2,p3,p4,p5", "home_points": 3, "away_points": 5 },
+  { "game_external_id": "game_002", "period": 4, "time_start": "12:00", "time_end": "06:00", "home_players": "p6,p7,p8,p9,p10", "away_players": "p1,p2,p3,p4,p5", "home_points": 2, "away_points": 4 },
+  { "game_external_id": "game_002", "period": 4, "time_start": "06:00", "time_end": "00:00", "home_players": "p6,p7,p8,p9,p10", "away_players": "p1,p3,p4,p5", "home_points": 5, "away_points": 2 }
+]

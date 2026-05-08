@@ -1,0 +1,870 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="theme-color" content="#05080f" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#f8fafc" media="(prefers-color-scheme: light)" />
+    <title>PropEdge — NBA Prop Projections, ELO &amp; Best Bets</title>
+    <meta
+      name="description"
+      content="PropEdge models tonight's NBA slate — ELO ratings, projected player props, and best-bet picks confirmed by sharp money and expert consensus."
+    />
+    <link rel="canonical" href="https://propedge.app/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="PropEdge" />
+    <meta property="og:title" content="PropEdge — NBA Prop Projections, ELO &amp; Best Bets" />
+    <meta
+      property="og:description"
+      content="PropEdge models tonight's NBA slate — ELO ratings, projected player props, and best-bet picks confirmed by sharp money and expert consensus."
+    />
+    <meta property="og:url" content="https://propedge.app/" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="PropEdge — NBA Prop Projections, ELO &amp; Best Bets" />
+    <meta
+      name="twitter:description"
+      content="PropEdge models tonight's NBA slate — ELO ratings, projected player props, and best-bet picks confirmed by sharp money and expert consensus."
+    />
+    <link rel="preconnect" href="https://rsms.me/" />
+    <link rel="stylesheet" href="https://rsms.me/inter/inter.css" />
+    <style>
+      /* ====================================================================
+         PropEdge design system — tokens + primitives.
+         Dark is the default. `[data-theme="light"]` on <html> swaps every
+         token, so all chrome (and any surface that opts into the tokens)
+         flips cleanly.
+         ==================================================================== */
+      :root,
+      :root[data-theme="dark"] {
+        /* Page surfaces */
+        --bg-base: #05080f;
+        --bg-grad-from: #05080f;
+        --bg-grad-to: #0c1424;
+        --bg-elevated: rgba(15, 23, 42, 0.7);
+        --bg-glass: rgba(15, 23, 42, 0.55);
+
+        /* Card / panel surfaces, tiered light → heavy emphasis */
+        --surface: #1e293b;
+        --surface-1: rgba(30, 41, 59, 0.85);
+        --surface-2: rgba(15, 23, 42, 0.55);
+        --surface-3: rgba(15, 23, 42, 0.85);
+        --surface-alt: rgba(148, 163, 184, 0.06);
+        --surface-border: #334155;
+
+        /* Borders */
+        --border-subtle: rgba(148, 163, 184, 0.12);
+        --border-strong: rgba(148, 163, 184, 0.22);
+
+        /* Text */
+        --text-primary: #f1f5f9;
+        --text-secondary: #cbd5e1;
+        --text-muted: #94a3b8;
+        --text: #f8fafc;
+        --muted: #94a3b8;
+
+        /* Brand + accents */
+        --accent: #22d3ee;
+        --accent-soft: #7c5cff;
+        --accent-glow: rgba(34, 211, 238, 0.35);
+        --link: #67e8f9;
+
+        /* Semantic */
+        --success: #22c55e;
+        --success-soft: rgba(34, 197, 94, 0.15);
+        --success-border: rgba(34, 197, 94, 0.32);
+        --danger: #ef4444;
+        --danger-soft: rgba(239, 68, 68, 0.16);
+        --danger-border: rgba(239, 68, 68, 0.34);
+        --warn: #f59e0b;
+        --warn-soft: rgba(245, 158, 11, 0.16);
+        --warn-border: rgba(245, 158, 11, 0.34);
+        --info: #38bdf8;
+        --info-soft: rgba(56, 189, 248, 0.16);
+        --info-border: rgba(56, 189, 248, 0.34);
+
+        /* Shape */
+        --radius-sm: 6px;
+        --radius-md: 10px;
+        --radius-lg: 14px;
+        --radius-xl: 20px;
+        --space-1: 4px;
+        --space-2: 8px;
+        --space-3: 12px;
+        --space-4: 16px;
+        --space-5: 20px;
+        --space-6: 28px;
+        --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 30px rgba(0, 0, 0, 0.35);
+        --shadow-lift: 0 1px 2px rgba(0, 0, 0, 0.18), 0 18px 38px -18px rgba(0, 0, 0, 0.55);
+        --shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 30px rgba(0, 0, 0, 0.35);
+        --ring: var(--accent);
+        --ring-offset: var(--bg-base);
+        --backdrop-blur: 20px;
+      }
+
+      :root[data-theme="light"] {
+        --bg-base: #f6f8fc;
+        --bg-grad-from: #ffffff;
+        --bg-grad-to: #eef2f7;
+        --bg-elevated: rgba(255, 255, 255, 0.85);
+        --bg-glass: rgba(255, 255, 255, 0.65);
+
+        --surface: #ffffff;
+        --surface-1: #ffffff;
+        --surface-2: #f8fafc;
+        --surface-3: #f1f5f9;
+        --surface-alt: rgba(15, 23, 42, 0.04);
+        --surface-border: #e2e8f0;
+
+        --border-subtle: rgba(15, 23, 42, 0.07);
+        --border-strong: rgba(15, 23, 42, 0.14);
+
+        --text-primary: #0f172a;
+        --text-secondary: #334155;
+        --text-muted: #64748b;
+        --text: #0f172a;
+        --muted: #64748b;
+
+        --accent: #0891b2;
+        --accent-soft: #6366f1;
+        --accent-glow: rgba(8, 145, 178, 0.18);
+        --link: #0e7490;
+
+        --success: #16a34a;
+        --success-soft: rgba(22, 163, 74, 0.12);
+        --success-border: rgba(22, 163, 74, 0.28);
+        --danger: #dc2626;
+        --danger-soft: rgba(220, 38, 38, 0.10);
+        --danger-border: rgba(220, 38, 38, 0.26);
+        --warn: #d97706;
+        --warn-soft: rgba(217, 119, 6, 0.12);
+        --warn-border: rgba(217, 119, 6, 0.30);
+        --info: #0284c7;
+        --info-soft: rgba(2, 132, 199, 0.10);
+        --info-border: rgba(2, 132, 199, 0.28);
+
+        --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 30px rgba(15, 23, 42, 0.06);
+        --shadow-lift: 0 1px 2px rgba(15, 23, 42, 0.06), 0 18px 36px -18px rgba(15, 23, 42, 0.18);
+        --shadow-soft: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 30px rgba(15, 23, 42, 0.06);
+        --backdrop-blur: 16px;
+      }
+
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+      html,
+      body {
+        height: 100%;
+      }
+      body {
+        font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+          sans-serif;
+        font-feature-settings: "cv11", "ss01", "ss03";
+        background: var(--bg-base);
+        background-image: radial-gradient(
+            circle at 0% 0%,
+            color-mix(in srgb, var(--accent) 8%, transparent) 0%,
+            transparent 50%
+          ),
+          linear-gradient(180deg, var(--bg-grad-from) 0%, var(--bg-grad-to) 100%);
+        background-attachment: fixed;
+        color: var(--text-primary);
+        -webkit-font-smoothing: antialiased;
+        text-rendering: optimizeLegibility;
+        transition: background-color 200ms ease, color 200ms ease;
+      }
+      a {
+        color: var(--link);
+        text-decoration: none;
+        transition: color 150ms ease;
+      }
+      a:hover {
+        color: var(--accent);
+      }
+
+      /* Global focus ring — uses :focus-visible so mouse users don't get
+         the ring on click, but keyboard users always do. */
+      :focus {
+        outline: none;
+      }
+      :focus-visible {
+        outline: 2px solid var(--ring);
+        outline-offset: 2px;
+        border-radius: 4px;
+      }
+
+      ::-webkit-scrollbar {
+        width: 10px;
+        height: 10px;
+      }
+      ::-webkit-scrollbar-track {
+        background: transparent;
+      }
+      ::-webkit-scrollbar-thumb {
+        background: var(--border-strong);
+        border-radius: 8px;
+      }
+      ::-webkit-scrollbar-thumb:hover {
+        background: var(--text-muted);
+      }
+
+      ::selection {
+        background: color-mix(in srgb, var(--accent) 35%, transparent);
+        color: var(--text-primary);
+      }
+
+      /* ----- Skip-to-content link for keyboard users ---------------------- */
+      .lfg-skip-link {
+        position: absolute;
+        left: 12px;
+        top: 12px;
+        padding: 8px 14px;
+        background: var(--surface);
+        color: var(--text-primary);
+        border: 1px solid var(--border-strong);
+        border-radius: 8px;
+        font-size: 13px;
+        font-weight: 600;
+        z-index: 100;
+        transform: translateY(-200%);
+        transition: transform 160ms ease;
+      }
+      .lfg-skip-link:focus {
+        transform: translateY(0);
+      }
+
+      /* ----- Top nav ------------------------------------------------------ */
+      .lfg-nav {
+        position: sticky;
+        top: 0;
+        z-index: 30;
+        display: flex;
+        align-items: center;
+        gap: 0.6rem;
+        padding: 0.85rem clamp(0.9rem, 2.5vw, 1.75rem);
+        background: var(--bg-glass);
+        backdrop-filter: blur(var(--backdrop-blur)) saturate(180%);
+        -webkit-backdrop-filter: blur(var(--backdrop-blur)) saturate(180%);
+        border-bottom: 1px solid var(--border-subtle);
+      }
+      .lfg-nav-brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.55rem;
+        font-weight: 700;
+        font-size: 1.05rem;
+        letter-spacing: -0.01em;
+        color: var(--text-primary);
+        margin-right: 0.5rem;
+      }
+      .lfg-nav-links {
+        display: flex;
+        align-items: center;
+        gap: 0.35rem;
+        flex: 1;
+        flex-wrap: wrap;
+        min-width: 0;
+      }
+      .lfg-nav-link {
+        font-size: 0.875rem;
+        color: var(--text-secondary);
+        padding: 0.4rem 0.75rem;
+        border-radius: 8px;
+        transition: color 150ms ease, background-color 150ms ease;
+        white-space: nowrap;
+      }
+      .lfg-nav-link:hover {
+        color: var(--text-primary);
+        background: color-mix(in srgb, var(--accent) 10%, transparent);
+      }
+      .lfg-nav-link.is-active {
+        color: var(--text-primary);
+        background: color-mix(in srgb, var(--accent) 18%, transparent);
+        box-shadow: inset 0 0 0 1px var(--border-subtle);
+      }
+      .lfg-nav-toggle {
+        display: none;
+        appearance: none;
+        background: var(--bg-elevated);
+        border: 1px solid var(--border-strong);
+        border-radius: 8px;
+        width: 36px;
+        height: 36px;
+        align-items: center;
+        justify-content: center;
+        color: var(--text-primary);
+        cursor: pointer;
+        font-size: 18px;
+        margin-left: auto;
+      }
+      .lfg-nav-toggle:hover {
+        border-color: var(--accent);
+      }
+      .lfg-theme-toggle {
+        appearance: none;
+        background: var(--bg-elevated);
+        border: 1px solid var(--border-strong);
+        border-radius: 999px;
+        padding: 6px 12px;
+        height: 34px;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        cursor: pointer;
+        color: var(--text-primary);
+        font-size: 13px;
+        font-weight: 500;
+        transition: transform 150ms ease, box-shadow 150ms ease, border-color 150ms ease;
+      }
+      .lfg-theme-toggle:hover {
+        transform: translateY(-1px);
+        border-color: var(--accent);
+        box-shadow: 0 0 0 3px var(--accent-glow);
+      }
+      .lfg-theme-toggle:disabled {
+        opacity: 0.6;
+        cursor: not-allowed;
+        transform: none;
+      }
+      .lfg-theme-toggle-icon {
+        font-size: 14px;
+        line-height: 1;
+      }
+
+      @media (max-width: 760px) {
+        .lfg-nav {
+          flex-wrap: wrap;
+        }
+        .lfg-nav-toggle {
+          display: inline-flex;
+        }
+        .lfg-nav-links {
+          flex: 1 1 100%;
+          flex-direction: column;
+          align-items: stretch;
+          gap: 2px;
+          padding-top: 0.5rem;
+          max-height: 0;
+          overflow: hidden;
+          transition: max-height 220ms ease;
+        }
+        .lfg-nav-links.is-open {
+          max-height: 480px;
+        }
+        .lfg-nav-link {
+          padding: 0.6rem 0.75rem;
+        }
+      }
+
+      /* ----- Main + footer ------------------------------------------------ */
+      .lfg-main {
+        animation: lfg-fade-in 220ms ease-out both;
+      }
+      @keyframes lfg-fade-in {
+        from {
+          opacity: 0;
+        }
+        to {
+          opacity: 1;
+        }
+      }
+      .lfg-footer {
+        padding: 1.25rem clamp(1rem, 4vw, 2.5rem) 1.5rem;
+        text-align: center;
+        font-size: 0.78rem;
+        color: var(--text-muted);
+        border-top: 1px solid var(--border-subtle);
+        line-height: 1.6;
+      }
+      .lfg-footer-brand {
+        color: var(--text-secondary);
+        font-weight: 600;
+      }
+
+      /* ----- Card primitives --------------------------------------------- */
+      .lfg-card {
+        background: var(--bg-elevated);
+        border: 1px solid var(--border-subtle);
+        border-radius: var(--radius-lg);
+        padding: var(--space-4);
+        backdrop-filter: blur(14px);
+        -webkit-backdrop-filter: blur(14px);
+      }
+      .lfg-card-flat {
+        background: var(--surface);
+        border: 1px solid var(--surface-border);
+        border-radius: var(--radius-lg);
+        padding: var(--space-4);
+      }
+      .lfg-card-hoverable {
+        transition: transform 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
+      }
+      .lfg-card-hoverable:hover {
+        transform: translateY(-2px);
+        border-color: var(--border-strong);
+        box-shadow: var(--shadow-lift);
+      }
+
+      /* ----- Page-header pattern ----------------------------------------- */
+      .lfg-page-eyebrow {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 2px;
+        text-transform: uppercase;
+        color: var(--accent);
+        opacity: 0.9;
+        margin-bottom: 6px;
+      }
+      .lfg-page-title {
+        font-size: clamp(1.85rem, 4.5vw, 2.6rem);
+        font-weight: 800;
+        letter-spacing: -0.025em;
+        line-height: 1.05;
+        margin: 0;
+        background: linear-gradient(135deg, var(--text-primary) 0%, var(--accent) 95%);
+        -webkit-background-clip: text;
+        background-clip: text;
+        -webkit-text-fill-color: transparent;
+      }
+      .lfg-page-lead {
+        margin: 8px 0 0;
+        color: var(--text-secondary);
+        font-size: 14px;
+        max-width: 720px;
+        line-height: 1.55;
+      }
+
+      /* ----- Buttons ----------------------------------------------------- */
+      .lfg-btn {
+        appearance: none;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        padding: 8px 14px;
+        border-radius: 8px;
+        font-family: inherit;
+        font-size: 13px;
+        font-weight: 600;
+        line-height: 1;
+        cursor: pointer;
+        background: var(--surface);
+        color: var(--text-primary);
+        border: 1px solid var(--border-strong);
+        transition: transform 130ms ease, box-shadow 130ms ease, border-color 130ms ease,
+          background-color 130ms ease, color 130ms ease, opacity 130ms ease;
+      }
+      .lfg-btn:hover:not(:disabled) {
+        transform: translateY(-1px);
+        border-color: var(--accent);
+      }
+      .lfg-btn:disabled {
+        opacity: 0.55;
+        cursor: not-allowed;
+        transform: none;
+      }
+      .lfg-btn--primary {
+        background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 60%, var(--accent-soft)));
+        color: var(--bg-base);
+        border-color: transparent;
+        box-shadow: 0 0 18px var(--accent-glow);
+      }
+      .lfg-btn--primary:hover:not(:disabled) {
+        box-shadow: 0 0 24px var(--accent-glow);
+      }
+      .lfg-btn--ghost {
+        background: transparent;
+        border-color: var(--border-subtle);
+        color: var(--text-secondary);
+      }
+      .lfg-btn--ghost:hover:not(:disabled) {
+        color: var(--text-primary);
+        border-color: var(--border-strong);
+      }
+      .lfg-btn--danger {
+        background: var(--danger-soft);
+        border-color: var(--danger-border);
+        color: var(--danger);
+      }
+      .lfg-btn--sm {
+        padding: 5px 10px;
+        font-size: 12px;
+      }
+
+      /* ----- Inputs ------------------------------------------------------- */
+      .lfg-input,
+      .lfg-select,
+      .lfg-textarea {
+        appearance: none;
+        width: 100%;
+        background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+        border: 1px solid var(--border-strong);
+        border-radius: 10px;
+        padding: 10px 12px;
+        font-size: 14px;
+        font-family: inherit;
+        color: var(--text-primary);
+        transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+      }
+      :root[data-theme="light"] .lfg-input,
+      :root[data-theme="light"] .lfg-select,
+      :root[data-theme="light"] .lfg-textarea {
+        background: var(--surface);
+      }
+      .lfg-input::placeholder,
+      .lfg-textarea::placeholder {
+        color: var(--text-muted);
+      }
+      .lfg-input:focus,
+      .lfg-select:focus,
+      .lfg-textarea:focus {
+        outline: none;
+        border-color: var(--accent);
+        box-shadow: 0 0 0 3px var(--accent-glow);
+      }
+      .lfg-select {
+        background-image: linear-gradient(45deg, transparent 50%, currentColor 50%),
+          linear-gradient(135deg, currentColor 50%, transparent 50%);
+        background-position: calc(100% - 16px) 50%, calc(100% - 11px) 50%;
+        background-size: 5px 5px;
+        background-repeat: no-repeat;
+        padding-right: 32px;
+        cursor: pointer;
+      }
+
+      /* ----- Pills / chips ----------------------------------------------- */
+      .lfg-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 3px 10px;
+        border-radius: 999px;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.4px;
+        text-transform: uppercase;
+        background: var(--surface-alt);
+        border: 1px solid var(--border-subtle);
+        color: var(--text-secondary);
+        white-space: nowrap;
+      }
+      .lfg-pill--success {
+        background: var(--success-soft);
+        border-color: var(--success-border);
+        color: var(--success);
+      }
+      .lfg-pill--danger {
+        background: var(--danger-soft);
+        border-color: var(--danger-border);
+        color: var(--danger);
+      }
+      .lfg-pill--warn {
+        background: var(--warn-soft);
+        border-color: var(--warn-border);
+        color: var(--warn);
+      }
+      .lfg-pill--info {
+        background: var(--info-soft);
+        border-color: var(--info-border);
+        color: var(--info);
+      }
+      .lfg-pill--accent {
+        background: color-mix(in srgb, var(--accent) 14%, transparent);
+        border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+        color: var(--accent);
+      }
+
+      /* ----- Tables ------------------------------------------------------- */
+      .lfg-table-wrap {
+        background: var(--surface);
+        border: 1px solid var(--surface-border);
+        border-radius: var(--radius-lg);
+        overflow: hidden;
+      }
+      .lfg-table-scroll {
+        overflow-x: auto;
+      }
+      .lfg-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 14px;
+      }
+      .lfg-table thead tr {
+        background: var(--surface-alt);
+        border-bottom: 1px solid var(--surface-border);
+      }
+      .lfg-table th {
+        padding: 10px 12px;
+        text-align: left;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: var(--text-muted);
+      }
+      .lfg-table td {
+        padding: 10px 12px;
+        color: var(--text-primary);
+        border-bottom: 1px solid var(--surface-border);
+        vertical-align: middle;
+      }
+      .lfg-table tbody tr:last-child td {
+        border-bottom: none;
+      }
+      .lfg-table tbody tr.is-hoverable {
+        cursor: pointer;
+        transition: background-color 120ms ease;
+      }
+      .lfg-table tbody tr.is-hoverable:hover {
+        background: var(--surface-alt);
+      }
+
+      /* ----- Empty / error / loading states ------------------------------ */
+      .lfg-empty {
+        background: var(--surface);
+        border: 1px dashed var(--border-strong);
+        border-radius: var(--radius-lg);
+        padding: 36px 20px;
+        text-align: center;
+        color: var(--text-secondary);
+        font-size: 14px;
+        line-height: 1.6;
+      }
+      .lfg-empty-title {
+        font-size: 17px;
+        font-weight: 700;
+        color: var(--text-primary);
+        margin-bottom: 6px;
+      }
+      .lfg-error-banner {
+        display: flex;
+        align-items: flex-start;
+        gap: 10px;
+        background: var(--danger-soft);
+        border: 1px solid var(--danger-border);
+        color: var(--danger);
+        padding: 12px 14px;
+        border-radius: 10px;
+        font-size: 13px;
+        line-height: 1.45;
+      }
+      .lfg-warn-banner {
+        display: flex;
+        align-items: flex-start;
+        gap: 10px;
+        background: var(--warn-soft);
+        border: 1px solid var(--warn-border);
+        color: var(--warn);
+        padding: 12px 14px;
+        border-radius: 10px;
+        font-size: 13px;
+        line-height: 1.45;
+      }
+      .lfg-info-banner {
+        display: flex;
+        align-items: flex-start;
+        gap: 10px;
+        background: var(--info-soft);
+        border: 1px solid var(--info-border);
+        color: var(--info);
+        padding: 12px 14px;
+        border-radius: 10px;
+        font-size: 13px;
+        line-height: 1.45;
+      }
+
+      /* ----- Skeletons ---------------------------------------------------- */
+      .lfg-skeleton {
+        position: relative;
+        overflow: hidden;
+        background: var(--surface-alt);
+        border-radius: 6px;
+      }
+      .lfg-skeleton::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        background: linear-gradient(
+          90deg,
+          transparent 0%,
+          color-mix(in srgb, var(--text-primary) 6%, transparent) 50%,
+          transparent 100%
+        );
+        animation: lfg-shimmer 1.4s ease-in-out infinite;
+      }
+      @keyframes lfg-shimmer {
+        from {
+          transform: translateX(-100%);
+        }
+        to {
+          transform: translateX(100%);
+        }
+      }
+      @keyframes lfg-spin {
+        from {
+          transform: rotate(0deg);
+        }
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .lfg-skeleton::after {
+          animation: none;
+        }
+        .lfg-main {
+          animation: none;
+        }
+      }
+
+      /* ----- Player page split (recent games / shot chart) -------------- */
+      @media (max-width: 960px) {
+        .lfg-player-split {
+          grid-template-columns: 1fr !important;
+        }
+        .lfg-player-split__chart {
+          border-left: none !important;
+          border-top: 1px solid var(--surface-border);
+        }
+      }
+
+      /* ----- Matchup Explorer responsive ------------------------------ */
+      /* Wide: [picker] [VS] [picker] then results in two columns. */
+      /* Narrow (<720px): pickers stack and the VS bubble hides — there's
+         no useful axis to bridge once they're vertical. */
+      @media (max-width: 720px) {
+        .lfg-matchup-pickers {
+          grid-template-columns: 1fr !important;
+        }
+        .lfg-matchup-vs {
+          display: none !important;
+        }
+      }
+      @media (max-width: 860px) {
+        .lfg-matchup-results {
+          grid-template-columns: 1fr !important;
+        }
+      }
+
+      /* ----- Section title (eyebrow + heading) --------------------------- */
+      .lfg-section-title {
+        display: flex;
+        align-items: baseline;
+        gap: 10px;
+        flex-wrap: wrap;
+        margin-bottom: 12px;
+      }
+      .lfg-section-title h2,
+      .lfg-section-title h3 {
+        margin: 0;
+        font-size: 15px;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        color: var(--text-primary);
+      }
+      .lfg-section-sub {
+        font-size: 12px;
+        color: var(--text-muted);
+      }
+      .lfg-eyebrow {
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+        color: var(--text-muted);
+      }
+      .lfg-muted {
+        color: var(--text-muted);
+      }
+
+      /* ====================================================================
+         Game cards on the Upcoming dashboard. Uses team-color CSS vars
+         set inline (see UpcomingGamesPage). The top edge is a gradient
+         between the two teams' colors; hover lights up an outer glow
+         in the upcoming/winning team's accent.
+         ==================================================================== */
+      .lfg-game-card {
+        position: relative;
+        display: block;
+        padding: 18px 18px 16px;
+        border-radius: 16px;
+        background: var(--bg-elevated);
+        border: 1px solid var(--border-subtle);
+        backdrop-filter: blur(14px);
+        -webkit-backdrop-filter: blur(14px);
+        text-decoration: none;
+        color: inherit;
+        overflow: hidden;
+        transition: transform 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
+      }
+      .lfg-game-card:hover {
+        transform: translateY(-2px);
+        border-color: color-mix(in srgb, var(--accent-edge) 55%, var(--border-strong));
+        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18),
+          0 18px 38px -18px color-mix(in srgb, var(--accent-edge) 65%, transparent);
+      }
+      .lfg-game-card-edge {
+        position: absolute;
+        top: 0;
+        left: 0;
+        right: 0;
+        height: 3px;
+        background: linear-gradient(
+          90deg,
+          var(--away-color) 0%,
+          var(--away-color) 45%,
+          var(--home-color) 55%,
+          var(--home-color) 100%
+        );
+        opacity: 0.85;
+      }
+      .lfg-game-card::after {
+        content: "";
+        position: absolute;
+        inset: -40% -40% auto auto;
+        width: 220px;
+        height: 220px;
+        background: radial-gradient(
+          circle,
+          color-mix(in srgb, var(--accent-edge) 28%, transparent) 0%,
+          transparent 65%
+        );
+        pointer-events: none;
+        opacity: 0;
+        transition: opacity 220ms ease;
+      }
+      .lfg-game-card:hover::after {
+        opacity: 1;
+      }
+    </style>
+    <script>
+      // Apply theme before React mounts so there's no flash. Default to dark
+      // unless the user has explicitly chosen light.
+      (function () {
+        try {
+          var saved = localStorage.getItem("lfg-theme");
+          var theme = saved === "light" || saved === "dark" ? saved : "dark";
+          document.documentElement.setAttribute("data-theme", theme);
+          var meta = document.querySelector('meta[name="theme-color"]');
+          // The `media` attribute on the per-mode meta tags already lets
+          // the OS pick — no extra work needed for the address bar.
+          void meta;
+        } catch (_) {
+          document.documentElement.setAttribute("data-theme", "dark");
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

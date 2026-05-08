@@ -1,0 +1,2526 @@
+[
+  {
+    "label": "Inconsistency penalty",
+    "n": 298,
+    "meanPred": -0.37871172723795216,
+    "meanAct": 0.07147651006711411,
+    "rawScale": -0.18873593006588885,
+    "ciLow": -1.4397496475198075,
+    "ciHigh": 1.0622777873880298,
+    "hitRate": 0.4462809917355372,
+    "sgnHitRate": 0.48698884758364314,
+    "bookHitRate": 0.4462809917355372,
+    "withBook": 121,
+    "residStd": 4.172755000160192,
+    "verdict": "PRUNE",
+    "stats": [
+      [
+        "points",
+        96
+      ],
+      [
+        "rebounds",
+        76
+      ],
+      [
+        "assists",
+        68
+      ]
+    ]
+  },
+  {
+    "label": "Production scales with minutes",
+    "n": 229,
+    "meanPred": 0.3577754034360764,
+    "meanAct": -0.2650655021834062,
+    "rawScale": -0.7408712271377966,
+    "ciLow": -2.417318056744439,
+    "ciHigh": 0.9355756024688455,
+    "hitRate": 0.5789473684210527,
+    "sgnHitRate": 0.45714285714285713,
+    "bookHitRate": 0.5789473684210527,
+    "withBook": 95,
+    "residStd": 4.630863008616655,
+    "verdict": "MARGINAL",
+    "stats": [
+      [
+        "points",
+        87
+      ],
+      [
+        "rebounds",
+        77
+      ],
+      [
+        "assists",
+        45
+      ]
+    ]
+  },
+  {
+    "label": "Scenario-matched baseline",
+    "n": 200,
+    "meanPred": 0.20591454067276202,
+    "meanAct": 0.503,
+    "rawScale": 2.4427609548922735,
+    "ciLow": -0.24633722278031245,
+    "ciHigh": 5.131859132564859,
+    "hitRate": 0.4864864864864865,
+    "sgnHitRate": 0.6077348066298343,
+    "bookHitRate": 0.4864864864864865,
+    "withBook": 74,
+    "residStd": 3.99532948488075,
+    "verdict": "MARGINAL",
+    "stats": [
+      [
+        "points",
+        68
+      ],
+      [
+        "rebounds",
+        49
+      ],
+      [
+        "assists",
+        48
+      ]
+    ]
+  },
+  {
+    "label": "Low-total game",
+    "n": 156,
+    "meanPred": -0.4888107592895605,
+    "meanAct": -0.7788461538461535,
+    "rawScale": 1.5933490395713295,
+    "ciLow": 0.03750861628810487,
+    "ciHigh": 3.149189462854554,
+    "hitRate": 0.5526315789473685,
+    "sgnHitRate": 0.5944055944055944,
+    "bookHitRate": 0.5526315789473685,
+    "withBook": 76,
+    "residStd": 4.84631942505724,
+    "verdict": "KEEP",
+    "stats": [
+      [
+        "points",
+        75
+      ],
+      [
+        "rebounds",
+        52
+      ],
+      [
+        "assists",
+        26
+      ]
+    ]
+  },
+  {
+    "label": "Heating up",
+    "n": 143,
+    "meanPred": 0.47740313200594303,
+    "meanAct": 0.07832167832167827,
+    "rawScale": 0.16405773877642527,
+    "ciLow": -1.0522022295144102,
+    "ciHigh": 1.3803177070672608,
+    "hitRate": 0.631578947368421,
+    "sgnHitRate": 0.5158730158730159,
+    "bookHitRate": 0.631578947368421,
+    "withBook": 57,
+    "residStd": 3.5426122818895602,
+    "verdict": "GUARDRAIL",
+    "stats": [
+      [
+        "rebounds",
+        59
+      ],
+      [
+        "points",
+        32
+      ],
+      [
+        "threes",
+        26
+      ]
+    ]
+  },
+  {
+    "label": "Cooling off",
+    "n": 126,
+    "meanPred": -0.625246390815414,
+    "meanAct": -0.7714285714285716,
+    "rawScale": 1.2337993193731425,
+    "ciLow": 0.0007164443170966095,
+    "ciHigh": 2.4668821944291883,
+    "hitRate": 0.6,
+    "sgnHitRate": 0.6583333333333333,
+    "bookHitRate": 0.6,
+    "withBook": 45,
+    "residStd": 4.415426512385121,
+    "verdict": "KEEP",
+    "stats": [
+      [
+        "points",
+        39
+      ],
+      [
+        "assists",
+        37
+      ],
+      [
+        "rebounds",
+        28
+      ]
+    ]
+  },
+  {
+    "label": "Struggles vs this opponent",
+    "n": 106,
+    "meanPred": -0.24788888888888877,
+    "meanAct": -0.7471698113207549,
+    "rawScale": 3.0141319147856556,
+    "ciLow": -0.29837575876221933,
+    "ciHigh": 6.3266395883335305,
+    "hitRate": 0.5,
+    "sgnHitRate": 0.6804123711340206,
+    "bookHitRate": 0.5,
+    "withBook": 40,
+    "residStd": 4.313311418962211,
+    "verdict": "MARGINAL",
+    "stats": [
+      [
+        "points",
+        46
+      ],
+      [
+        "assists",
+        29
+      ],
+      [
+        "threes",
+        18
+      ]
+    ]
+  },
+  {
+    "label": "Points · Inconsistency penalty",
+    "n": 96,
+    "meanPred": -0.7328367004003616,
+    "meanAct": 0.2197916666666666,
+    "rawScale": -0.29991902226865896,
+    "ciLow": -2.6024016460439134,
+    "ciHigh": 2.0025636015065955,
+    "hitRate": 0.5072463768115942,
+    "sgnHitRate": 0.5625,
+    "bookHitRate": 0.5072463768115942,
+    "withBook": 69,
+    "residStd": 8.434961742998924,
+    "verdict": "MARGINAL",
+    "stats": [
+      [
+        "pra",
+        96
+      ]
+    ]
+  },
+  {
+    "label": "Weaker at home",
+    "n": 87,
+    "meanPred": -0.42018490075879245,
+    "meanAct": 0.10689655172413777,
+    "rawScale": -0.2544036007269615,
+    "ciLow": -2.5955977083910824,
+    "ciHigh": 2.0867905069371595,
+    "hitRate": 0.42424242424242425,
+    "sgnHitRate": 0.5595238095238095,
+    "bookHitRate": 0.42424242424242425,
+    "withBook": 33,
+    "residStd": 4.68146110456601,
+    "verdict": "PRUNE",
+    "stats": [
+      [
+        "points",
+        29
+      ],
+      [
+        "rebounds",
+        28
+      ],
+      [
+        "assists",
+        17
+      ]
+    ]
+  },
+  {
+    "label": "Points · Production scales with minutes",
+    "n": 87,
+    "meanPred": 0.5808505747126438,
+    "meanAct": -0.31264367816091976,
+    "rawScale": -0.5382514742549573,
+    "ciLow": -3.652823643982349,
+    "ciHigh": 2.5763206954724343,
+    "hitRate": 0.5,
+    "sgnHitRate": 0.43529411764705883,
+    "bookHitRate": 0.5,
+    "withBook": 62,
+    "residStd": 8.609270967671685,
+    "verdict": "MARGINAL",
+    "stats": [
+      [
+        "pra",
+        87
+      ]
+    ]
+  },
+  {
+    "label": "Weaker on the road",
+    "n": 85,
+    "meanPred": -0.39497749968542023,
+    "meanAct": -0.4741176470588235,
+    "rawScale": 1.2003662169020626,
+    "ciLow": -0.7963433726575417,
+    "ciHigh": 3.197075806461667,
+    "hitRate": 0.5142857142857142,
+    "sgnHitRate": 0.5584415584415584,
+    "bookHitRate": 0.5142857142857142,
+    "withBook": 35,
+    "residStd": 3.709715900420002,
+    "verdict": "MARGINAL",
+    "stats": [
+      [
+        "points",
+        31
+      ],
+      [
+        "rebounds",
+        26
+      ],
+      [
+        "assists",
+        19
+      ]
+    ]
+  },
+  {
+    "label": "Stronger at home",
+    "n": 81,
+    "meanPred": 0.3448935161909018,
+    "meanAct": -0.806172839506173,
+    "rawScale": -2.3374543204226224,
+    "ciLow": -5.097167505536012,
+    "ciHigh": 0.42225886469076723,
+    "hitRate": 0.4523809523809524,
+    "sgnHitRate": 0.45454545454545453,
+    "bookHitRate": 0.4523809523809524,
+    "withBook": 42,
+    "residStd": 4.3705431922598725,
+    "verdict": "PRUNE",
+    "stats": [
+      [
+        "points",
+        29
+      ],
+      [
+        "rebounds",
+        23
+      ],
+      [
+        "assists",
+        18
+      ]
+    ]
+  },
+  {
+    "label": "Rebounds · Production scales with minutes",
+    "n": 77,
+    "meanPred": 0.24577332352733428,
+    "meanAct": -1.2649350649350657,
+    "rawScale": -5.146754931661177,
+    "ciLow": -13.843304995107601,
+    "ciHigh": 3.549795131785248,
+    "hitRate": 0.5714285714285714,
+    "sgnHitRate": 0.41333333333333333,
+    "bookHitRate": 0.5714285714285714,
+    "withBook": 42,
+    "residStd": 9.569098719585991,
+    "verdict": "MARGINAL",
+    "stats": [
+      [
+        "pra",
+        77
+      ]
+    ]
+  },
+  {
+    "label": "Rebounds · Inconsistency penalty",
+    "n": 76,
+    "meanPred": -0.2195293091677044,
+    "meanAct": 1.0828947368421054,
+    "rawScale": -4.932802553552667,
+    "ciLow": -13.396546027988686,
+    "ciHigh": 3.530940920883351,
+    "hitRate": 0.42105263157894735,
+    "sgnHitRate": 0.4868421052631579,
+    "bookHitRate": 0.42105263157894735,
+    "withBook": 57,
+    "residStd": 8.264293405953982,
+    "verdict": "PRUNE",
+    "stats": [
+      [
+        "pra",
+        76
+      ]
+    ]
+  },
+  {
+    "label": "Closeout opportunity",
+    "n": 75,
+    "meanPred": 0.48327999999999993,
+    "meanAct": -0.5546666666666666,
+    "rawScale": -1.147712851073222,
+    "ciLow": -4.187374041801892,
+    "ciHigh": 1.8919483396554475,
+    "hitRate": 0.425,
+    "sgnHitRate": 0.36,
+    "bookHitRate": 0.425,
+    "withBook": 40,
+    "residStd": 6.490804994540782,
+    "verdict": "PRUNE",
+    "stats": [
+      [
+        "points",
+        75
+      ]
+    ]
+  },
+  {
+    "label": "Points · Low-total game",
+    "n": 75,
+    "meanPred": -0.6711963021518907,
+    "meanAct": -1.0920000000000003,
+    "rawScale": 1.6269457929058768,
+    "ciLow": -1.2225313831557514,
+    "ciHigh": 4.476422968967505,
+    "hitRate": 0.5686274509803921,
+    "sgnHitRate": 0.6,
+    "bookHitRate": 0.5686274509803921,
+    "withBook": 51,
+    "residStd": 8.450634107225255,
+    "verdict": "GUARDRAIL",
+    "stats": [
+      [
+        "pra",
+        75
+      ]
+    ]
+  },
+  {
+    "label": "Points · Closeout opportunity",
+    "n": 75,
+    "meanPred": 0.48327999999999993,
+    "meanAct": -0.025333333333333218,
+    "rawScale": -0.05241957733267096,
+    "ciLow": -4.242143924367687,
+    "ciHigh": 4.137304769702345,
+    "hitRate": 0.4186046511627907,
+    "sgnHitRate": 0.4,
+    "bookHitRate": 0.4186046511627907,
+    "withBook": 43,
+    "residStd": 8.946616748087266,
+    "verdict": "PRUNE",
+    "stats": [
+      [
+        "pra",
+        75
+      ]
+    ]
+  },
+  {
+    "label": "Stronger on the road",
+    "n": 70,
+    "meanPred": 0.2990520315818634,
+    "meanAct": -0.31999999999999995,
+    "rawScale": -1.0700479054007102,
+    "ciLow": -4.337962645811174,
+    "ciHigh": 2.1978668350097545,
+    "hitRate": 0.421875,
+    "sgnHitRate": 0.421875,
+    "bookHitRate": 0.625,
+    "withBook": 24,
+    "residStd": 4.17167458005829,
+    "verdict": "PRUNE",
+    "stats": [
+      [
+        "rebounds",
+        22
+      ],
+      [
+        "points",
+        21
+      ],
+      [
+        "assists",
+        16
+      ]
+    ]
+  },
+  {
+    "label": "Assists · Inconsistency penalty",
+    "n": 68,
+    "meanPred": -0.17204722887198698,
+    "meanAct": 0.6455882352941179,
+    "rawScale": -3.7523896172397677,
+    "ciLow": -15.539532718438613,
+    "ciHigh": 8.034753483959078,
+    "hitRate": 0.44680851063829785,
+    "sgnHitRate": 0.5,
+    "bookHitRate": 0.44680851063829785,
+    "withBook": 47,
+    "residStd": 8.532074186976526,
+    "verdict": "PRUNE",
+    "stats": [
+      [
+        "pra",
+        68
+      ]
+    ]
+  },
+  {
+    "label": "Well-rested",
+    "n": 67,
+    "meanPred": 0.13542430703624725,
+    "meanAct": -0.24925373134328369,
+    "rawScale": -1.8405390937431136,
+    "ciLow": -9.814558314610943,
+    "ciHigh": 6.133480127124717,
+    "hitRate": 0.45161290322580644,
+    "sgnHitRate": 0.45161290322580644,
+    "bookHitRate": 0.4166666666666667,
+    "withBook": 12,
+    "residStd": 4.50977869039431,
+    "verdict": "PRUNE",
+    "stats": [
+      [
+        "points",
+        17
+      ],
+      [
+        "rebounds",
+        17
+      ],
+      [
+        "assists",
+        17
+      ]
+    ]
+  },
+  {
+    "label": "Opponent stingy on this stat",
+    "n": 64,
+    "meanPred": -0.13329314128002143,
+    "meanAct": 0.015625000000000014,
+    "rawScale": -0.11722283569846334,
+    "ciLow": -6.892139640452815,
+    "ciHigh": 6.657693969055888,
+    "hitRate": 0.543859649122807,
+    "sgnHitRate": 0.543859649122807,
+    "bookHitRate": 0.35714285714285715,
+    "withBook": 28,
+    "residStd": 3.6859181339449516,
+    "verdict": "MARGINAL",
+    "stats": [
+      [
+        "rebounds",
+        51
+      ],
+      [
+        "assists",
+        7
+      ],
+      [
+        "threes",
+        6
+      ]
+    ]
+  },
+  {
+    "label": "Elimination game",
+    "n": 63,
+    "meanPred": 0.5080555555555555,
+    "meanAct": -1.0809523809523804,
+    "rawScale": -2.1276263375771296,
+    "ciLow": -5.1651277078695745,
+    "ciHigh": 0.9098750327153158,
+    "hitRate": 0.48717948717948717,
+    "sgnHitRate": 0.4576271186440678,
+    "bookHitRate": 0.48717948717948717,
+    "withBook": 39,
+    "residStd": 6.249451336229868,
+    "verdict": "PRUNE",
+    "stats": [
+      [
+        "points",
+        63
+      ]
+    ]
+  },
+  {
+    "label": "Points · Elimination game",
+    "n": 63,
+    "meanPred": 0.5080555555555556,
+    "meanAct": -1.0174603174603176,
+    "rawScale": -2.002655627587284,
+    "ciLow": -6.202528661407505,
+    "ciHigh": 2.1972174062329364,
+    "hitRate": 0.5,
+    "sgnHitRate": 0.4576271186440678,
+    "bookHitRate": 0.5,
+    "withBook": 42,
+    "residStd": 8.640951539941714,
+    "verdict": "MARGINAL",
+    "stats": [
+      [
+        "pra",
+        63
+      ]
+    ]
+  },
+  {
+    "label": "Rebounds · Heating up",
+    "n": 59,
+    "meanPred": 0.3822760290556899,
+    "meanAct": 1.5915254237288132,
+    "rawScale": 4.163288573600203,
+    "ciLow": -1.7251492014946832,
+    "ciHigh": 10.051726348695091,
+    "hitRate": 0.696969696969697,
+    "sgnHitRate": 0.5344827586206896,
+    "bookHitRate": 0.696969696969697,
+    "withBook": 33,
+    "residStd": 8.82159449650712,
+    "verdict": "GUARDRAIL",
+    "stats": [
+      [
+        "pra",
+        59
+      ]
+    ]
+  },
+  {
+    "label": "Favorable matchup",
+    "n": 54,
+    "meanPred": 0.9473780857356501,
+    "meanAct": -0.8796296296296295,
+    "rawScale": -0.9284884703097042,
+    "ciLow": -2.834261378040531,
+    "ciHigh": 0.9772844374211228,
+    "hitRate": 0.53125,
+    "sgnHitRate": 0.46153846153846156,
+    "bookHitRate": 0.53125,
+    "withBook": 32,
+    "residStd": 6.769167987937285,
+    "verdict": "MARGINAL",
+    "stats": [
+      [
+        "points",
+        54
+      ]
+    ]
+  },
+  {
+    "label": "Points · Favorable matchup",
+    "n": 54,
+    "meanPred": 0.94737808573565,
+    "meanAct": -0.8185185185185182,
+    "rawScale": -0.863982955530293,
+    "ciLow": -3.5108063896845336,
+    "ciHigh": 1.7828404786239473,
+    "hitRate": 0.5,
+    "sgnHitRate": 0.37735849056603776,
+    "bookHitRate": 0.5,
+    "withBook": 34,
+    "residStd": 9.401326038122951,
+    "verdict": "MARGINAL",
+    "stats": [
+      [
+        "pra",
+        54
+      ]
+    ]
+  },
+  {
+    "label": "Rebounds · Low-total game",
+    "n": 52,
+    "meanPred": -0.31162735031444355,
+    "meanAct": -1.3134615384615382,
+    "rawScale": 4.214846794211763,
+    "ciLow": -3.3757697272689517,
+    "ciHigh": 11.805463315692478,
+    "hitRate": 0.5161290322580645,
+    "sgnHitRate": 0.6153846153846154,
+    "bookHitRate": 0.5161290322580645,
+    "withBook": 31,
+    "residStd": 8.702784285185269,
+    "verdict": "MARGINAL",
+    "stats": [
+      [
+        "pra",
+        52
+      ]
+    ]
+  },
+  {
+    "label": "Rebounds · Opponent stingy on this stat",
+    "n": 51,
+    "meanPred": -0.24046108250397094,
+    "meanAct": -0.9470588235294114,
+    "rawScale": 3.938511852593743,
+    "ciLow": -6.004039737861003,
+    "ciHigh": 13.88106344304849,
+    "hitRate": 0.5151515151515151,
+    "sgnHitRate": 0.6274509803921569,
+    "bookHitRate": 0.5151515151515151,
+    "withBook": 33,
+    "residStd": 8.71107329126519,
+    "verdict": "MARGINAL",
+    "stats": [
+      [
+        "pra",
+        51
+      ]
+    ]
+  },
+  {
+    "label": "Owns this matchup",
+    "n": 50,
+    "meanPred": 0.23569487528344674,
+    "meanAct": 1.3299999999999996,
+    "rawScale": 5.642888918991307,
+    "ciLow": 0.6320267366414827,
+    "ciHigh": 10.653751101341133,
+    "hitRate": 0.6086956521739131,
+    "sgnHitRate": 0.6086956521739131,
+    "bookHitRate": 0.6470588235294118,
+    "withBook": 17,
+    "residStd": 4.2608037245978885,
+    "verdict": "KEEP",
+    "stats": [
+      [
+        "rebounds",
+        18
+      ],
+      [
+        "points",
+        14
+      ],
+      [
+        "assists",
+        11
+      ]
+    ]
+  },
+  {
+    "label": "Points · Struggles vs this opponent",
+    "n": 46,
+    "meanPred": -0.9244277932884989,
+    "meanAct": -0.38913043478260884,
+    "rawScale": 0.4209419465833472,
+    "ciLow": -2.466316744421529,
+    "ciHigh": 3.3082006375882234,
+    "hitRate": 0.6,
+    "sgnHitRate": 0.5869565217391305,
+    "bookHitRate": 0.6,
+    "withBook": 30,
+    "residStd": 9.235949210616331,
+    "verdict": "GUARDRAIL",
+    "stats": [
+      [
+        "pra",
+        46
+      ]
+    ]
+  },
+  {
+    "label": "Assists · Production scales with minutes",
+    "n": 45,
+    "meanPred": 0.19713082269945026,
+    "meanAct": -2.4866666666666672,
+    "rawScale": -12.614296600678681,
+    "ciLow": -25.049557255235495,
+    "ciHigh": -0.1790359461218678,
+    "hitRate": 0.36363636363636365,
+    "sgnHitRate": 0.36363636363636365,
+    "bookHitRate": 0.42857142857142855,
+    "withBook": 28,
+    "residStd": 8.389954639883856,
+    "verdict": "PRUNE",
+    "stats": [
+      [
+        "pra",
+        45
+      ]
+    ]
+  },
+  {
+    "label": "Points · Cooling off",
+    "n": 39,
+    "meanPred": -1.1701364051138516,
+    "meanAct": -0.12051282051282058,
+    "rawScale": 0.1029904035000902,
+    "ciLow": -2.5226321092612496,
+    "ciHigh": 2.7286129162614303,
+    "hitRate": 0.5128205128205128,
+    "sgnHitRate": 0.5128205128205128,
+    "bookHitRate": 0.5769230769230769,
+    "withBook": 26,
+    "residStd": 9.789150622267078,
+    "verdict": "MARGINAL",
+    "stats": [
+      [
+        "pra",
+        39
+      ]
+    ]
+  },
+  {
+    "label": "Teammate out",
+    "n": 38,
+    "meanPred": 0.30947368421052635,
+    "meanAct": -0.38947368421052647,
+    "rawScale": -1.2585034013605445,
+    "ciLow": -3.8293244866621996,
+    "ciHigh": 1.3123176839411106,
+    "hitRate": 0.5,
+    "sgnHitRate": 0.5,
+    "bookHitRate": 0,
+    "withBook": 4,
+    "residStd": 2.5022534995833827,
+    "verdict": "MARGINAL",
+    "stats": [
+      [
+        "rebounds",
+        11
+      ],
+      [
+        "assists",
+        11
+      ],
+      [
+        "threes",
+        9
+      ]
+    ]
+  },
+  {
+    "label": "Assists · Cooling off",
+    "n": 37,
+    "meanPred": -0.364242494774101,
+    "meanAct": -4.9,
+    "rawScale": 13.452576429993222,
+    "ciLow": 7.078388966779347,
+    "ciHigh": 19.826763893207097,
+    "hitRate": 0.7567567567567568,
+    "sgnHitRate": 0.7567567567567568,
+    "bookHitRate": 0.6666666666666666,
+    "withBook": 27,
+    "residStd": 7.205435491131708,
+    "verdict": "KEEP",
+    "stats": [
+      [
+        "pra",
+        37
+      ]
+    ]
+  },
+  {
+    "label": "Points · Heating up",
+    "n": 32,
+    "meanPred": 1.0020892857142858,
+    "meanAct": -2.028125,
+    "rawScale": -2.0238965019512802,
+    "ciLow": -4.41295218663735,
+    "ciHigh": 0.36515918273478887,
+    "hitRate": 0.3548387096774194,
+    "sgnHitRate": 0.3548387096774194,
+    "bookHitRate": 0.4782608695652174,
+    "withBook": 23,
+    "residStd": 6.909579355680704,
+    "verdict": "PRUNE",
+    "stats": [
+      [
+        "pra",
+        32
+      ]
+    ]
+  },
+  {
+    "label": "Points · Weaker on the road",
+    "n": 31,
+    "meanPred": -1.0058738868084118,
+    "meanAct": -1.3483870967741935,
+    "rawScale": 1.3405130747081617,
+    "ciLow": -0.8265819423878835,
+    "ciHigh": 3.507608091804207,
+    "hitRate": 0.6129032258064516,
+    "sgnHitRate": 0.6129032258064516,
+    "bookHitRate": 0.5238095238095238,
+    "withBook": 21,
+    "residStd": 6.192218361002768,
+    "verdict": "GUARDRAIL",
+    "stats": [
+      [
+        "pra",
+        31
+      ]
+    ]
+  },
+  {
+    "label": "__AGG__:Teammate returns: [Player]",
+    "n": 29,
+    "meanPred": -0.3429322303392922,
+    "meanAct": -0.5689655172413793,
+    "rawScale": 1.6591194029165852,
+    "ciLow": -2.4965716550418016,
+    "ciHigh": 5.8148104608749716,
+    "hitRate": 0.38461538461538464,
+    "sgnHitRate": 0.38461538461538464,
+    "bookHitRate": 0.5,
+    "withBook": 18,
+    "residStd": 3.9155654289488058,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "points",
+        16
+      ],
+      [
+        "rebounds",
+        7
+      ],
+      [
+        "assists",
+        4
+      ]
+    ]
+  },
+  {
+    "label": "Points · Stronger at home",
+    "n": 29,
+    "meanPred": 0.9316913566487602,
+    "meanAct": -1.8413793103448277,
+    "rawScale": -1.9763833776114037,
+    "ciLow": -5.032370784045787,
+    "ciHigh": 1.0796040288229793,
+    "hitRate": 0.39285714285714285,
+    "sgnHitRate": 0.39285714285714285,
+    "bookHitRate": 0.29411764705882354,
+    "withBook": 17,
+    "residStd": 7.822877945532495,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "pra",
+        29
+      ]
+    ]
+  },
+  {
+    "label": "Points · Weaker at home",
+    "n": 29,
+    "meanPred": -1.0118675634710117,
+    "meanAct": 0.33103448275862096,
+    "rawScale": -0.327151985802443,
+    "ciLow": -3.9000807762285405,
+    "ciHigh": 3.2457768046236546,
+    "hitRate": 0.5357142857142857,
+    "sgnHitRate": 0.5357142857142857,
+    "bookHitRate": 0.5789473684210527,
+    "withBook": 19,
+    "residStd": 9.933240775013136,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "pra",
+        29
+      ]
+    ]
+  },
+  {
+    "label": "Assists · Struggles vs this opponent",
+    "n": 29,
+    "meanPred": -0.3389213443870578,
+    "meanAct": -3.6827586206896554,
+    "rawScale": 10.866115934214637,
+    "ciLow": 2.289633374728032,
+    "ciHigh": 19.44259849370124,
+    "hitRate": 0.7586206896551724,
+    "sgnHitRate": 0.7586206896551724,
+    "bookHitRate": 0.5882352941176471,
+    "withBook": 17,
+    "residStd": 7.986399976622968,
+    "verdict": "GUARDRAIL",
+    "stats": [
+      [
+        "pra",
+        29
+      ]
+    ]
+  },
+  {
+    "label": "Rebounds · Weaker at home",
+    "n": 28,
+    "meanPred": -0.48705782312925183,
+    "meanAct": -0.639285714285714,
+    "rawScale": 1.312545829114144,
+    "ciLow": -5.352380708104361,
+    "ciHigh": 7.977472366332648,
+    "hitRate": 0.48148148148148145,
+    "sgnHitRate": 0.48148148148148145,
+    "bookHitRate": 0.5333333333333333,
+    "withBook": 15,
+    "residStd": 8.763928677861553,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "pra",
+        28
+      ]
+    ]
+  },
+  {
+    "label": "Rebounds · Cooling off",
+    "n": 28,
+    "meanPred": -0.5157745713143556,
+    "meanAct": -5.275,
+    "rawScale": 10.227336308103837,
+    "ciLow": 5.334065595395904,
+    "ciHigh": 15.12060702081177,
+    "hitRate": 0.8214285714285714,
+    "sgnHitRate": 0.8214285714285714,
+    "bookHitRate": 0.6470588235294118,
+    "withBook": 17,
+    "residStd": 6.813685974882865,
+    "verdict": "GUARDRAIL",
+    "stats": [
+      [
+        "pra",
+        28
+      ]
+    ]
+  },
+  {
+    "label": "Assists · Heating up",
+    "n": 26,
+    "meanPred": 0.344945054945055,
+    "meanAct": 1.1653846153846155,
+    "rawScale": 3.3784644791334815,
+    "ciLow": -4.492054381097975,
+    "ciHigh": 11.248983339364937,
+    "hitRate": 0.5,
+    "sgnHitRate": 0.5,
+    "bookHitRate": 0.47058823529411764,
+    "withBook": 17,
+    "residStd": 7.062913540988403,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "pra",
+        26
+      ]
+    ]
+  },
+  {
+    "label": "Rebounds · Weaker on the road",
+    "n": 26,
+    "meanPred": -0.4554627981525039,
+    "meanAct": -2.619230769230769,
+    "rawScale": 5.75070187917689,
+    "ciLow": -0.2498843824131356,
+    "ciHigh": 11.751288140766915,
+    "hitRate": 0.6538461538461539,
+    "sgnHitRate": 0.6538461538461539,
+    "bookHitRate": 0.5882352941176471,
+    "withBook": 17,
+    "residStd": 7.110124344345384,
+    "verdict": "GUARDRAIL",
+    "stats": [
+      [
+        "pra",
+        26
+      ]
+    ]
+  },
+  {
+    "label": "Assists · Low-total game",
+    "n": 26,
+    "meanPred": -0.2709222527472526,
+    "meanAct": -2.019230769230769,
+    "rawScale": 7.453174291720287,
+    "ciLow": -5.683986055494315,
+    "ciHigh": 20.590334638934888,
+    "hitRate": 0.6153846153846154,
+    "sgnHitRate": 0.6153846153846154,
+    "bookHitRate": 0.6190476190476191,
+    "withBook": 21,
+    "residStd": 9.259270709261726,
+    "verdict": "GUARDRAIL",
+    "stats": [
+      [
+        "pra",
+        26
+      ]
+    ]
+  },
+  {
+    "label": "Teammate returns: ?",
+    "n": 25,
+    "meanPred": -0.2773824665264087,
+    "meanAct": -0.424,
+    "rawScale": 1.5285753469195296,
+    "ciLow": -4.233095362910672,
+    "ciHigh": 7.290246056749731,
+    "hitRate": 0.3181818181818182,
+    "sgnHitRate": 0.3181818181818182,
+    "bookHitRate": 0.5,
+    "withBook": 16,
+    "residStd": 4.077006206136901,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "points",
+        13
+      ],
+      [
+        "rebounds",
+        6
+      ],
+      [
+        "assists",
+        4
+      ]
+    ]
+  },
+  {
+    "label": "Fast-paced matchup",
+    "n": 23,
+    "meanPred": 0.1476710559006212,
+    "meanAct": 0.15217391304347827,
+    "rawScale": 1.0304924828727937,
+    "ciLow": -7.180250318018142,
+    "ciHigh": 9.241235283763729,
+    "hitRate": 0.5263157894736842,
+    "sgnHitRate": 0.5263157894736842,
+    "bookHitRate": 0.75,
+    "withBook": 8,
+    "residStd": 2.966782271161303,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "rebounds",
+        14
+      ],
+      [
+        "assists",
+        9
+      ]
+    ]
+  },
+  {
+    "label": "Rebounds · Stronger at home",
+    "n": 23,
+    "meanPred": 0.3707118733781138,
+    "meanAct": 0.6913043478260869,
+    "rawScale": 1.8648022830414697,
+    "ciLow": -7.680845705228241,
+    "ciHigh": 11.41045027131118,
+    "hitRate": 0.43478260869565216,
+    "sgnHitRate": 0.43478260869565216,
+    "bookHitRate": 0.5625,
+    "withBook": 16,
+    "residStd": 8.658641482603015,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "pra",
+        23
+      ]
+    ]
+  },
+  {
+    "label": "Rebounds · Stronger on the road",
+    "n": 22,
+    "meanPred": 0.34092569195510375,
+    "meanAct": -0.9499999999999997,
+    "rawScale": -2.7865309726352465,
+    "ciLow": -14.238871834882952,
+    "ciHigh": 8.66580988961246,
+    "hitRate": 0.45454545454545453,
+    "sgnHitRate": 0.45454545454545453,
+    "bookHitRate": 0.5555555555555556,
+    "withBook": 18,
+    "residStd": 9.34349301740908,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "pra",
+        22
+      ]
+    ]
+  },
+  {
+    "label": "Tough defender: Gobert",
+    "n": 21,
+    "meanPred": -1.3373152393092418,
+    "meanAct": -0.4904761904761904,
+    "rawScale": 0.3667618345017396,
+    "ciLow": -1.256793211118243,
+    "ciHigh": 1.9903168801217221,
+    "hitRate": 0.4,
+    "sgnHitRate": 0.4,
+    "bookHitRate": 0.5714285714285714,
+    "withBook": 14,
+    "residStd": 5.076383073220424,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "points",
+        7
+      ],
+      [
+        "threes",
+        7
+      ],
+      [
+        "assists",
+        7
+      ]
+    ]
+  },
+  {
+    "label": "Points · Stronger on the road",
+    "n": 21,
+    "meanPred": 0.8087404961984794,
+    "meanAct": -2.2428571428571424,
+    "rawScale": -2.773271714968883,
+    "ciLow": -7.700624258085426,
+    "ciHigh": 2.1540808281476598,
+    "hitRate": 0.42857142857142855,
+    "sgnHitRate": 0.42857142857142855,
+    "bookHitRate": 0.5,
+    "withBook": 14,
+    "residStd": 9.31700658707983,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "pra",
+        21
+      ]
+    ]
+  },
+  {
+    "label": "Tough defender: Kornet",
+    "n": 20,
+    "meanPred": -1.2524830402584288,
+    "meanAct": -0.82,
+    "rawScale": 0.6546994838595234,
+    "ciLow": -0.597448797678697,
+    "ciHigh": 1.9068477653977438,
+    "hitRate": 0.6875,
+    "sgnHitRate": 0.6875,
+    "bookHitRate": 0.7272727272727273,
+    "withBook": 11,
+    "residStd": 3.578380694475986,
+    "verdict": "GUARDRAIL",
+    "stats": [
+      [
+        "assists",
+        7
+      ],
+      [
+        "points",
+        7
+      ],
+      [
+        "threes",
+        6
+      ]
+    ]
+  },
+  {
+    "label": "Minutes lift (teammate out)",
+    "n": 19,
+    "meanPred": 0.9994736842105266,
+    "meanAct": 0.47894736842105273,
+    "rawScale": 0.479199578725645,
+    "ciLow": -1.6800525298820235,
+    "ciHigh": 2.6384516873333137,
+    "hitRate": 0.47058823529411764,
+    "sgnHitRate": 0.47058823529411764,
+    "bookHitRate": 0,
+    "withBook": 3,
+    "residStd": 4.799493913763706,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "points",
+        5
+      ],
+      [
+        "rebounds",
+        5
+      ],
+      [
+        "assists",
+        5
+      ]
+    ]
+  },
+  {
+    "label": "Assists · Weaker on the road",
+    "n": 19,
+    "meanPred": -0.37263157894736837,
+    "meanAct": -2.9,
+    "rawScale": 7.782485875706215,
+    "ciLow": -0.9215344983432283,
+    "ciHigh": 16.48650624975566,
+    "hitRate": 0.6842105263157895,
+    "sgnHitRate": 0.6842105263157895,
+    "bookHitRate": 0.6428571428571429,
+    "withBook": 14,
+    "residStd": 7.2130722907638125,
+    "verdict": "GUARDRAIL",
+    "stats": [
+      [
+        "pra",
+        19
+      ]
+    ]
+  },
+  {
+    "label": "First game back home",
+    "n": 18,
+    "meanPred": 0.34258333333333335,
+    "meanAct": 2.4944444444444445,
+    "rawScale": 7.281277872374929,
+    "ciLow": -4.183871730174243,
+    "ciHigh": 18.7464274749241,
+    "hitRate": 0.5,
+    "sgnHitRate": 0.5,
+    "bookHitRate": 1,
+    "withBook": 6,
+    "residStd": 8.502098613162053,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "pra",
+        12
+      ],
+      [
+        "points",
+        6
+      ]
+    ]
+  },
+  {
+    "label": "Rebounds · Owns this matchup",
+    "n": 18,
+    "meanPred": 0.29608190751047897,
+    "meanAct": 1.2388888888888887,
+    "rawScale": 4.184277584894449,
+    "ciLow": -12.167934361887657,
+    "ciHigh": 20.536489531676555,
+    "hitRate": 0.6111111111111112,
+    "sgnHitRate": 0.6111111111111112,
+    "bookHitRate": 0.6666666666666666,
+    "withBook": 9,
+    "residStd": 10.480175582305378,
+    "verdict": "GUARDRAIL",
+    "stats": [
+      [
+        "pra",
+        18
+      ]
+    ]
+  },
+  {
+    "label": "Assists · Stronger at home",
+    "n": 18,
+    "meanPred": 0.2917195767195767,
+    "meanAct": -0.6166666666666664,
+    "rawScale": -2.1139022399564693,
+    "ciLow": -16.29142393369506,
+    "ciHigh": 12.063619453782124,
+    "hitRate": 0.5294117647058824,
+    "sgnHitRate": 0.5294117647058824,
+    "bookHitRate": 0.5384615384615384,
+    "withBook": 13,
+    "residStd": 8.952536007239477,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "pra",
+        18
+      ]
+    ]
+  },
+  {
+    "label": "Day game",
+    "n": 18,
+    "meanPred": -0.3591428571428572,
+    "meanAct": 3.5500000000000003,
+    "rawScale": -9.88464598249801,
+    "ciLow": -20.641894893348415,
+    "ciHigh": 0.8726029283523946,
+    "hitRate": 0.4444444444444444,
+    "sgnHitRate": 0.4444444444444444,
+    "bookHitRate": 0.35714285714285715,
+    "withBook": 14,
+    "residStd": 8.362740726192266,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "pra",
+        12
+      ],
+      [
+        "points",
+        6
+      ]
+    ]
+  },
+  {
+    "label": "Assists · Weaker at home",
+    "n": 17,
+    "meanPred": -0.31196078431372554,
+    "meanAct": -1.4941176470588236,
+    "rawScale": 4.789440603394091,
+    "ciLow": -6.3404721761922165,
+    "ciHigh": 15.919353382980399,
+    "hitRate": 0.5882352941176471,
+    "sgnHitRate": 0.5882352941176471,
+    "bookHitRate": 0.45454545454545453,
+    "withBook": 11,
+    "residStd": 7.303989729560485,
+    "verdict": "GUARDRAIL",
+    "stats": [
+      [
+        "pra",
+        17
+      ]
+    ]
+  },
+  {
+    "label": "Points · Well-rested",
+    "n": 17,
+    "meanPred": 0.32023529411764706,
+    "meanAct": -1.464705882352941,
+    "rawScale": -4.573842762674504,
+    "ciLow": -20.43940845524574,
+    "ciHigh": 11.29172292989673,
+    "hitRate": 0.35294117647058826,
+    "sgnHitRate": 0.35294117647058826,
+    "bookHitRate": 0,
+    "withBook": 4,
+    "residStd": 10.687918811721559,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "pra",
+        17
+      ]
+    ]
+  },
+  {
+    "label": "Rebounds · Well-rested",
+    "n": 17,
+    "meanPred": 0.11243697478991597,
+    "meanAct": -1.464705882352941,
+    "rawScale": -13.02690582959641,
+    "ciLow": -58.15107609481609,
+    "ciHigh": 32.09726443562327,
+    "hitRate": 0.35294117647058826,
+    "sgnHitRate": 0.35294117647058826,
+    "bookHitRate": 0,
+    "withBook": 4,
+    "residStd": 10.673006419299604,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "pra",
+        17
+      ]
+    ]
+  },
+  {
+    "label": "Assists · Well-rested",
+    "n": 17,
+    "meanPred": 0.07378151260504202,
+    "meanAct": -1.464705882352941,
+    "rawScale": -19.851936218678812,
+    "ciLow": -88.73996964744069,
+    "ciHigh": 49.03609721008306,
+    "hitRate": 0.35294117647058826,
+    "sgnHitRate": 0.35294117647058826,
+    "bookHitRate": 0,
+    "withBook": 4,
+    "residStd": 10.692019221033526,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "pra",
+        17
+      ]
+    ]
+  },
+  {
+    "label": "Assists · Stronger on the road",
+    "n": 16,
+    "meanPred": 0.33041148190045244,
+    "meanAct": -3.7,
+    "rawScale": -11.198158062541996,
+    "ciLow": -25.182514888094936,
+    "ciHigh": 2.7861987630109457,
+    "hitRate": 0.3125,
+    "sgnHitRate": 0.3125,
+    "bookHitRate": 0.36363636363636365,
+    "withBook": 11,
+    "residStd": 9.429779718685008,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "pra",
+        16
+      ]
+    ]
+  },
+  {
+    "label": "Opponent on cold D streak",
+    "n": 15,
+    "meanPred": -0.3032106666666665,
+    "meanAct": -3.0666666666666673,
+    "rawScale": 10.113980159009365,
+    "ciLow": -2.6641029552543625,
+    "ciHigh": 22.892063273273095,
+    "hitRate": 0.6,
+    "sgnHitRate": 0.6,
+    "bookHitRate": 0.6,
+    "withBook": 15,
+    "residStd": 7.655961523067646,
+    "verdict": "GUARDRAIL",
+    "stats": [
+      [
+        "pra",
+        11
+      ],
+      [
+        "points",
+        4
+      ]
+    ]
+  },
+  {
+    "label": "Rebounds · Fast-paced matchup",
+    "n": 14,
+    "meanPred": 0.20209040816326523,
+    "meanAct": 1.5214285714285716,
+    "rawScale": 7.528455136769463,
+    "ciLow": -16.853702260295574,
+    "ciHigh": 31.9106125338345,
+    "hitRate": 0.5,
+    "sgnHitRate": 0.5,
+    "bookHitRate": 0.5,
+    "withBook": 8,
+    "residStd": 9.40645057777888,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "pra",
+        14
+      ]
+    ]
+  },
+  {
+    "label": "Opponent leaks boards",
+    "n": 14,
+    "meanPred": 0.34114285714285714,
+    "meanAct": -0.27142857142857146,
+    "rawScale": -0.7956448911222782,
+    "ciLow": -4.678256855421195,
+    "ciHigh": 3.0869670731766385,
+    "hitRate": 0.5,
+    "sgnHitRate": 0.5,
+    "bookHitRate": 0.6666666666666666,
+    "withBook": 6,
+    "residStd": 2.5285306211396406,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "rebounds",
+        14
+      ]
+    ]
+  },
+  {
+    "label": "Rebounds · Opponent leaks boards",
+    "n": 14,
+    "meanPred": 0.352,
+    "meanAct": -2.585714285714286,
+    "rawScale": -7.345779220779222,
+    "ciLow": -22.68504891432738,
+    "ciHigh": 7.9934904727689355,
+    "hitRate": 0.42857142857142855,
+    "sgnHitRate": 0.42857142857142855,
+    "bookHitRate": 0.625,
+    "withBook": 8,
+    "residStd": 10.307546274651482,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "pra",
+        14
+      ]
+    ]
+  },
+  {
+    "label": "Assists · High-passing offense",
+    "n": 14,
+    "meanPred": 0.3353959183673471,
+    "meanAct": -0.24285714285714274,
+    "rawScale": -0.7240909312174456,
+    "ciLow": -17.361321327445744,
+    "ciHigh": 15.913139465010852,
+    "hitRate": 0.5,
+    "sgnHitRate": 0.5,
+    "bookHitRate": 0.3333333333333333,
+    "withBook": 9,
+    "residStd": 10.65238245099732,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "pra",
+        14
+      ]
+    ]
+  },
+  {
+    "label": "High-passing offense",
+    "n": 14,
+    "meanPred": 0.174395918367347,
+    "meanAct": 0.1928571428571428,
+    "rawScale": 1.1058581224986537,
+    "ciLow": -9.00293378189406,
+    "ciHigh": 11.214650026891368,
+    "hitRate": 0.4166666666666667,
+    "sgnHitRate": 0.4166666666666667,
+    "bookHitRate": 0.5,
+    "withBook": 4,
+    "residStd": 3.365452917779555,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "assists",
+        14
+      ]
+    ]
+  },
+  {
+    "label": "Points · Owns this matchup",
+    "n": 14,
+    "meanPred": 0.7773679653679654,
+    "meanAct": 1.6642857142857144,
+    "rawScale": 2.1409239747844877,
+    "ciLow": -3.581976312887228,
+    "ciHigh": 7.863824262456204,
+    "hitRate": 0.5714285714285714,
+    "sgnHitRate": 0.5714285714285714,
+    "bookHitRate": 0.75,
+    "withBook": 8,
+    "residStd": 8.492797428595564,
+    "verdict": "GUARDRAIL",
+    "stats": [
+      [
+        "pra",
+        14
+      ]
+    ]
+  },
+  {
+    "label": "Limited on heavy-minute nights",
+    "n": 13,
+    "meanPred": -0.2733333333333333,
+    "meanAct": 0.10769230769230773,
+    "rawScale": -0.39399624765478436,
+    "ciLow": -10.704954283978351,
+    "ciHigh": 9.91696178866878,
+    "hitRate": 0.6666666666666666,
+    "sgnHitRate": 0.6666666666666666,
+    "bookHitRate": 0.3,
+    "withBook": 10,
+    "residStd": 5.184504094775531,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "assists",
+        7
+      ],
+      [
+        "points",
+        5
+      ],
+      [
+        "rebounds",
+        1
+      ]
+    ]
+  },
+  {
+    "label": "Points · Tough matchup",
+    "n": 13,
+    "meanPred": -0.772901153846154,
+    "meanAct": -1.9230769230769236,
+    "rawScale": 2.488127897735953,
+    "ciLow": -3.6352508961467467,
+    "ciHigh": 8.611506691618652,
+    "hitRate": 0.6923076923076923,
+    "sgnHitRate": 0.6923076923076923,
+    "bookHitRate": 0.7,
+    "withBook": 10,
+    "residStd": 8.70624102937155,
+    "verdict": "GUARDRAIL",
+    "stats": [
+      [
+        "pra",
+        13
+      ]
+    ]
+  },
+  {
+    "label": "Tough matchup",
+    "n": 13,
+    "meanPred": -0.772901153846154,
+    "meanAct": -1.1923076923076925,
+    "rawScale": 1.5426392965962907,
+    "ciLow": -3.3568689935825784,
+    "ciHigh": 6.44214758677516,
+    "hitRate": 0.6153846153846154,
+    "sgnHitRate": 0.6153846153846154,
+    "bookHitRate": 0.7,
+    "withBook": 10,
+    "residStd": 6.966137737929145,
+    "verdict": "GUARDRAIL",
+    "stats": [
+      [
+        "points",
+        13
+      ]
+    ]
+  },
+  {
+    "label": "Rebounds · Struggles vs this opponent",
+    "n": 13,
+    "meanPred": -0.4045221445221446,
+    "meanAct": 1.6538461538461544,
+    "rawScale": -4.0883946064307946,
+    "ciLow": -16.180058556881715,
+    "ciHigh": 8.003269344020126,
+    "hitRate": 0.46153846153846156,
+    "sgnHitRate": 0.46153846153846156,
+    "bookHitRate": 0.5,
+    "withBook": 8,
+    "residStd": 8.997958267133951,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "pra",
+        13
+      ]
+    ]
+  },
+  {
+    "label": "Assists · Owns this matchup",
+    "n": 11,
+    "meanPred": 0.2879736136878994,
+    "meanAct": 1.0818181818181813,
+    "rawScale": 3.7566573130225613,
+    "ciLow": -9.955049951988492,
+    "ciHigh": 17.468364578033615,
+    "hitRate": 0.45454545454545453,
+    "sgnHitRate": 0.45454545454545453,
+    "bookHitRate": 0.5714285714285714,
+    "withBook": 7,
+    "residStd": 6.681661965163467,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "pra",
+        11
+      ]
+    ]
+  },
+  {
+    "label": "Rebounds · Teammate out",
+    "n": 11,
+    "meanPred": 0.20363636363636362,
+    "meanAct": -2.163636363636364,
+    "rawScale": -10.625000000000004,
+    "ciLow": -28.05772358010804,
+    "ciHigh": 6.807723580108032,
+    "hitRate": 0.3,
+    "sgnHitRate": 0.3,
+    "bookHitRate": 0,
+    "withBook": 2,
+    "residStd": 6.007044487189552,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "pra",
+        11
+      ]
+    ]
+  },
+  {
+    "label": "Assists · Teammate out",
+    "n": 11,
+    "meanPred": 0.25636363636363635,
+    "meanAct": -2.163636363636364,
+    "rawScale": -8.43971631205674,
+    "ciLow": -22.313167316928173,
+    "ciHigh": 5.433734692814694,
+    "hitRate": 0.3,
+    "sgnHitRate": 0.3,
+    "bookHitRate": 0,
+    "withBook": 2,
+    "residStd": 6.018402083307798,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "pra",
+        11
+      ]
+    ]
+  },
+  {
+    "label": "__AGG__:Without [Player]",
+    "n": 10,
+    "meanPred": 0.099672622747461,
+    "meanAct": -0.45999999999999996,
+    "rawScale": -4.6151088164449625,
+    "ciLow": -24.315291620652303,
+    "ciHigh": 15.085073987762378,
+    "hitRate": 0.9,
+    "sgnHitRate": 0.9,
+    "bookHitRate": 1,
+    "withBook": 3,
+    "residStd": 3.168035730069875,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "points",
+        4
+      ],
+      [
+        "assists",
+        2
+      ],
+      [
+        "rebounds",
+        2
+      ]
+    ]
+  },
+  {
+    "label": "Assists · Fast-paced matchup",
+    "n": 9,
+    "meanPred": 0.21268428571428563,
+    "meanAct": -0.9777777777777783,
+    "rawScale": -4.597320269779116,
+    "ciLow": -32.102376226735544,
+    "ciHigh": 22.907735687177315,
+    "hitRate": 0.4444444444444444,
+    "sgnHitRate": 0.4444444444444444,
+    "bookHitRate": 0.3333333333333333,
+    "withBook": 6,
+    "residStd": 8.953918132250106,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "pra",
+        9
+      ]
+    ]
+  },
+  {
+    "label": "Without Wagner",
+    "n": 9,
+    "meanPred": 0.07591490710917186,
+    "meanAct": -0.6222222222222222,
+    "rawScale": -8.196311448124618,
+    "ciLow": -36.68751508217821,
+    "ciHigh": 20.294892185928976,
+    "hitRate": 0.8888888888888888,
+    "sgnHitRate": 0.8888888888888888,
+    "bookHitRate": 1,
+    "withBook": 3,
+    "residStd": 3.310572057103589,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "points",
+        4
+      ],
+      [
+        "rebounds",
+        2
+      ],
+      [
+        "threes",
+        2
+      ]
+    ]
+  },
+  {
+    "label": "Opponent on hot D streak",
+    "n": 9,
+    "meanPred": 0.30259200000000014,
+    "meanAct": 4.144444444444446,
+    "rawScale": 13.696477251363037,
+    "ciLow": -1.8203230437585152,
+    "ciHigh": 29.21327754648459,
+    "hitRate": 0.6666666666666666,
+    "sgnHitRate": 0.6666666666666666,
+    "bookHitRate": 0.7142857142857143,
+    "withBook": 7,
+    "residStd": 7.186621890155239,
+    "verdict": "GUARDRAIL",
+    "stats": [
+      [
+        "pra",
+        7
+      ],
+      [
+        "points",
+        2
+      ]
+    ]
+  },
+  {
+    "label": "Tough defender: Drummond",
+    "n": 9,
+    "meanPred": -1.1349551221152299,
+    "meanAct": -0.7999999999999997,
+    "rawScale": 0.7048736856740466,
+    "ciLow": -0.42369528044765825,
+    "ciHigh": 1.8334426517957514,
+    "hitRate": 0.625,
+    "sgnHitRate": 0.625,
+    "bookHitRate": 0.42857142857142855,
+    "withBook": 7,
+    "residStd": 1.9605231562654872,
+    "verdict": "GUARDRAIL",
+    "stats": [
+      [
+        "threes",
+        3
+      ],
+      [
+        "assists",
+        3
+      ],
+      [
+        "points",
+        3
+      ]
+    ]
+  },
+  {
+    "label": "Leaky 3PT defense",
+    "n": 8,
+    "meanPred": 0.08880724310469428,
+    "meanAct": -1.475,
+    "rawScale": -16.609005621997884,
+    "ciLow": -24.601331903541993,
+    "ciHigh": -8.616679340453775,
+    "hitRate": 0,
+    "sgnHitRate": 0,
+    "bookHitRate": 1,
+    "withBook": 1,
+    "residStd": 1.0242607146006044,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "threes",
+        8
+      ]
+    ]
+  },
+  {
+    "label": "Opponent owns the glass",
+    "n": 7,
+    "meanPred": -0.3420000000000001,
+    "meanAct": -0.14285714285714285,
+    "rawScale": 0.41771094402673337,
+    "ciLow": -4.685780103756056,
+    "ciHigh": 5.521201991809523,
+    "hitRate": 0.5,
+    "sgnHitRate": 0.5,
+    "bookHitRate": 0.25,
+    "withBook": 4,
+    "residStd": 2.356060357495806,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "rebounds",
+        7
+      ]
+    ]
+  },
+  {
+    "label": "Rebounds · Opponent owns the glass",
+    "n": 7,
+    "meanPred": -0.3420000000000001,
+    "meanAct": -1.8571428571428563,
+    "rawScale": 5.430242272347532,
+    "ciLow": -9.954974679427707,
+    "ciHigh": 20.815459224122772,
+    "hitRate": 0.5714285714285714,
+    "sgnHitRate": 0.5714285714285714,
+    "bookHitRate": 0.5,
+    "withBook": 4,
+    "residStd": 7.102687045429083,
+    "verdict": "GUARDRAIL",
+    "stats": [
+      [
+        "pra",
+        7
+      ]
+    ]
+  },
+  {
+    "label": "Assists · Opponent stingy on this stat",
+    "n": 7,
+    "meanPred": -0.166321052631579,
+    "meanAct": 4.5,
+    "rawScale": -27.056105819436084,
+    "ciLow": -63.66278113451761,
+    "ciHigh": 9.55056949564544,
+    "hitRate": 0.42857142857142855,
+    "sgnHitRate": 0.42857142857142855,
+    "bookHitRate": 0.3333333333333333,
+    "withBook": 6,
+    "residStd": 8.218649525109399,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "pra",
+        7
+      ]
+    ]
+  },
+  {
+    "label": "Points · Teammate out",
+    "n": 7,
+    "meanPred": 0.8342857142857143,
+    "meanAct": -2.8571428571428577,
+    "rawScale": -3.4246575342465757,
+    "ciLow": -8.505530017439522,
+    "ciHigh": 1.6562149489463698,
+    "hitRate": 0.16666666666666666,
+    "sgnHitRate": 0.16666666666666666,
+    "bookHitRate": 0,
+    "withBook": 1,
+    "residStd": 5.721976253437091,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "pra",
+        7
+      ]
+    ]
+  },
+  {
+    "label": "Assists · Limited on heavy-minute nights",
+    "n": 7,
+    "meanPred": -0.23476190476190478,
+    "meanAct": -1.6999999999999997,
+    "rawScale": 7.241379310344826,
+    "ciLow": -19.77323472246307,
+    "ciHigh": 34.255993343152724,
+    "hitRate": 0.5714285714285714,
+    "sgnHitRate": 0.5714285714285714,
+    "bookHitRate": 0.7142857142857143,
+    "withBook": 7,
+    "residStd": 8.56089834648597,
+    "verdict": "GUARDRAIL",
+    "stats": [
+      [
+        "pra",
+        7
+      ]
+    ]
+  },
+  {
+    "label": "Points · Minutes lift (teammate out)",
+    "n": 5,
+    "meanPred": 2.406,
+    "meanAct": 1.9599999999999995,
+    "rawScale": 0.8146300914380712,
+    "ciLow": -2.77738398598659,
+    "ciHigh": 4.406644168862733,
+    "hitRate": 0.2,
+    "sgnHitRate": 0.2,
+    "bookHitRate": 0,
+    "withBook": 2,
+    "residStd": 9.859674639662304,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "pra",
+        5
+      ]
+    ]
+  },
+  {
+    "label": "Rebounds · Minutes lift (teammate out)",
+    "n": 5,
+    "meanPred": 0.44000000000000006,
+    "meanAct": 1.9599999999999995,
+    "rawScale": 4.454545454545453,
+    "ciLow": -14.270045094774158,
+    "ciHigh": 23.179136003865064,
+    "hitRate": 0.2,
+    "sgnHitRate": 0.2,
+    "bookHitRate": 0,
+    "withBook": 2,
+    "residStd": 9.399265928784013,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "pra",
+        5
+      ]
+    ]
+  },
+  {
+    "label": "Assists · Minutes lift (teammate out)",
+    "n": 5,
+    "meanPred": 0.4,
+    "meanAct": 1.9599999999999995,
+    "rawScale": 4.899999999999999,
+    "ciLow": -15.684773446409363,
+    "ciHigh": 25.48477344640936,
+    "hitRate": 0.2,
+    "sgnHitRate": 0.2,
+    "bookHitRate": 0,
+    "withBook": 2,
+    "residStd": 9.393663821959992,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "pra",
+        5
+      ]
+    ]
+  },
+  {
+    "label": "Points · Limited on heavy-minute nights",
+    "n": 5,
+    "meanPred": -0.35,
+    "meanAct": 3.1400000000000015,
+    "rawScale": -8.971428571428577,
+    "ciLow": -32.62656037829028,
+    "ciHigh": 14.683703235433123,
+    "hitRate": 0.4,
+    "sgnHitRate": 0.4,
+    "bookHitRate": 0.4,
+    "withBook": 5,
+    "residStd": 9.44544334586789,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "pra",
+        5
+      ]
+    ]
+  },
+  {
+    "label": "Tough defender: Wade + Tyson",
+    "n": 4,
+    "meanPred": -0.7995273662955238,
+    "meanAct": -3.05,
+    "rawScale": 3.814753726481764,
+    "ciLow": 1.6523170401070448,
+    "ciHigh": 5.9771904128564834,
+    "hitRate": 1,
+    "sgnHitRate": 1,
+    "bookHitRate": null,
+    "withBook": 0,
+    "residStd": 1.7642115394265296,
+    "verdict": "GUARDRAIL",
+    "stats": [
+      [
+        "assists",
+        2
+      ],
+      [
+        "points",
+        2
+      ]
+    ]
+  },
+  {
+    "label": "Tough defender: McBride",
+    "n": 4,
+    "meanPred": -1.3329370774738427,
+    "meanAct": -0.375,
+    "rawScale": 0.281333610068596,
+    "ciLow": -1.6820988376518593,
+    "ciHigh": 2.244766057789051,
+    "hitRate": 0.3333333333333333,
+    "sgnHitRate": 0.3333333333333333,
+    "bookHitRate": 0.5,
+    "withBook": 2,
+    "residStd": 2.6705427639610377,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "points",
+        2
+      ],
+      [
+        "assists",
+        2
+      ]
+    ]
+  },
+  {
+    "label": "Tough defender: Queta + Vučević",
+    "n": 3,
+    "meanPred": -1.9036147393360328,
+    "meanAct": 1.3333333333333333,
+    "rawScale": -0.7004218373505504,
+    "ciLow": -3.2690783971046464,
+    "ciHigh": 1.8682347224035458,
+    "hitRate": 0.5,
+    "sgnHitRate": 0.5,
+    "bookHitRate": 0.3333333333333333,
+    "withBook": 3,
+    "residStd": 4.321053624319578,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "threes",
+        1
+      ],
+      [
+        "points",
+        1
+      ],
+      [
+        "assists",
+        1
+      ]
+    ]
+  },
+  {
+    "label": "Tough defender: Duren",
+    "n": 3,
+    "meanPred": -0.8197905273349874,
+    "meanAct": -1.3,
+    "rawScale": 1.5857709459343226,
+    "ciLow": 0.7271041108661622,
+    "ciHigh": 2.444437781002483,
+    "hitRate": 1,
+    "sgnHitRate": 1,
+    "bookHitRate": null,
+    "withBook": 0,
+    "residStd": 0.6220598064340244,
+    "verdict": "GUARDRAIL",
+    "stats": [
+      [
+        "threes",
+        1
+      ],
+      [
+        "points",
+        1
+      ],
+      [
+        "assists",
+        1
+      ]
+    ]
+  },
+  {
+    "label": "Tough defender: Hayes",
+    "n": 3,
+    "meanPred": -0.6838472113093846,
+    "meanAct": -1.2666666666666666,
+    "rawScale": 1.852265602196927,
+    "ciLow": -0.3503323619701515,
+    "ciHigh": 4.054863566364006,
+    "hitRate": 0.6666666666666666,
+    "sgnHitRate": 0.6666666666666666,
+    "bookHitRate": 1,
+    "withBook": 1,
+    "residStd": 1.3310637917672752,
+    "verdict": "GUARDRAIL",
+    "stats": [
+      [
+        "threes",
+        1
+      ],
+      [
+        "assists",
+        1
+      ],
+      [
+        "points",
+        1
+      ]
+    ]
+  },
+  {
+    "label": "Teammate returns: Edwards",
+    "n": 2,
+    "meanPred": -0.35102040816326535,
+    "meanAct": -1.2000000000000002,
+    "rawScale": 3.4186046511627906,
+    "ciLow": -0.04007935498517501,
+    "ciHigh": 6.877288657310756,
+    "hitRate": 1,
+    "sgnHitRate": 1,
+    "bookHitRate": null,
+    "withBook": 0,
+    "residStd": 0.8759961127308064,
+    "verdict": "GUARDRAIL",
+    "stats": [
+      [
+        "rebounds",
+        1
+      ],
+      [
+        "points",
+        1
+      ]
+    ]
+  },
+  {
+    "label": "Teammate returns: Embiid",
+    "n": 2,
+    "meanPred": -1.154216100176364,
+    "meanAct": -1.75,
+    "rawScale": 1.5161805486274194,
+    "ciLow": -2.8402948982204492,
+    "ciHigh": 5.872655995475288,
+    "hitRate": 0.5,
+    "sgnHitRate": 0.5,
+    "bookHitRate": 0.5,
+    "withBook": 2,
+    "residStd": 3.628117345503897,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "points",
+        2
+      ]
+    ]
+  },
+  {
+    "label": "Tough defender: Thompson",
+    "n": 2,
+    "meanPred": -0.5855661516711846,
+    "meanAct": -3.0999999999999996,
+    "rawScale": 5.29402184732282,
+    "ciLow": 0.9734703595204905,
+    "ciHigh": 9.614573335125149,
+    "hitRate": 1,
+    "sgnHitRate": 1,
+    "bookHitRate": 1,
+    "withBook": 1,
+    "residStd": 1.8254673770223986,
+    "verdict": "GUARDRAIL",
+    "stats": [
+      [
+        "threes",
+        1
+      ],
+      [
+        "points",
+        1
+      ]
+    ]
+  },
+  {
+    "label": "Tough defender: James + Kennard",
+    "n": 2,
+    "meanPred": -0.2868375574536495,
+    "meanAct": -1.65,
+    "rawScale": 5.752384780597031,
+    "ciLow": -1.6121519992639417,
+    "ciHigh": 13.116921560458003,
+    "hitRate": 1,
+    "sgnHitRate": 1,
+    "bookHitRate": 0,
+    "withBook": 1,
+    "residStd": 1.5241944558349025,
+    "verdict": "GUARDRAIL",
+    "stats": [
+      [
+        "points",
+        1
+      ],
+      [
+        "threes",
+        1
+      ]
+    ]
+  },
+  {
+    "label": "Pace surplus (rebounds)",
+    "n": 1,
+    "meanPred": 0.96,
+    "meanAct": -2,
+    "rawScale": -2.0833333333333335,
+    "ciLow": -2.0833333333333335,
+    "ciHigh": -2.0833333333333335,
+    "hitRate": 0,
+    "sgnHitRate": 0,
+    "bookHitRate": null,
+    "withBook": 0,
+    "residStd": 0,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "rebounds",
+        1
+      ]
+    ]
+  },
+  {
+    "label": "Without DiVincenzo",
+    "n": 1,
+    "meanPred": 0.3134920634920634,
+    "meanAct": 1,
+    "rawScale": 3.18987341772152,
+    "ciLow": 3.18987341772152,
+    "ciHigh": 3.18987341772152,
+    "hitRate": 1,
+    "sgnHitRate": 1,
+    "bookHitRate": null,
+    "withBook": 0,
+    "residStd": 0,
+    "verdict": "GUARDRAIL",
+    "stats": [
+      [
+        "assists",
+        1
+      ]
+    ]
+  },
+  {
+    "label": "Tough defender: Huerter + Robinson",
+    "n": 1,
+    "meanPred": -1.670757535914173,
+    "meanAct": 3.5999999999999996,
+    "rawScale": -2.154711214892244,
+    "ciLow": -2.154711214892244,
+    "ciHigh": -2.154711214892244,
+    "hitRate": 0,
+    "sgnHitRate": 0,
+    "bookHitRate": null,
+    "withBook": 0,
+    "residStd": 0,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "points",
+        1
+      ]
+    ]
+  },
+  {
+    "label": "Opponent leaks this stat",
+    "n": 1,
+    "meanPred": 0.04,
+    "meanAct": -5,
+    "rawScale": -125,
+    "ciLow": -125,
+    "ciHigh": -125,
+    "hitRate": 0,
+    "sgnHitRate": 0,
+    "bookHitRate": null,
+    "withBook": 0,
+    "residStd": 0,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "assists",
+        1
+      ]
+    ]
+  },
+  {
+    "label": "Rebounds · Limited on heavy-minute nights",
+    "n": 1,
+    "meanPred": -0.16,
+    "meanAct": -4.399999999999999,
+    "rawScale": 27.49999999999999,
+    "ciLow": 27.49999999999999,
+    "ciHigh": 27.49999999999999,
+    "hitRate": 1,
+    "sgnHitRate": 1,
+    "bookHitRate": null,
+    "withBook": 0,
+    "residStd": 0,
+    "verdict": "GUARDRAIL",
+    "stats": [
+      [
+        "pra",
+        1
+      ]
+    ]
+  },
+  {
+    "label": "Soft defender: James + Kennard",
+    "n": 1,
+    "meanPred": 0.4546405457250249,
+    "meanAct": -1,
+    "rawScale": -2.199539854953497,
+    "ciLow": -2.199539854953497,
+    "ciHigh": -2.199539854953497,
+    "hitRate": 0,
+    "sgnHitRate": 0,
+    "bookHitRate": null,
+    "withBook": 0,
+    "residStd": 0,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "assists",
+        1
+      ]
+    ]
+  },
+  {
+    "label": "Assists · Opponent leaks this stat",
+    "n": 1,
+    "meanPred": 0.2836842105263158,
+    "meanAct": -0.5,
+    "rawScale": -1.7625231910946195,
+    "ciLow": -1.7625231910946195,
+    "ciHigh": -1.7625231910946195,
+    "hitRate": 0,
+    "sgnHitRate": 0,
+    "bookHitRate": null,
+    "withBook": 0,
+    "residStd": 0,
+    "verdict": "DEFER",
+    "stats": [
+      [
+        "pra",
+        1
+      ]
+    ]
+  }
+]

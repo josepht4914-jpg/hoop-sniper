@@ -1,0 +1,258 @@
+// Billing routes — Stripe Checkout + Customer Portal + Webhook +
+// subscription status read endpoint. All authenticated routes use the
+// `req.requireAuth()` helper installed by registerClerkAuth — they
+// 401 if no valid Clerk JWT is present.
+//
+// Routes:
+//   POST /api/billing/checkout      — auth, returns hosted Checkout URL
+//   POST /api/billing/portal        — auth, returns Customer Portal URL
+//   GET  /api/billing/subscription  — auth, returns current sub status
+//   POST /api/billing/webhook       — public, Stripe-signed
+//
+// The webhook MUST receive the raw request body so the signature check
+// works. Fastify normally parses JSON automatically — we register a
+// raw-text content-type for just this route.
+
+import type { FastifyInstance } from "fastify";
+import prisma from "../db";
+import {
+  confirmCheckoutSession,
+  createCheckoutSession,
+  createPortalSession,
+  handleStripeWebhook,
+  userHasAccess,
+  verifyStripeSignature,
+} from "../services/billing/stripe";
+
+export async function billingRoutes(app: FastifyInstance): Promise<void> {
+  // Per-route raw-body parser for the webhook. Fastify's default JSON
+  // parser would otherwise re-encode the body, breaking the signature
+  // check. We register a string parser SPECIFIC to this route via
+  // addContentTypeParser at the route-level using config.rawBody.
+  app.addContentTypeParser(
+    "application/json",
+    { parseAs: "string" },
+    (req, body, done) => {
+      // Only stash raw body for the webhook route. For everything else,
+      // try to parse as JSON normally.
+      if (req.routeOptions?.url === "/webhook") {
+        // @ts-expect-error — augmenting request shape inline
+        req.rawBody = body;
+        done(null, body);
+      } else {
+        try {
+          const json = body.length === 0 ? null : JSON.parse(String(body));
+          done(null, json);
+        } catch (err) {
+          done(err as Error, undefined);
+        }
+      }
+    },
+  );
+
+  // POST /checkout — start the Stripe Checkout flow. Returns the URL
+  // the frontend should window.location.href to. Tighter rate limit
+  // (10 / hour / user) — checkout sessions cost Stripe API quota and
+  // a single user shouldn't legitimately need more than a few per
+  // session. Prevents enumeration / abuse.
+  app.post("/checkout", {
+    config: {
+      rateLimit: {
+        max: 10,
+        timeWindow: "1 hour",
+        keyGenerator: (req: import("fastify").FastifyRequest) =>
+          req.appUser?.id ?? req.ip,
+      },
+    },
+  }, async (req, reply) => {
+    let user;
+    try {
+      user = await req.requireAuth();
+    } catch (err) {
+      // Surface the actual reason — "missing bearer token" / "invalid
+      // token: <reason>" / "user has no email" — so frontend errors
+      // and backend logs both show what's wrong.
+      const msg = (err as Error).message;
+      // eslint-disable-next-line no-console
+      console.warn(`[billing] auth failed: ${msg}`);
+      reply.code(401);
+      return { error: `auth: ${msg}` };
+    }
+    // If user already has access (active or trialing), no need to
+    // checkout again. Send them to the portal instead so they can
+    // manage their existing subscription.
+    if (userHasAccess(user)) {
+      try {
+        const session = await createPortalSession(prisma, user.id);
+        return { url: session.url, alreadySubscribed: true };
+      } catch (err) {
+        reply.code(500);
+        return { error: (err as Error).message };
+      }
+    }
+    try {
+      const session = await createCheckoutSession(prisma, user.id);
+      return { url: session.url };
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.error("[billing/checkout]", (err as Error).message);
+      reply.code(500);
+      return { error: "checkout session failed" };
+    }
+  });
+
+  // POST /portal — return a Customer Portal URL for managing/cancelling
+  // an existing subscription. Auth required; user must already have a
+  // Stripe customer record (i.e. completed at least one Checkout).
+  // Same tight rate limit as /checkout — same reasoning.
+  app.post("/portal", {
+    config: {
+      rateLimit: {
+        max: 10,
+        timeWindow: "1 hour",
+        keyGenerator: (req: import("fastify").FastifyRequest) =>
+          req.appUser?.id ?? req.ip,
+      },
+    },
+  }, async (req, reply) => {
+    let user;
+    try {
+      user = await req.requireAuth();
+    } catch (err) {
+      // Surface the actual reason — "missing bearer token" / "invalid
+      // token: <reason>" / "user has no email" — so frontend errors
+      // and backend logs both show what's wrong.
+      const msg = (err as Error).message;
+      // eslint-disable-next-line no-console
+      console.warn(`[billing] auth failed: ${msg}`);
+      reply.code(401);
+      return { error: `auth: ${msg}` };
+    }
+    try {
+      const session = await createPortalSession(prisma, user.id);
+      return { url: session.url };
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.error("[billing/portal]", (err as Error).message);
+      reply.code(500);
+      return { error: "portal session failed" };
+    }
+  });
+
+  // POST /confirm-checkout — call DIRECTLY from the /onboarding/success
+  // page after Stripe redirects back. Fetches the session from Stripe,
+  // mirrors subscription data into the User row, returns access
+  // status. Doesn't depend on the webhook landing first — critical for
+  // local dev (no webhook delivery without `stripe listen` running)
+  // AND a robustness backup in production (webhook can be delayed).
+  // Idempotent — calling repeatedly with the same session_id just
+  // re-syncs to the latest Stripe state.
+  app.post<{ Body: { sessionId?: string } }>(
+    "/confirm-checkout",
+    {
+      config: {
+        rateLimit: {
+          max: 20,
+          timeWindow: "1 hour",
+          keyGenerator: (req: import("fastify").FastifyRequest) =>
+            req.appUser?.id ?? req.ip,
+        },
+      },
+    },
+    async (req, reply) => {
+      let user;
+      try {
+        user = await req.requireAuth();
+      } catch (err) {
+        reply.code(401);
+        return { error: `auth: ${(err as Error).message}` };
+      }
+      const sessionId = req.body?.sessionId;
+      if (!sessionId || typeof sessionId !== "string" || !sessionId.startsWith("cs_")) {
+        reply.code(400);
+        return { error: "missing or invalid sessionId" };
+      }
+      const result = await confirmCheckoutSession(prisma, sessionId);
+      if (!result.ok) {
+        // eslint-disable-next-line no-console
+        console.warn(`[billing/confirm-checkout] user=${user.id} ${result.error}`);
+        reply.code(400);
+        return { error: result.error };
+      }
+      return { hasAccess: result.hasAccess };
+    },
+  );
+
+  // GET /subscription — frontend polls this on app load and after
+  // returning from checkout to display "Trial ends in N days" etc.
+  app.get("/subscription", async (req, reply) => {
+    let user;
+    try {
+      user = await req.requireAuth();
+    } catch (err) {
+      // Surface the actual reason — "missing bearer token" / "invalid
+      // token: <reason>" / "user has no email" — so frontend errors
+      // and backend logs both show what's wrong.
+      const msg = (err as Error).message;
+      // eslint-disable-next-line no-console
+      console.warn(`[billing] auth failed: ${msg}`);
+      reply.code(401);
+      return { error: `auth: ${msg}` };
+    }
+    const access = userHasAccess(user);
+    // [Diagnostic log removed] The post-Stripe paywall bug it was
+    // capturing is fixed. The dashboard polls this endpoint on every
+    // page load, so leaving the log in spammed Azure log streams +
+    // Sentry breadcrumbs at one entry per signed-in pageview. Remove
+    // recovers free quota in both. If we hit a similar bug again, an
+    // explicit ?debug=1 query flag is the better pattern.
+    return {
+      hasAccess: access,
+      status: user.subscriptionStatus,
+      trialEndsAt: user.trialEndsAt?.toISOString() ?? null,
+      currentPeriodEnd: user.currentPeriodEnd?.toISOString() ?? null,
+    };
+  });
+
+  // POST /webhook — Stripe signs the body with our webhook secret.
+  // We verify the signature, then dispatch to handleStripeWebhook.
+  app.post("/webhook", async (req, reply) => {
+    const sig = req.headers["stripe-signature"];
+    if (!sig || typeof sig !== "string") {
+      reply.code(400);
+      return { error: "missing stripe-signature" };
+    }
+    const secret = process.env.STRIPE_WEBHOOK_SECRET;
+    if (!secret) {
+      reply.code(500);
+      return { error: "STRIPE_WEBHOOK_SECRET not configured" };
+    }
+    // Raw body stashed by the per-route content-type parser above.
+    // @ts-expect-error — augmenting request shape inline
+    const rawBody = req.rawBody as string | undefined;
+    if (!rawBody) {
+      reply.code(400);
+      return { error: "no raw body — content-type parser misconfigured" };
+    }
+    if (!verifyStripeSignature(rawBody, sig, secret)) {
+      reply.code(400);
+      return { error: "signature verification failed" };
+    }
+    let event;
+    try {
+      event = JSON.parse(rawBody) as { type: string; data: { object: unknown } };
+    } catch {
+      reply.code(400);
+      return { error: "invalid JSON" };
+    }
+    try {
+      const result = await handleStripeWebhook(prisma, event);
+      return { received: true, processed: result.processed };
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.error("[billing/webhook]", (err as Error).message);
+      reply.code(500);
+      return { error: "webhook handler failed" };
+    }
+  });
+}
