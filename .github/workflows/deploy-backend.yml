@@ -1,0 +1,208 @@
+# Backend deploy — pushes the Fastify API to Azure App Service whenever
+# main updates (and only when backend-relevant files changed).
+#
+# This is the GitHub Actions equivalent of deploy/deploy-backend.ps1.
+# Linux runners avoid the path-slash bug Windows tar.exe / Compress-Archive
+# trip on, so the workflow is much simpler than the PS1.
+#
+# Required secrets / variables (set in Settings → Secrets and variables → Actions):
+#   AZURE_WEBAPP_NAME           (variable) — App Service name, e.g. "propedge-backend"
+#   AZURE_WEBAPP_PUBLISH_PROFILE (secret)  — full XML from Azure portal
+#                                            "Get publish profile" button
+#
+# To get the publish profile:
+#   1. Azure portal → App Services → <your app>
+#   2. Top-right "Get publish profile" — downloads <name>.PublishSettings
+#   3. Open it in a text editor, copy the entire contents
+#   4. GitHub → Settings → Secrets and variables → Actions → New secret
+#      name = AZURE_WEBAPP_PUBLISH_PROFILE, value = paste the XML
+#   5. Variables tab → New variable
+#      name = AZURE_WEBAPP_NAME, value = your app's name (e.g. propedge-backend)
+#
+# To rotate the credential later: regenerate publish profile in Azure portal,
+# update the GitHub secret, redeploy.
+
+name: Deploy backend to Azure
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "packages/backend/**"
+      - "package.json"
+      - "package-lock.json"
+      - "tsconfig.base.json"
+      - ".github/workflows/deploy-backend.yml"
+  workflow_dispatch: # also allow manual trigger from the Actions tab
+
+# Prevent overlapping deploys to the same environment — if a second push
+# lands while one deploy is mid-flight, cancel the in-progress one and
+# run the latest.
+concurrency:
+  group: deploy-backend-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: production
+      url: https://${{ vars.AZURE_WEBAPP_NAME }}.azurewebsites.net
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      # ── Build ──────────────────────────────────────────────────────
+      - name: Install monorepo deps
+        run: npm install
+
+      - name: Generate Prisma client (linux binaries)
+        working-directory: packages/backend
+        run: npx prisma generate
+
+      - name: Compile TypeScript
+        working-directory: packages/backend
+        run: npx tsc
+
+      # ── Stage deploy folder ────────────────────────────────────────
+      # Mirror what deploy/deploy-backend.ps1 does, but on Linux so
+      # zip paths are forward-slash by default.
+      - name: Stage deploy artifacts
+        run: |
+          mkdir -p _staging
+          cp -r packages/backend/dist _staging/dist
+          cp -r packages/backend/prisma _staging/prisma
+          cp packages/backend/package.json _staging/package.json
+          cp package-lock.json _staging/package-lock.json
+          # Drop workspace key so npm treats this as a standalone package
+          node -e "
+            const p = require('./_staging/package.json');
+            delete p.workspaces;
+            require('fs').writeFileSync(
+              './_staging/package.json',
+              JSON.stringify(p, null, 2)
+            );
+          "
+
+      - name: Install prod-only dependencies
+        working-directory: _staging
+        run: npm install --omit=dev --no-audit --no-fund
+
+      # @resvg/resvg-js's optional native binding for Linux must be
+      # explicitly installed since it's an optionalDependencies pull
+      # and npm's optional-resolution can drop the linux-x64-gnu
+      # variant on certain runners. Force-install with --no-save so
+      # the staged package.json stays unchanged.
+      - name: Install Linux native bindings
+        working-directory: _staging
+        run: |
+          npm install --omit=dev --no-save --no-audit --no-fund --force \
+            "@resvg/resvg-js-linux-x64-gnu" || true
+
+      - name: Copy generated Prisma client
+        run: |
+          if [ -d packages/backend/node_modules/.prisma ]; then
+            rm -rf _staging/node_modules/.prisma
+            cp -r packages/backend/node_modules/.prisma _staging/node_modules/.prisma
+          fi
+
+      # ── Slim node_modules ──────────────────────────────────────────
+      # Strip Windows/macOS/musl Prisma binaries + dev tooling. Cuts
+      # the deploy zip from ~180MB to ~85MB, well inside Azure's
+      # gateway upload window.
+      - name: Slim node_modules
+        run: |
+          cd _staging/node_modules
+          # Dev / build tooling that occasionally hoists from the root lockfile
+          rm -rf typescript prettier @types tsx ts-jest @jest jest \
+                 @eslint eslint supertest @vitest vitest \
+                 prisma react react-dom @vitejs .cache 2>/dev/null || true
+          # Drop non-Linux Prisma engine binaries (Linux debian-openssl-3.0
+          # is the only one we run at App Service)
+          find .prisma @prisma 2>/dev/null \
+            \( -name '*.dll.node' -o -name '*.exe' \
+               -o -name '*windows*' -o -name '*darwin*' \
+               -o -name '*rhel*' -o -name '*linux-musl*' -o -name '*linux-arm*' \) \
+            ! -name '*debian-openssl-3.0*' \
+            ! -name 'libquery_engine*' \
+            -type f -delete 2>/dev/null || true
+          du -sh ../node_modules
+
+      # ── Oryx-bypass startup artifacts ──────────────────────────────
+      # See deploy/deploy-backend.ps1 step 4.6 for full context. App
+      # Service runs Oryx-generated startup that mishandles our pre-
+      # built node_modules. We ship a custom startup.sh that recovers
+      # from Oryx's tarball dance and invokes node directly.
+      - name: Write oryx-manifest.toml
+        run: |
+          cat > _staging/oryx-manifest.toml << 'EOF'
+          PlatformWithVersion="nodejs|22"
+          StartupCommand="bash startup.sh"
+          compressedNodeModulesFile=""
+          compressionFormat=""
+          EOF
+
+      - name: Write startup.sh
+        run: |
+          cat > _staging/startup.sh << 'EOF'
+          #!/bin/bash
+          # Recover from Oryx's tarball dance if it mangled node_modules.
+          set -e
+          cd /home/site/wwwroot
+          if [ -L "node_modules" ] && [ -d "_del_node_modules" ]; then
+            rm -f node_modules
+            mv _del_node_modules node_modules
+          fi
+          if [ ! -e "node_modules" ] && [ -d "_del_node_modules" ]; then
+            mv _del_node_modules node_modules
+          fi
+          if [ ! -f "node_modules/.prisma/client/default.js" ]; then
+            echo "FATAL: node_modules/.prisma/client/default.js missing — bad deploy." >&2
+            exit 1
+          fi
+          exec node dist/index.js
+          EOF
+          chmod +x _staging/startup.sh
+
+      # ── Package + deploy ───────────────────────────────────────────
+      - name: Create deploy zip
+        working-directory: _staging
+        run: |
+          zip -rq ../backend-deploy.zip .
+          ls -lh ../backend-deploy.zip
+
+      - name: Deploy to Azure App Service
+        uses: azure/webapps-deploy@v3
+        with:
+          app-name: ${{ vars.AZURE_WEBAPP_NAME }}
+          publish-profile: ${{ secrets.AZURE_WEBAPP_PUBLISH_PROFILE }}
+          package: backend-deploy.zip
+
+      # ── Post-deploy health check ───────────────────────────────────
+      # If health stays red 90s after Azure says "deployed", fail the
+      # job loudly so we know to roll back. Without this a bad deploy
+      # silently marks the workflow green even though /api/health is
+      # 500'ing.
+      - name: Health check
+        run: |
+          URL="https://${{ vars.AZURE_WEBAPP_NAME }}.azurewebsites.net/api/health"
+          echo "Probing $URL"
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            sleep 10
+            code=$(curl -s -o /tmp/resp.txt -w '%{http_code}' "$URL" || echo "000")
+            echo "  attempt $i: HTTP $code"
+            if [ "$code" = "200" ]; then
+              echo "✓ healthy"
+              cat /tmp/resp.txt
+              exit 0
+            fi
+          done
+          echo "✗ /api/health did not return 200 within 100s"
+          cat /tmp/resp.txt || true
+          exit 1
