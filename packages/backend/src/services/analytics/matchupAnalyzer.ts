@@ -6693,16 +6693,44 @@ async function buildTeamContext(
     // single-digit cameos for everyone, keeping starter rules unchanged.
     // Fix 3.3 (May 2026 audit): regime-match multiplier. When projecting
     // a playoff game we soft-prefer playoff history; when projecting a
-    // regular-season game we soft-prefer RS history. The mismatch
-    // multiplier is conservative (0.5 for RS-when-target-is-playoff,
-    // 0.7 for playoff-when-target-is-RS) — playoff data is more scarce
-    // so we discount RS more aggressively when targeting playoff than
-    // we discount playoff when targeting RS. Composes multiplicatively
-    // with the minutes-coverage curve so post-injury restricted-minutes
-    // games still get suppressed regardless of regime.
+    // regular-season game we soft-prefer RS history.
+    //
+    // Update (May 2026 #2 audit): the multiplier now SCALES with the
+    // player's accumulated playoff-game sample. Pace+minutes regression
+    // on n=159 reconciled points props found minutes-error explains
+    // r²=0.188 of residual variance, with each extra minute contributing
+    // ~0.45 PPG. Per-player deep dive on Cade Cunningham confirmed:
+    // his last-7 minutes baseline of 35.9 lagged his actual playoff load
+    // of 42 min because the window included RS games where he played
+    // 33-34 min. The prior flat 0.5 RS-when-target-is-playoff weight
+    // was too generous to RS games for stars with established playoff
+    // roles.
+    //
+    // New ramp:
+    //   playoff_GP < 3:  RS=0.5,  playoff=1.0 (current behavior, low playoff sample)
+    //   playoff_GP 3-4: RS=0.25, playoff=1.0 (lean toward playoff)
+    //   playoff_GP >=5: RS=0.10, playoff=1.0 (almost playoff-only — role established)
+    //
+    // The RS->playoff regime stays at 0.7 (less aggressive) — projecting
+    // a regular-season game from playoff history is rarer and the
+    // playoff roles the player just played in are usually a reasonable
+    // upper bound on their RS volume.
+    //
+    // Composes multiplicatively with the minutes-coverage curve so
+    // post-injury restricted-minutes games still get suppressed
+    // regardless of regime.
+    const playoffSampleN = allLogs.filter((g) => g.isPlayoff).length;
+    const rsRegimeWeight =
+      isPlayoffTargetGame
+        ? playoffSampleN >= 5
+          ? 0.10
+          : playoffSampleN >= 3
+            ? 0.25
+            : 0.50
+        : 1.0;
     const regimeMatchMult = (isPlayoffLog: boolean): number => {
       if (isPlayoffTargetGame === isPlayoffLog) return 1.0;
-      return isPlayoffTargetGame ? 0.5 : 0.7;
+      return isPlayoffTargetGame ? rsRegimeWeight : 0.7;
     };
     const gameBaselineWeight = (g: { minutes: number; isPlayoff?: boolean }): number => {
       if (referenceMpg <= 0) return regimeMatchMult(g.isPlayoff ?? false);
