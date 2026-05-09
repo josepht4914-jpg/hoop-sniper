@@ -1,5 +1,5 @@
 import { FastifyInstance } from "fastify";
-import prisma from "../db";
+import prisma, { withRetry } from "../db";
 import { runEloBackfill } from "../services/analytics/eloEngine";
 import { espnScoreboardUrl, resolveEspnGameIds } from "../services/ingest/espnScoreboard";
 import { ingestNbaSchedule } from "../services/ingest/nbaStats";
@@ -8,11 +8,21 @@ import { isAdminEmail } from "../services/auth/admin";
 
 export async function eloRoutes(app: FastifyInstance): Promise<void> {
   // GET /api/elo — all teams with current rating + trend (delta over last 5 EloHistory rows)
+  //
+  // May 2026 audit: prisma calls wrapped in withRetry. /api/elo is a
+  // single-fetch destination users land on cold (no other parallel
+  // requests to warm the backend), so it disproportionately ate
+  // P1001/P1008/P2024 transient errors during cold-start windows.
+  // Other heavy routes (games/upcoming, matchup) already use this
+  // pattern — bringing /elo into line eliminates the recurring
+  // "signal timed out" symptom on the ELO tab.
   app.get("/", async (_req, reply) => {
-    const ratings = await prisma.eloRating.findMany({
-      include: { team: true },
-      orderBy: { rating: "desc" },
-    });
+    const ratings = await withRetry(() =>
+      prisma.eloRating.findMany({
+        include: { team: true },
+        orderBy: { rating: "desc" },
+      }),
+    );
     // Fix (May 2026 review): the prior implementation issued one
     // `eloHistory.findMany` per team (30 round-trips on a 30-team
     // payload). Replace with a single bounded query that fetches the
@@ -21,11 +31,13 @@ export async function eloRoutes(app: FastifyInstance): Promise<void> {
     // because the latter requires a Postgres-specific extension.
     const teamIds = ratings.map((r) => r.teamId);
     const allRecent = teamIds.length
-      ? await prisma.eloHistory.findMany({
-          where: { teamId: { in: teamIds } },
-          orderBy: [{ teamId: "asc" }, { gameDate: "desc" }],
-          select: { teamId: true, delta: true, postRating: true, gameDate: true },
-        })
+      ? await withRetry(() =>
+          prisma.eloHistory.findMany({
+            where: { teamId: { in: teamIds } },
+            orderBy: [{ teamId: "asc" }, { gameDate: "desc" }],
+            select: { teamId: true, delta: true, postRating: true, gameDate: true },
+          }),
+        )
       : [];
     const recentByTeam = new Map<string, Array<{ delta: number; postRating: number; gameDate: Date }>>();
     for (const h of allRecent) {
@@ -60,46 +72,55 @@ export async function eloRoutes(app: FastifyInstance): Promise<void> {
     const { teamId } = req.params as { teamId: string };
     const { season, limit } = (req.query ?? {}) as { season?: string; limit?: string };
 
-    const team = await prisma.team.findUnique({ where: { id: teamId } });
+    // May 2026 audit: parallelize the team + rating lookups (independent
+    // queries) and wrap each in withRetry. Team is small + cached; rating
+    // is a single PK lookup; running them in parallel saves one round
+    // trip on a cold connection vs the prior serial pattern.
+    const [team, rating] = await Promise.all([
+      withRetry(() => prisma.team.findUnique({ where: { id: teamId } })),
+      withRetry(() => prisma.eloRating.findUnique({ where: { teamId } })),
+    ]);
     if (!team) {
       return reply.status(404).send({ error: true, message: "Team not found", statusCode: 404 });
     }
 
-    const rating = await prisma.eloRating.findUnique({ where: { teamId } });
-
-    const rows = await prisma.eloHistory.findMany({
-      where: { teamId },
-      orderBy: { gameDate: "asc" },
-      take: limit ? Math.min(parseInt(limit, 10) || 500, 2000) : 500,
-      select: {
-        gameId: true,
-        gameDate: true,
-        preRating: true,
-        postRating: true,
-        delta: true,
-        won: true,
-        opponentRating: true,
-        marginOfVictory: true,
-        isHome: true,
-      },
-    });
+    const rows = await withRetry(() =>
+      prisma.eloHistory.findMany({
+        where: { teamId },
+        orderBy: { gameDate: "asc" },
+        take: limit ? Math.min(parseInt(limit, 10) || 500, 2000) : 500,
+        select: {
+          gameId: true,
+          gameDate: true,
+          preRating: true,
+          postRating: true,
+          delta: true,
+          won: true,
+          opponentRating: true,
+          marginOfVictory: true,
+          isHome: true,
+        },
+      }),
+    );
 
     // Fetch the games (for season filter + opponent info + scores).
     const gameIds = rows.map((r) => r.gameId);
-    const games = await prisma.game.findMany({
-      where: { id: { in: gameIds } },
-      select: {
-        id: true,
-        externalId: true,
-        season: true,
-        homeTeamId: true,
-        awayTeamId: true,
-        homeScore: true,
-        awayScore: true,
-        homeTeam: { select: { id: true, abbreviation: true, name: true } },
-        awayTeam: { select: { id: true, abbreviation: true, name: true } },
-      },
-    });
+    const games = await withRetry(() =>
+      prisma.game.findMany({
+        where: { id: { in: gameIds } },
+        select: {
+          id: true,
+          externalId: true,
+          season: true,
+          homeTeamId: true,
+          awayTeamId: true,
+          homeScore: true,
+          awayScore: true,
+          homeTeam: { select: { id: true, abbreviation: true, name: true } },
+          awayTeam: { select: { id: true, abbreviation: true, name: true } },
+        },
+      }),
+    );
     const gameById = new Map(games.map((g) => [g.id, g]));
 
     // Batch-resolve ESPN gameIds (one HTTP call per unique date, cached).
