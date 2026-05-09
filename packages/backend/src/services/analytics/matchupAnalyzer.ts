@@ -1643,6 +1643,7 @@ export async function analyzeMatchup(
         orebPct: awayContext.advanced?.last15?.orebPct ?? awayContext.advanced?.season?.orebPct,
         drebPct: awayContext.advanced?.last15?.drebPct ?? awayContext.advanced?.season?.drebPct,
         efgPct: awayContext.advanced?.last15?.efgPct ?? awayContext.advanced?.season?.efgPct,
+        tovPct: awayContext.advanced?.last15?.tovPct ?? awayContext.advanced?.season?.tovPct,
       },
       opponentAllowed: awayContext.allowedRates,
       isHome: true,
@@ -1963,6 +1964,7 @@ export async function analyzeMatchup(
         orebPct: homeContext.advanced?.last15?.orebPct ?? homeContext.advanced?.season?.orebPct,
         drebPct: homeContext.advanced?.last15?.drebPct ?? homeContext.advanced?.season?.drebPct,
         efgPct: homeContext.advanced?.last15?.efgPct ?? homeContext.advanced?.season?.efgPct,
+        tovPct: homeContext.advanced?.last15?.tovPct ?? homeContext.advanced?.season?.tovPct,
       },
       opponentAllowed: homeContext.allowedRates,
       isHome: false,
@@ -8724,6 +8726,12 @@ function projectGenericStat(
     // Team's own assist rate (off-team astPct, league avg ~57). Drives the
     // "high-passing offense" factor for assist props.
     teamAstPct?: number;
+    // Opponent's turnover rate (NBA-stats tovPct, 0-1 fraction; league
+    // avg ~0.13). High values mean the opponent gives the ball away
+    // often → more transition + steal-driven assist opportunities for
+    // the playmaker. Drives the "Loose-handle opponent" / "Ball-secure
+    // opponent" factor below for assist props specifically.
+    opponentTovPct?: number;
     // Tier-1 (May 2026): opponent's eFG% / offensive efficiency. For
     // rebounds — bad-offense opponents miss more shots, so more boards
     // are available. Composes multiplicatively with opponentReb (which
@@ -9007,6 +9015,37 @@ function projectGenericStat(
         label: adj > 0 ? "High-passing offense" : "Iso-heavy offense",
         delta: adj,
         detail: `Team astPct ${(options.teamAstPct * 100).toFixed(0)}% vs league ~${(LEAGUE_AST_PCT * 100).toFixed(0)}%. ${adj > 0 ? "More buckets get assisted, lifting playmaker totals." : "Fewer buckets get assisted, dragging dime counts down."}`,
+      });
+    }
+  }
+
+  // Assists: opponent ball security. A loose-handle opponent (high
+  // tovPct) gives the playmaker more transition + steal-and-go assist
+  // opportunities; a ball-secure opponent compresses half-court assist
+  // volume. League average is ~0.13 (13% of opp possessions end in a
+  // turnover). Effect size is moderate — capped at ±10% of baseline so
+  // it complements rather than dominates the existing matchup factors.
+  // Only fires for primary playmakers (baseline >= 3 APG) where the
+  // signal is reliable; bench role players have noisy assist baselines
+  // that swamp this effect. Direct hit on the user's "team with a ton
+  // of assist opportunity" question (May 2026 audit Agent 2 finding
+  // — data was already in TeamAdvancedStats.tovPct but never read).
+  if (
+    stat === "assists" &&
+    options.opponentTovPct != null &&
+    baseline >= 3
+  ) {
+    const LEAGUE_TOV_PCT = 0.13;
+    const tovDelta = options.opponentTovPct - LEAGUE_TOV_PCT;
+    // Coefficient 5.0 maps a 1pp tovPct gap (0.01) to a ~5% baseline
+    // shift. 2pp gap (typical extreme team — top vs bottom) → ~10%.
+    // Clamp protects against runaway samples or misingested values.
+    const adj = clamp(baseline * tovDelta * 5.0, -baseline * 0.1, baseline * 0.1);
+    if (Math.abs(adj) >= 0.2) {
+      factors.push({
+        label: adj > 0 ? "Loose-handle opponent" : "Ball-secure opponent",
+        delta: adj,
+        detail: `Opp turnover rate ${(options.opponentTovPct * 100).toFixed(1)}% vs league ~${(LEAGUE_TOV_PCT * 100).toFixed(1)}%. ${adj > 0 ? "More transition / steal-and-go opportunities lift the playmaker's assist count." : "Tighter ball security compresses transition assists."}`,
       });
     }
   }
@@ -9451,6 +9490,9 @@ export function projectAllStats(
       // Tier-1 (May 2026): opponent eFG% drives the "missed-shot rate"
       // factor on rebounds. Composes multiplicatively with orebPct/drebPct.
       efgPct?: number | null;
+      // Tier-2 (May 2026): opponent tovPct drives the "loose-handle /
+      // ball-secure opponent" factor on assists. League avg ~0.13.
+      tovPct?: number | null;
     };
     // Per-game stats this opponent typically allows (anchors the
     // "matchup is leaky / stingy on this stat" factor in projectGenericStat).
@@ -9505,6 +9547,14 @@ export function projectAllStats(
   const oppOrebPct = ctx?.opponentAdvanced?.orebPct ?? undefined;
   const oppDrebPct = ctx?.opponentAdvanced?.drebPct ?? undefined;
   const oppEfgPct = ctx?.opponentAdvanced?.efgPct ?? undefined;
+  // Opponent turnover rate. NBA-stats `tovPct` is a 0-1 fraction; league
+  // average is ~0.13 (13% of possessions end in TO). High-tovPct teams
+  // give the playmaker more transition + steal-driven assist
+  // opportunities; low-tovPct teams compress half-court assist volume.
+  // Direct hit on the user's "playing against a team with a ton of
+  // assist opportunity" question — data was already ingested but the
+  // factor was never emitted (May 2026 audit Agent 2 finding).
+  const oppTovPct = ctx?.opponentAdvanced?.tovPct ?? undefined;
   // League-average per-game team totals — anchors for the opponent-allowed
   // factor. Recalibrate every season but the values are very stable.
   const LEAGUE_AVG_TEAM = {
@@ -9602,6 +9652,7 @@ export function projectAllStats(
         paceVsLeague: matchupPaceVsLeague ?? undefined,
         recent: contributor.recent.assists,
         teamAstPct: selfAstPct,
+        opponentTovPct: oppTovPct,
         opponentAllowed: oppAllowedFor("assists"),
         splits: contributor.splits,
         isHome: ctx?.isHome,
