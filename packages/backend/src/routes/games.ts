@@ -297,7 +297,16 @@ export async function gamesRoutes(app: FastifyInstance): Promise<void> {
   // — one analysis runs, all waiters get the result. Map entry is
   // deleted in the .finally() so subsequent regens (after cache
   // invalidation) can re-trigger.
+  //
+  // Watchdog timeout (review fix): if `analyzeMatchup` hangs (upstream
+  // API stall, prisma deadlock), the in-flight slot would otherwise
+  // never clear and ALL subsequent requests for that gameId would
+  // hang forever. Race the regen against a 120s timeout — if it
+  // wins, we reject the in-flight promise and clear the slot, so
+  // subsequent requests get a fresh attempt instead of inheriting
+  // the dead one.
   const matchupRegenInFlight = new Map<string, Promise<unknown>>();
+  const MATCHUP_REGEN_TIMEOUT_MS = 120_000;
 
   // GET /api/games/:id/matchup — full matchup analysis (refresh=1 to regenerate)
   // Response includes game metadata (teams, date, scores) so the frontend
@@ -443,7 +452,22 @@ export async function gamesRoutes(app: FastifyInstance): Promise<void> {
         }>
       | undefined;
     if (!inFlight) {
-      inFlight = (async () => {
+      // Watchdog timer racing the regen body. Resolves to a rejection
+      // after MATCHUP_REGEN_TIMEOUT_MS so a hung upstream call can't
+      // permanently lock the in-flight slot.
+      let timeoutHandle: NodeJS.Timeout | null = null;
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timeoutHandle = setTimeout(
+          () =>
+            reject(
+              new Error(
+                `matchup regen for ${id} exceeded ${MATCHUP_REGEN_TIMEOUT_MS}ms — aborting in-flight slot`,
+              ),
+            ),
+          MATCHUP_REGEN_TIMEOUT_MS,
+        );
+      });
+      const work = (async () => {
         const report = await analyzeMatchup(prisma, id);
         const toJson = (v: unknown): Prisma.InputJsonValue =>
           v as unknown as Prisma.InputJsonValue;
@@ -500,10 +524,12 @@ export async function gamesRoutes(app: FastifyInstance): Promise<void> {
           data: { ...saved, report, modelProjection: report.modelProjection, game: gameMeta },
           cached: false,
         };
-      })().finally(() => {
-        // Clear the in-flight slot AFTER the promise resolves/rejects
-        // so the next regen request (post cache-invalidation) creates
-        // a fresh promise.
+      })();
+      inFlight = Promise.race([work, timeoutPromise]).finally(() => {
+        // Clear watchdog and the in-flight slot whether the regen
+        // resolved, rejected, OR timed out — so the next request
+        // creates a fresh promise instead of inheriting a dead one.
+        if (timeoutHandle) clearTimeout(timeoutHandle);
         matchupRegenInFlight.delete(id);
       });
       matchupRegenInFlight.set(id, inFlight);

@@ -255,17 +255,24 @@ function fitSlope(opts: {
 // (no contextual effect) until we have enough samples to trust
 // the slope estimate. At N = 30 fires the slope is trusted ~50%.
 const CTX_SHRINK_K = 30;
-// MIN_CTX_SAMPLES raised from 10 -> 30 (May 2026 audit). With only
-// ~18 reconciled rows post-calibration-reset, the prior threshold
-// of 10 let the calibrator fit 8 simultaneous OLS slopes (pace,
-// b2b, off-rating, def-rating, star-out, rest-diff, h2h, form-diff)
-// against a borderline-too-thin sample. Multiple slopes were
-// pegging at their amplitude caps simultaneously — the smoking
-// gun for noise-fitting. Aligning MIN_CTX_SAMPLES with CTX_SHRINK_K
-// (both 30) means context slopes only activate once Bayesian
-// shrinkage trusts them to ~50%; the global offset alone runs
-// the show until then. Auto-relaxes back to active context as
-// reconciled data accumulates over the season.
+// MIN_CTX_SAMPLES = 30. Tried lowering to 15 (May 2026 follow-up
+// based on user request for non-flat calibration) and immediately
+// saw 5 of the 16 slopes peg at their amplitude caps simultaneously
+// at n=25 — the exact noise-fitting signature the original raise
+// from 10→30 was preventing. Bayesian shrinkage at 0.45 (n=25) is
+// not aggressive enough to pull raw OLS coefficients back inside
+// the caps when there are 8+ correlated features competing for the
+// same residual variance.
+//
+// Real fix is data accumulation, not threshold relaxation. Once
+// we have ~30+ reconciled games per feature (≈1 week of NBA at
+// current pace), context slopes unlock automatically and the
+// values are trustworthy.
+//
+// In the meantime, the calibration system runs on the global
+// `marginScale` (Bayesian-shrunk to 1.0 with 25 samples = effectively
+// off) and `totalOffset` (the only flat correction currently active).
+// That's a known compromise; flagged for the user.
 const MIN_CTX_SAMPLES = 30;
 
 export async function getCurrentCorrections(prisma: PrismaClient): Promise<Corrections> {
