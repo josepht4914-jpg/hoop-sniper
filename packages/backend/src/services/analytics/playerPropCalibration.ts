@@ -209,28 +209,68 @@ export async function recordPlayerPropPredictions(
       // Universally-pruned legacy labels (May 2026 audit): factors that
       // were sign-flipped or PRUNE-verdict in the reconciled-row audit
       // and are no longer emitted by current code. Strip on write so
-      // any legacy emission path or cached template can't reintroduce
-      // them. Audit findings:
+      // any legacy emission path or cached MatchupAnalysis JSON blob
+      // can't reintroduce them.
+      //
+      // History:
       //   - "Closeout opportunity" / "Elimination game": removed
       //     entirely; calibration rawScale -1.15 / -2.13 (sign-flipped)
       //   - "Stronger at home" / "Weaker at home": no longer emitted;
-      //     calibration rawScale -2.34 / sign-flipped, n=81/87 PRUNE
+      //     rawScale -2.34 / sign-flipped, n=81/87 PRUNE
+      //   - "Stronger on the road": May 2026 #2 audit found n=60 in
+      //     worst-residual tail, meanPred +0.39 vs actual -1.16 PPG —
+      //     SIGN-FLIPPED. Mirror suppression of the home variant.
+      //   - "Limited on heavy-minute nights": n=26, meanPred -0.27 vs
+      //     actual +0.03 — sign-flipped on the small sample but
+      //     enough impact to warrant write-time strip.
       const SUPPRESSED_LABELS_ALWAYS = new Set([
         "Closeout opportunity",
         "Elimination game",
         "Stronger at home",
         "Weaker at home",
+        "Stronger on the road",
+        "Limited on heavy-minute nights",
       ]);
+      // Stat-conditional suppression — these factors are directionally
+      // correct on SOME stats but sign-flipped on others. Audit data:
+      //   "Production scales with minutes" (May 2026 #2 audit n=438):
+      //     points  -0.76 actual vs +0.37 predicted (sign-flipped)
+      //     threes  -0.61 actual vs +0.37 predicted (sign-flipped)
+      //     pra     -0.88 actual vs +0.37 predicted (sign-flipped)
+      //     rebounds +0.22 actual vs +0.37 predicted (correct dir, KEEP)
+      //     assists +0.03 actual vs +0.37 predicted (no signal, KEEP)
+      //   "Inconsistency penalty" V1 legacy (n=538):
+      //     points  -0.45 actual vs -0.73 predicted (correct dir, KEEP)
+      //     rebounds +0.95 actual vs -0.22 predicted (sign-flipped)
+      //     assists +0.16 actual vs -0.17 predicted (sign-flipped)
+      //     pra     +0.31 actual vs -0.39 predicted (sign-flipped)
+      //   "Favorable matchup" (n=108):
+      //     points  -0.85 actual vs +0.95 predicted (sign-flipped)
+      //     pra     same pattern (sign-flipped)
+      //     rebounds/assists/threes: directionally correct (KEEP)
+      const SUPPRESSED_LABELS_BY_STAT: Record<string, Set<string>> = {
+        points: new Set([
+          ...SUPPRESSED_LABELS_FOR_POINTS,
+          "Production scales with minutes",
+          "Favorable matchup",
+        ]),
+        threes: new Set(["Production scales with minutes"]),
+        rebounds: new Set(["Inconsistency penalty"]),
+        assists: new Set(["Inconsistency penalty"]),
+        pra: new Set([
+          ...SUPPRESSED_LABELS_FOR_POINTS,
+          "Production scales with minutes",
+          "Favorable matchup",
+          "Inconsistency penalty",
+        ]),
+      };
       const filteredFactors = Array.isArray(p.factors)
         ? p.factors.filter((f) => {
             const rawLabel = (f as { label?: string }).label ?? "";
             const baseLabel = stripStatPrefix(rawLabel);
             if (SUPPRESSED_LABELS_ALWAYS.has(baseLabel)) return false;
-            // Strip Heating up only on points/PRA where it was suppressed.
-            if (
-              (p.stat === "points" || p.stat === "pra") &&
-              SUPPRESSED_LABELS_FOR_POINTS.has(baseLabel)
-            ) return false;
+            const statSet = SUPPRESSED_LABELS_BY_STAT[p.stat];
+            if (statSet && statSet.has(baseLabel)) return false;
             return true;
           })
         : p.factors;
