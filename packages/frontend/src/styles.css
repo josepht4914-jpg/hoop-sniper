@@ -1943,9 +1943,15 @@ body {
   transform: translateY(-1px);
 }
 .dash-quick-icon {
-  font-size: 1.4rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 9px;
+  background: var(--app-accent-soft, rgba(99, 102, 241, 0.10));
   color: var(--app-accent);
-  margin-bottom: 0.25rem;
+  margin-bottom: 0.5rem;
   line-height: 1;
 }
 .dash-quick-title {

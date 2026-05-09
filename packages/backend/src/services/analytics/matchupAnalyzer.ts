@@ -5757,7 +5757,7 @@ function canonName(s: string): string {
 // e.g. "Reaves averages 15.5 over 4 games" when actual was 17.5.
 // Bumping the version here forces all cached MAs to regenerate with
 // the new prompt on next read.
-const PLAYER_PROJECTION_VERSION = "v26";
+const PLAYER_PROJECTION_VERSION = "v27";
 
 // ---------------------------------------------------------------------------
 // Team context + projection helpers

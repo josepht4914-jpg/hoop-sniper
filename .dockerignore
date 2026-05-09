@@ -1,0 +1,58 @@
+# Files that should NEVER be copied into a Docker image build context.
+#
+# Why this exists (May 2026 fix): without a .dockerignore, the
+# Dockerfile's `COPY . /app` copied each developer's local
+# `packages/backend/.env` into the image. That .env carries
+# `DATABASE_URL=postgresql://...@localhost:5433/...` (correct for
+# host-machine dev) but the running container needs
+# `postgresql://...@postgres:5432/...` (docker-compose service name).
+# Result: rebuilt containers had stale localhost URLs baked in,
+# Prisma couldn't reach the DB, every endpoint returned 500.
+#
+# Now: the image carries no .env file. docker-compose injects
+# DATABASE_URL via the `environment` block at runtime, so the
+# correct hostname is used.
+
+# Local environment files — these belong on the host, not in the
+# image. Production deployments inject env vars via the orchestrator
+# (Azure App Service config, Kubernetes Secrets, docker-compose env).
+.env
+.env.local
+.env.*.local
+**/.env
+**/.env.local
+
+# Build artifacts and transient state — the Dockerfile re-builds
+# inside the container, so host-side artifacts just bloat the image
+# and risk version skew (host node_modules built for Windows when
+# image is Linux).
+node_modules
+**/node_modules
+dist
+**/dist
+.next
+build
+
+# Version control + editor metadata
+.git
+.gitignore
+.vscode
+.idea
+
+# Logs and OS junk
+*.log
+**/*.log
+.DS_Store
+Thumbs.db
+
+# Docker itself — never need the compose file inside the image
+docker-compose.yml
+docker-compose.*.yml
+.dockerignore
+Dockerfile*
+
+# Temporary / scratch
+tmp
+**/tmp
+.cache
+**/.cache
