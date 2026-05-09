@@ -1516,22 +1516,36 @@ body {
   flex: 1;
 }
 
-/* Footer (in-app) */
+/* Footer (in-app) — centered, low-contrast so it blends into the
+   page surface rather than reading as a hard footer chunk. The
+   border-top is faded via color-mix so the boundary feels like a
+   continuation of the surface, not a section break. */
 .lfg-footer {
-  border-top: 1px solid var(--app-border);
-  padding: 1.5rem clamp(1rem, 3vw, 2rem);
-  font-size: 0.82rem;
-  color: var(--app-text-3);
   display: flex;
-  flex-wrap: wrap;
-  gap: 1rem;
-  justify-content: space-between;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 1.75rem clamp(1rem, 3vw, 2rem) 2rem;
+  text-align: center;
+  font-size: 0.78rem;
+  line-height: 1.55;
+  color: var(--app-text-3);
+  border-top: 1px solid
+    color-mix(in srgb, var(--app-border) 45%, transparent);
 }
 .lfg-footer-brand {
   font-family: var(--app-font-display);
-  font-weight: 700;
-  color: var(--app-text);
-  letter-spacing: -0.01em;
+  font-weight: 600;
+  font-size: 0.7rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--app-text-3);
+  opacity: 0.75;
+}
+.lfg-footer-disclaimer {
+  max-width: 60ch;
+  color: var(--app-text-3);
+  opacity: 0.78;
 }
 
 /* ─────────────────────────────────────────────────────────────────

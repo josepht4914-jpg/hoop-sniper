@@ -179,11 +179,11 @@ function AppShell() {
         </main>
 
         <footer className="lfg-footer">
-          <div className="lfg-footer-brand">PropEdge</div>
-          <div>
+          <span className="lfg-footer-brand">PropEdge</span>
+          <span className="lfg-footer-disclaimer">
             NBA prop projections and best-bet curation. For informational and
             educational use only — not betting advice.
-          </div>
+          </span>
         </footer>
       </div>
       {/* Floating feedback button — fixed position, every authed page. */}
