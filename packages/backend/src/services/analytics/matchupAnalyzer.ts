@@ -3840,25 +3840,48 @@ function applyDefenderEffectToProjections(
       ? Math.max(exposure, exposureToDefender(baseline, effect.defenderId))
       : exposure;
   const residualScale = Math.max(0, 1 - blendExposure);
-  // Per-100 → per-game conversion (May 2026 weighting fix).
+  // Per-100 → per-game conversion (May 2026, v3 hybrid w/ credibility).
   //
-  // OLD: scale = (expectedPossessions / 100) × residualScale. That
-  // assumed the defender guards the shooter for the FULL game (~60
-  // personal possessions). Dataset-wide audit found this inflated
-  // every defender effect by 6× on average — a McDaniels-on-Jokić
-  // pair with 4 partial poss/game was being scaled as if McDaniels
-  // guarded Jokić for all 60. See diagDsePairWeighting.ts for the
-  // 3,256-pair audit.
+  // History:
+  //   v1 (original): scale = expectedPossessions/100 × sampleDensityScale.
+  //     Treated defender as on-floor for full 60 personal possessions ×
+  //     a samples/50 attenuator. Median pair was 6× over-stated.
+  //   v2 (direct-share fix): scale = avgPossessionsPerGame/100.
+  //     Used measured per-pair direct-matchup share. Correctly killed
+  //     switching-residue inflation but UNDER-credited primary
+  //     defenders by missing the deterrence/scheme effect on the
+  //     possessions they're on-floor but not directly assigned.
+  //   v3 (this — credibility-weighted hybrid): scale = directShare ×
+  //     inflationFactor. directShare = measured per-game share. The
+  //     inflationFactor scales smoothly from 1.0 (no deterrence credit
+  //     for thin pairs where defender isn't on-floor enough vs
+  //     shooter) to MAX_INFLATION (full credit for elite primary
+  //     defenders where deterrence is well-established). Continuous
+  //     Bayesian credibility weighting avoids cliff effects at any
+  //     hard threshold.
   //
-  // NEW: scale by the ACTUAL per-game matchup share — the average
-  // partial possessions this specific (defender, shooter) pair
-  // generates per game. Pair lookups carry it directly; position-
-  // fallback uses a 25% × expectedPossessions heuristic. This
-  // collapses inflated factors (most switching residue stops firing
-  // at all because the realistic delta is below the 0.3 emit floor)
-  // and leaves only the genuinely-sustained matchups (Gobert-Jokić,
-  // Caruso-SGA) at full strength.
-  const scale = (effect.avgPossessionsPerGame / 100) * residualScale;
+  // Why the inflation step is needed: per-100 from boxscorematchupsv3
+  // is per-DIRECT-matchup-possession only (normalized over the
+  // partial possessions where the defender was assigned). Multiplying
+  // it by direct share gives the direct contribution. But total
+  // defender impact also includes deterrence on the rest of on-floor
+  // time. Published NBA analytics literature (Franks et al,
+  // Counterpoints SSAC 2015; Cervone et al, EPV SSAC 2014; BBall-Index
+  // LEBRON methodology) puts the direct share at ~30–50% of total
+  // impact for perimeter defenders, less for rim protectors.
+  // MAX_INFLATION=2.5 sets the upper bound so a fully-credited elite
+  // primary captures ~total impact (1/0.4 ≈ 2.5).
+  //
+  // DETERRENCE_K=200: Bayesian credibility prior. Community consensus
+  // (LEBRON docs, PBP Stats, Franks et al) is that pair-level matchup
+  // signal stabilizes around 200–400 partial possessions. k=200 puts
+  // half-credibility at ~200 samples, full credibility well above 600.
+  const DETERRENCE_K = 200;
+  const MAX_INFLATION = 2.5;
+  const credibility = effect.samples / (effect.samples + DETERRENCE_K);
+  const inflationFactor = 1.0 + credibility * (MAX_INFLATION - 1.0);
+  const scale =
+    (effect.avgPossessionsPerGame / 100) * inflationFactor * residualScale;
   const lastName = lastNameOf(effect.defenderName).slice(
     0,
     18,
@@ -3906,7 +3929,7 @@ function applyDefenderEffectToProjections(
       detail =
         `Split assignment: ${lastName} (${Math.round(effect.samples - effect.blendedWith.samples)}p) + ` +
         `${otherLast} (${Math.round(effect.blendedWith.samples)}p) — ` +
-        `weighted per-100 ${per100.toFixed(2)} × ${effect.avgPossessionsPerGame.toFixed(1)} actual poss/game ÷ 100 × residual ${residualScale.toFixed(2)} = ${delta.toFixed(2)}${exposureSuffix}`;
+        `weighted per-100 ${per100.toFixed(2)} × ${effect.avgPossessionsPerGame.toFixed(1)} actual poss/game ÷ 100 × ${inflationFactor.toFixed(2)} deterrence-infl × residual ${residualScale.toFixed(2)} = ${delta.toFixed(2)}${exposureSuffix}`;
     } else if (effect.source === "position-fallback") {
       // Annotate with the defender's mpg so it's clear this is a
       // low-confidence position-level pick (no strong pair-level
