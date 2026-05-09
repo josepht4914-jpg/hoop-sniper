@@ -186,7 +186,7 @@ export function buildServer(): FastifyInstance {
     // Whole prefixes that have their own auth or are intentionally
     // public (subscribe-to-newsletter, feedback submit, etc.).
     const PUBLIC_PREFIXES = [
-      "/api/admin/", // own JWT-based admin auth via @fastify/jwt
+      "/api/admin/", // self-gated via Clerk + ADMIN_EMAILS allowlist (see routes/admin.ts)
       "/api/ingest/", // own JWT-based admin auth
       "/api/billing/", // routes self-gate via req.requireAuth where needed
       "/api/feedback", // public submit endpoint
