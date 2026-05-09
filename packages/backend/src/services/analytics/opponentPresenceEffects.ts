@@ -36,13 +36,28 @@ const MIN_MINUTES = 15;
 
 // Minimum games where opponent played before we trust ANY effect.
 // Below this the shrunk delta drifts toward 0 via Bayesian formula.
-const MIN_WITH_GAMES = 3;
+//
+// Bumped from 3 → 6 (May 2026): a 3-game pair sample is too thin
+// — with the prior K=12 shrinkage a 3-game pair retained 20% of raw
+// delta, which let pairs like Maxey-on-Hart fire as "Suppressed by
+// Maxey" (-0.8 PPG) on what is essentially noise from a single
+// playoff series. Maxey isn't a defender; the WOWY is just
+// statistical co-occurrence. With ≥6 games AND tighter K=25
+// shrinkage, only sustained patterns survive (Towns-Brunson level
+// cross-team rivalries with multiple seasons of pair history).
+const MIN_WITH_GAMES = 6;
 
-// Bayesian shrinkage constant. K=12 means a pair needs ~12 games
-// to reach 50% of raw delta. Slightly tighter than teammate effects
-// (K=15) because opponent-pair samples are typically larger
-// (every team plays every other team multiple times).
-const SHRINK_K = 12;
+// Bayesian shrinkage constant. K=25 (was K=12 prior to May 2026):
+// a pair now needs ~25 games to reach 50% of raw delta. The tighter
+// prior is the right move because (a) opp-presence is a noisier
+// signal than teammate-out (lots of confounders: scheme, lineups,
+// injuries to OTHER players in the same game), and (b) the prior K
+// was tuned before we noticed it allowed false-defender factors
+// to fire. With K=25, a 6-game pair retains 6/(6+25) = 19% of raw
+// delta; a 12-game pair retains 32%; a 25-game pair retains 50%.
+// Genuine sustained patterns (~2 seasons of head-to-head) still
+// surface meaningfully; small-sample noise is mostly silenced.
+const SHRINK_K = 25;
 
 // Per-stat caps on the absolute shrunk delta — extreme deltas off
 // small samples are almost always noise.

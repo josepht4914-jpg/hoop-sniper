@@ -3694,12 +3694,18 @@ function applyOpponentPresenceEffectsToProjections(
       const perStat = effects.get(oppId);
       if (!perStat) continue;
       const e = perStat.get(sp.stat);
-      if (!e || Math.abs(e.delta) < 0.15) continue;
+      // Pre-shrunk floor of 0.30 (was 0.15). Combined with the
+      // tightened MIN_WITH_GAMES=6 + SHRINK_K=25 in
+      // opponentPresenceEffects.ts, this ensures the surviving
+      // factors represent genuine sustained patterns instead of
+      // 3-game playoff-series noise (the "Suppressed by Maxey"
+      // class of false-defender factors).
+      if (!e || Math.abs(e.delta) < 0.30) continue;
       // Double-dip gate: scale by (1 - exposure_to_this_opp_player).
       const exposure = baseline ? exposureToOpponentPlayer(baseline, oppId) : 0;
       const residual = Math.max(0, 1 - exposure);
       const adjustedDelta = e.delta * residual;
-      if (Math.abs(adjustedDelta) < 0.15) continue;
+      if (Math.abs(adjustedDelta) < 0.30) continue;
       const fullName = oppNamesById.get(oppId);
       if (!fullName) {
         // FAIL CLOSED — same defensive fix as the teammate-effect

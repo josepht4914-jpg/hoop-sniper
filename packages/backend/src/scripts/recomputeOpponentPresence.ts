@@ -1,7 +1,7 @@
 // Force-recompute the OpponentPresenceEffect table from current
 // PlayerGameLog data. Idempotent — wipes and rebuilds the table.
 import dotenv from "dotenv";
-dotenv.config({ override: true });
+dotenv.config({ override: false });
 import { PrismaClient } from "@prisma/client";
 import { recomputeOpponentPresenceEffects } from "../services/analytics/opponentPresenceEffects";
 
@@ -22,12 +22,11 @@ import { recomputeOpponentPresenceEffects } from "../services/analytics/opponent
   // Show top-impact pairs as a sanity check
   const topRebs = await p.opponentPresenceEffect.findMany({
     where: { stat: "rebounds" },
-    orderBy: { shrunkDelta: "asc" }, // most negative = most suppressive
+    orderBy: { shrunkDelta: "desc" }, // most positive = most suppressive
     take: 10,
     select: {
       shrunkDelta: true,
       samples: true,
-      withMean: true,
       baseline: true,
       beneficiary: { select: { firstName: true, lastName: true } },
       opponent: { select: { firstName: true, lastName: true } },
@@ -37,7 +36,7 @@ import { recomputeOpponentPresenceEffects } from "../services/analytics/opponent
   for (const r of topRebs) {
     console.log(
       `  ${r.beneficiary.firstName} ${r.beneficiary.lastName} vs ${r.opponent.firstName} ${r.opponent.lastName}: ` +
-        `${r.shrunkDelta.toFixed(2)} reb (${r.withMean.toFixed(1)} with vs ${r.baseline.toFixed(1)} base, n=${r.samples})`,
+        `+${r.shrunkDelta.toFixed(2)} reb suppressed (baseline ${r.baseline.toFixed(1)}, n=${r.samples})`,
     );
   }
   await p.$disconnect();
