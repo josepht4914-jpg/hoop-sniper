@@ -5328,20 +5328,30 @@ function reconcilePraToComponents(projections: StatProjection[]): void {
 // sum to the post-cap delta (rather than displaying factors summing
 // to −7.88 when the projection only moved −4.24).
 //
-// Rationale for the fraction: empirically, the actual baseline-to-
-// outcome delta on reconciled rows almost never exceeds ±50% of
-// baseline (top-10% tail is 12-18 stat units, but most of that is
-// in absolute terms, not as fraction of baseline). 40% is conservative
-// — high enough to allow legitimate big-edge calls, low enough to
-// catch correlated-stack overshoots. Threes get a bit more room (50%)
-// because 3PM is naturally more volatile per attempt; PRA gets 45%
-// because it's a sum of three components each with their own floor.
+// History (May 2026):
+//   prior: points/rebs/asts 0.40, threes 0.50, pra 0.45.
+//     "Empirically, the actual baseline-to-outcome delta on reconciled
+//     rows almost never exceeds ±50% of baseline" — but the May 2026
+//     audit (n=159 reconciled points predictions) found the OPPOSITE:
+//     the top under-residuals were players whose actual outcomes
+//     reached 100%+ of their baseline (Mikal Bridges baseline 12,
+//     actual 24 = 100% delta — model capped at 16.8, missed by 7).
+//   now: points 0.55, rebs 0.50, asts 0.50, threes 0.60, pra 0.55.
+//     Looser caps let the model respect strong factor stacks
+//     (favorable matchup + minutes lift + loose-handle opponent)
+//     when projecting a real breakout. Direct fix for the user-
+//     reported "most points projections going under actual" trend.
+//
+// Caps still cap correlated-stack overshoots (the original concern):
+// a 12-PPG player can now reach 18.6 (was 16.8) but not 30. The
+// floor at 2.0 PPG means low-baseline cases (bench 5-PPG) get a
+// reasonable absolute floor regardless of fraction.
 const CUMULATIVE_CAP_FRAC: Record<string, number> = {
-  points: 0.40,
-  rebounds: 0.40,
-  assists: 0.40,
-  threes: 0.50,
-  pra: 0.45,
+  points: 0.55,
+  rebounds: 0.50,
+  assists: 0.50,
+  threes: 0.60,
+  pra: 0.55,
 };
 function clampCumulativeFactorDeltas(projections: StatProjection[]): void {
   for (const sp of projections) {
@@ -8157,33 +8167,44 @@ function projectPlayerScoring(
       // For POINTS specifically (this function only emits for points
       // — projectGenericStat handles other stats), the empirical data
       // shows a strong asymmetry:
-      //   - "Cooling off" (accel < 0) for points: hit rate 0.60,
-      //     rawScale +1.23 over n=126 — KEEP, real signal.
-      //   - "Heating up" (accel > 0) for points: hit rate 0.36,
-      //     rawScale -2.02 over n=32 — ANTI-signal.
+      //   - "Heating up" (accel > 0): hit rate 0.36, rawScale -2.02
+      //     over n=32 — ANTI-signal. SUPPRESSED at source.
+      //   - "Cooling off" (accel < 0): hit rate 0.60, real signal but
+      //     OVER-FIRES on magnitude. Audit (n=39) showed:
+      //       predicted delta avg: -1.17 (factor pulled projection
+      //         down by 1.17 PPG when fired)
+      //       actual delta avg: -0.12 (actual outcome was nearly flat)
+      //     Net: factor over-corrects by ~1 PPG per fire, contributing
+      //     to systematic under-projections on players who go off
+      //     after a cool stretch (mean reversion bites the factor).
+      //     User's "most points projections going under actual" report
+      //     traced to this factor on 4 of 8 worst-residual rows
+      //     (Banchero, Bridges, Cameron Johnson, D. White).
       //
-      // Interpretation: a player on a hot 3-game scoring stretch
-      // regresses toward their typical baseline (mean reversion +
-      // defensive adjustments by the opponent who reads the same
-      // box scores). A player on a COLD 3-game stretch is genuinely
-      // cooling — opponents have figured something out, role has
-      // changed, etc. The signals are not symmetric.
+      //   Fix (May 2026 #2): coefficient 0.15 → 0.05 + cap 0.08 → 0.04.
+      //   Same directional signal but the magnitude now matches the
+      //   empirical actual-delta of -0.12 instead of overshooting
+      //   to -1.17. Aggressively reduce rather than remove because
+      //   directional hit rate IS positive (0.60 > 0.50).
       //
       // Note: rebounds + assists Heating up fires (in
       // projectGenericStat) ARE positive signal — rebounds rawScale
       // +4.16 over n=59. So the gate is points-specific. Cooling off
-      // emits normally for points; only Heating up is suppressed.
+      // emits at reduced magnitude for points; Heating up is fully
+      // suppressed.
       const isHeatingUp = accel > 0;
       if (isHeatingUp) {
         // Skip emit. Calibration loop's directional gate would
         // partially shrink this, but at hit-rate 0.36 the right call
         // is suppress-at-source, not lean on the post-hoc shrink.
       } else {
-        const trendDelta = clamp(accel * 0.15, -baseline * 0.08, baseline * 0.08);
+        // Coefficient 0.05 (was 0.15) and cap 4% baseline (was 8%) —
+        // see audit comment above for empirical sizing.
+        const trendDelta = clamp(accel * 0.05, -baseline * 0.04, baseline * 0.04);
         factors.push({
           label: "Cooling off",
           delta: trendDelta,
-          detail: `Last 3: median ${contributor.ppgLast3.toFixed(1)} / mean ${last3Mean.toFixed(1)} PPG vs last 7 median ${contributor.ppgLast7.toFixed(1)} / mean ${last7Mean.toFixed(1)} (blended accel ${accel.toFixed(1)}, overlap-damped).`,
+          detail: `Last 3: median ${contributor.ppgLast3.toFixed(1)} / mean ${last3Mean.toFixed(1)} PPG vs last 7 median ${contributor.ppgLast7.toFixed(1)} / mean ${last7Mean.toFixed(1)} (blended accel ${accel.toFixed(1)}, overlap-damped, under-projection-corrected).`,
         });
       }
     }
