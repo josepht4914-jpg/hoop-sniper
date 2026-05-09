@@ -35,11 +35,26 @@ services:
     restart: unless-stopped
     ports:
       - "3001:3001"
+    # Two-layer env: .env file injected at RUNTIME (not baked into the
+    # image — see .dockerignore) for everything that varies per
+    # developer (Clerk keys, Stripe keys, OpenAI keys, etc.). The
+    # `environment` block below overrides individual values where the
+    # local-dev .env doesn't fit a Docker context — most importantly
+    # DATABASE_URL, since the host .env points to localhost:5433 (correct
+    # for the developer's machine) but inside the container we need the
+    # docker-compose service name `postgres:5432`.
+    #
+    # Bug history (May 2026): without env_file, the backend container
+    # had no Clerk keys → req.requireAuth() failed for every token →
+    # 401 "session expired" on /api/admin/* and any other Clerk-gated
+    # route. Loading the host .env at runtime fixes Clerk auth without
+    # leaking secrets into the image layer history.
+    env_file:
+      - ./packages/backend/.env
     environment:
       DATABASE_URL: postgresql://lfg:lfg_password@postgres:5432/lfg_basketball?schema=public
       PORT: "3001"
       HOST: "0.0.0.0"
-      JWT_SECRET: change-me-in-production
       NODE_ENV: development
     depends_on:
       postgres:
