@@ -741,6 +741,16 @@ export async function loadAllDefenderEffectsForShooter(
   shooterMinutesPerGame: number,
   matchupPace: number,
 ): Promise<DefenderEffectLookup[]> {
+  // Note: NO position-compatibility filter is applied here.
+  // boxscorematchupsv3 records ACTUAL defender-shooter possessions
+  // including switches — a backup C briefly guarding a guard during
+  // a screen action is REAL data, not a position-mismatch error to
+  // filter out. The single-defender path's position filter applies
+  // only to the position-FALLBACK case (when no measured pair data
+  // exists), not to measured pairs. We mirror that behavior here:
+  // measured pairs are kept regardless of position; the existing
+  // per-100 caps + credibility weighting + share-weighting handle
+  // thin-sample switching residue without needing a position gate.
   const candidates = await prisma.defenderShooterEffect.findMany({
     where: {
       shooterId,

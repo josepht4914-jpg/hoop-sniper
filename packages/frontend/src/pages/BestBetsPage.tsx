@@ -989,9 +989,16 @@ function GameBetCard({ bet, rank }: { bet: BestGameBet; rank: number }): JSX.Ele
       return `${bet.side === "over" ? "OVER" : "UNDER"} ${bet.bookLine.toFixed(1)} TOTAL`;
     }
     if (bet.market === "spread") {
-      const sign = bet.bookLine >= 0 ? "+" : "";
+      // Bug fix (May 2026 audit): the prior code computed `sign` from
+      // the original bet.bookLine, but `displayLine` flips for the
+      // away side. Result for bookLine=5.5, side="away":
+      //   sign="+" (positive bookLine), displayLine=-5.5 → "AWAY +-5.5"
+      // For bookLine=-5.5, side="away": sign="" (negative bookLine
+      // omits "+"), displayLine=+5.5 → "AWAY 5.5" (missing leading "+").
+      // Compute sign from the value we actually display.
       const teamSide = bet.side === "home" ? homeAbbr : awayAbbr;
       const displayLine = bet.side === "home" ? bet.bookLine : -bet.bookLine;
+      const sign = displayLine >= 0 ? "+" : "";
       return `${teamSide} ${sign}${displayLine.toFixed(1)} SPREAD`;
     }
     const teamSide = bet.side === "home" ? homeAbbr : awayAbbr;

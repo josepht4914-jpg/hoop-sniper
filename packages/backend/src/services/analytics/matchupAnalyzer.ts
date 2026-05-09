@@ -1764,6 +1764,17 @@ export async function analyzeMatchup(
           (awayContext.advanced?.last15?.pace ?? awayContext.advanced?.season?.pace ?? 99)) /
           2,
       ).catch(() => [] as Awaited<ReturnType<typeof loadAllDefenderEffectsForShooter>>);
+      // Multi-defender first IF measured pairs exist; otherwise fall back
+      // to single-defender + position-fallback. We DON'T attempt a
+      // double-fallback ("if multi returned 0 points-delta, also run
+      // single") because applyMultiDefenderEffectsToProjections has
+      // already mutated sp.mid/low/high for threes/assists in that
+      // path — running the single-defender path on top would double-
+      // count those stats. The trade-off: when multi runs but all
+      // points contribs are dust-filtered, we lose the position-
+      // fallback for points only. Acceptable tolerance (the rare
+      // multi-with-no-points-signal case usually has weak signal
+      // anyway).
       const hDef = allHomeDefenders.length > 0
         ? applyMultiDefenderEffectsToProjections(allStats, allHomeDefenders, homeBaseline)
         : applyDefenderEffectToProjections(allStats, homeDefenderEffect, homeBaseline);
@@ -2038,6 +2049,10 @@ export async function analyzeMatchup(
           (awayContext.advanced?.last15?.pace ?? awayContext.advanced?.season?.pace ?? 99)) /
           2,
       ).catch(() => [] as Awaited<ReturnType<typeof loadAllDefenderEffectsForShooter>>);
+      // Multi-defender first IF measured pairs exist; otherwise fall back
+      // to single-defender + position-fallback. Same gate as home block
+      // — no double-fallback because multi has already mutated sp.mid
+      // for threes/assists. See home block comment for the trade-off.
       const aDef = allAwayDefenders.length > 0
         ? applyMultiDefenderEffectsToProjections(allStats, allAwayDefenders, awayBaseline)
         : applyDefenderEffectToProjections(allStats, awayDefenderEffect, awayBaseline);
@@ -3871,13 +3886,20 @@ function applyDefenderEffectToProjections(
   if (!effect) return 0;
   // Exposure to this defender in the recent baseline window.
   const exposure = baseline ? exposureToDefender(baseline, effect.defenderId) : 0;
-  // For blended pairs, also subtract exposure to the second defender
-  // (since the blended delta represents the average of both, the
-  // baseline already encodes the side that played in recent games).
-  const blendExposure =
-    baseline && effect.blendedWith && effect.source === "blend"
-      ? Math.max(exposure, exposureToDefender(baseline, effect.defenderId))
-      : exposure;
+  // Bug fix (May 2026 audit): the prior code computed
+  //   Math.max(exposureToDefender(baseline, effect.defenderId),
+  //            exposureToDefender(baseline, effect.defenderId))
+  // which references the SAME defender twice — a literal no-op. The
+  // intent was to also account for the blend partner's exposure, but
+  // `effect.blendedWith` carries only `defenderName` and `samples`,
+  // not `defenderId`, so the partner's exposure can't be looked up
+  // even with the same-call fixed. Since the multi-defender path
+  // (May 2026 v4) is now the primary route — and it handles each
+  // defender's exposure independently inside applyMultiDefender... —
+  // the blend branch here is effectively a single-defender fallback.
+  // We treat blendExposure as just the top defender's exposure, which
+  // is correct for the now-rare blend-fallback path.
+  const blendExposure = exposure;
   const residualScale = Math.max(0, 1 - blendExposure);
   // Per-100 → per-game conversion (May 2026, v3 hybrid w/ credibility).
   //
@@ -4142,8 +4164,16 @@ function applyMultiDefenderEffectsToProjections(
     }
 
     if (sp.stat === "points") {
-      appliedPointsDelta = significant.reduce((a, c) => a + c.delta, 0) +
-        (minor.length > 0 ? minor.reduce((a, c) => a + c.delta, 0) : 0);
+      // Bookkeeping fix (May 2026 audit): only include the minor-rollup
+      // sum when it ACTUALLY shifted the projection (i.e. was emitted
+      // as a factor above). When |rollupDelta| < ROLLUP_MIN_DELTA the
+      // factor wasn't pushed and sp.mid wasn't shifted, so adding minor
+      // contributions to appliedPointsDelta would over-credit the
+      // team-level margin aggregation downstream.
+      const minorDelta = minor.length > 0 ? minor.reduce((a, c) => a + c.delta, 0) : 0;
+      const minorEmitted = Math.abs(minorDelta) >= ROLLUP_MIN_DELTA;
+      appliedPointsDelta =
+        significant.reduce((a, c) => a + c.delta, 0) + (minorEmitted ? minorDelta : 0);
     }
   }
   return appliedPointsDelta;

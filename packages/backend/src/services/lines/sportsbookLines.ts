@@ -112,6 +112,24 @@ export interface BookLine {
   // Generic metadata:
   fetchedAt: string;
   raw?: unknown; // original payload, debugging
+  // Game scope tag (May 2026 audit fix). For markets that don't have
+  // a per-team field (e.g. total) but came from a slate-wide source
+  // (SGO returns ALL events in one fetch), this tags the line with
+  // BOTH team abbreviations of its source event so the per-game
+  // caller can filter cleanly. Format: "AAA|BBB" sorted alphabetically.
+  // Empty/undefined for sources that already filter per-game upstream
+  // (Underdog, OddsAPI, etc.).
+  gameTag?: string;
+}
+
+// Build a sorted "AAA|BBB" tag from two team abbreviations. Used by
+// SGO ingest to mark which slate-wide event a line came from.
+// Normalizes to uppercase to defend against case drift between SGO
+// (`names.short` is conventionally uppercase but not schema-enforced)
+// and Prisma `Team.abbreviation`.
+export function gameTagFor(home: string | undefined, away: string | undefined): string | undefined {
+  if (!home || !away) return undefined;
+  return [home.toUpperCase(), away.toUpperCase()].sort().join("|");
 }
 
 export interface GameLines {
@@ -951,6 +969,12 @@ async function doFetchSgo(opts: {
         odd.statID === "points"
       ) {
         if (odd.sideID !== "over" && odd.sideID !== "under") continue;
+        // Tag with the source event's team abbreviations so the per-
+        // game caller can filter cleanly. Without this tag, a single
+        // getLinesForGame call would receive totals for ALL slate
+        // events (10+) and the consensus mean would be massively
+        // contaminated.
+        const tag = gameTagFor(homeAbbr, awayAbbr);
         for (const [bookId, bm] of Object.entries(odd.byBookmaker ?? {})) {
           if (bm.available === false) continue;
           const lineStr = bm.overUnder ?? odd.bookOverUnder;
@@ -965,6 +989,7 @@ async function doFetchSgo(opts: {
             side: odd.sideID,
             fetchedAt,
             oddsAmerican,
+            gameTag: tag,
           });
         }
         continue;
@@ -1525,14 +1550,17 @@ export async function getLinesForGame(gameId: string): Promise<GameLines | null>
         continue;
       }
       if (l.market === "total") {
-        // Total has no team; SGO returns one entry per game, but
-        // this fetcher returns ALL games' totals. We can't distinguish
-        // by team, so we accept all totals — but SGO emits one total
-        // per (event, side, book) and our caller is per-game. With
-        // ~10 events × 2 sides × 5 books = ~100 totals, only ~10-20
-        // would be for our specific game. Safe to keep all; the
-        // frontend dedupes by best-line anyway. (TODO: add eventID
-        // tagging to BookLine for cleaner per-game filtering.)
+        // Filter by gameTag (May 2026 audit fix). The SGO ingest now
+        // stamps each total with the source event's "AAA|BBB" team
+        // abbreviation tag. Skip totals that don't match THIS game
+        // — without this filter, the consensus average was being
+        // computed across ~10 unrelated NBA games' totals (avg
+        // contamination ~80%), which could flip the model's lean
+        // direction on close totals. Legacy untagged totals fall
+        // through to the old "accept all" behavior — those will
+        // age out as caches expire.
+        const ourTag = gameTagFor(game.homeTeam.abbreviation, game.awayTeam.abbreviation);
+        if (l.gameTag && ourTag && l.gameTag !== ourTag) continue;
         result.total.push(l);
         continue;
       }
