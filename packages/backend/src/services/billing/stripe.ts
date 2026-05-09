@@ -63,13 +63,24 @@ async function stripeRequest<T>(
 
 // Create-or-fetch the Stripe customer linked to this user. We cache
 // the ID on the User row so subsequent checkouts skip the create.
-export async function ensureStripeCustomer(
+//
+// Cross-mode safety (May 2026): when the operator switches Stripe
+// modes (test → live or vice versa), customer IDs from the old mode
+// are still in our DB but don't exist in the new mode's object space.
+// Hitting checkout with a stale ID returns Stripe error
+// `resource_missing` ("No such customer"). We detect that case here,
+// log it, null the bad ID, and fall through to create a fresh
+// customer. Idempotent and self-healing.
+async function createNewStripeCustomer(
   prisma: PrismaClient,
-  userId: string,
+  user: {
+    id: string;
+    email: string;
+    firstName: string | null;
+    lastName: string | null;
+    clerkUserId: string;
+  },
 ): Promise<string> {
-  const user = await prisma.user.findUnique({ where: { id: userId } });
-  if (!user) throw new Error(`User ${userId} not found`);
-  if (user.stripeCustomerId) return user.stripeCustomerId;
   const customer = await stripeRequest<{ id: string }>("POST", "/customers", {
     email: user.email,
     name: [user.firstName, user.lastName].filter(Boolean).join(" ") || undefined,
@@ -77,10 +88,48 @@ export async function ensureStripeCustomer(
     "metadata[clerk_user_id]": user.clerkUserId,
   });
   await prisma.user.update({
-    where: { id: userId },
+    where: { id: user.id },
     data: { stripeCustomerId: customer.id },
   });
   return customer.id;
+}
+
+export async function ensureStripeCustomer(
+  prisma: PrismaClient,
+  userId: string,
+): Promise<string> {
+  const user = await prisma.user.findUnique({ where: { id: userId } });
+  if (!user) throw new Error(`User ${userId} not found`);
+  if (user.stripeCustomerId) {
+    // Verify the cached ID still exists in the current Stripe mode.
+    // Most calls hit this fast path (single GET; Stripe's customer
+    // retrieve is ~50ms). If Stripe returns 404 we self-heal by
+    // recreating, which is critical when the operator has switched
+    // Stripe modes between deploys.
+    try {
+      await stripeRequest<{ id: string }>(
+        "GET",
+        `/customers/${encodeURIComponent(user.stripeCustomerId)}`,
+      );
+      return user.stripeCustomerId;
+    } catch (err) {
+      const msg = (err as Error).message;
+      if (
+        msg.includes("404") ||
+        msg.includes("resource_missing") ||
+        msg.includes("No such customer")
+      ) {
+        // eslint-disable-next-line no-console
+        console.warn(
+          `[stripe] cached customer ${user.stripeCustomerId} not found in current mode; ` +
+            `creating fresh customer for ${user.email}`,
+        );
+        return createNewStripeCustomer(prisma, user);
+      }
+      throw err;
+    }
+  }
+  return createNewStripeCustomer(prisma, user);
 }
 
 // Create a Checkout Session for the $7.99/mo subscription.
