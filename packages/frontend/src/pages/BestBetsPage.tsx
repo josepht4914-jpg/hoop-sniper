@@ -421,7 +421,11 @@ function BestBetCard({ bet, rank }: { bet: BestBet; rank: number }): JSX.Element
               title="Click to see the last X games vs this line"
               style={{
                 appearance: "none",
-                border: "1px dashed transparent",
+                /* Persistent dotted underline at rest so users discover
+                   the badge is interactive without hover-discovery. The
+                   prior 1px dashed transparent border was invisible
+                   until hover and read as static text. */
+                border: "1px solid transparent",
                 background: "transparent",
                 padding: "2px 6px",
                 margin: "-2px -6px",
@@ -432,18 +436,35 @@ function BestBetCard({ bet, rank }: { bet: BestBet; rank: number }): JSX.Element
                 fontSize: 14,
                 letterSpacing: 0.5,
                 font: "inherit",
+                /* Dotted bottom-border signals "this is a clickable
+                   chip" at rest. On hover the full surface-alt frame
+                   appears for stronger affordance. */
+                borderBottom: `1.5px dotted ${sideColor}`,
                 transition: "background 120ms ease, border-color 120ms ease",
               }}
               onMouseEnter={(e) => {
                 e.currentTarget.style.background = "var(--surface-alt)";
                 e.currentTarget.style.borderColor = "var(--surface-border)";
+                e.currentTarget.style.borderBottomColor = sideColor;
               }}
               onMouseLeave={(e) => {
                 e.currentTarget.style.background = "transparent";
                 e.currentTarget.style.borderColor = "transparent";
+                e.currentTarget.style.borderBottomColor = sideColor;
               }}
             >
               {sideLabel} {bet.bookLine.toFixed(1)} {STAT_UNIT[bet.stat]}
+              <span
+                aria-hidden
+                style={{
+                  fontSize: 10,
+                  marginLeft: 4,
+                  opacity: 0.55,
+                  letterSpacing: 0,
+                }}
+              >
+                ↗
+              </span>
             </button>
             <span style={{ fontSize: 12, color: "var(--text-secondary)" }}>
               · model{" "}
@@ -546,7 +567,7 @@ function BestBetCard({ bet, rank }: { bet: BestBet; rank: number }): JSX.Element
               fontVariantNumeric: "tabular-nums",
               lineHeight: 1,
             }}
-            title={`Composite confidence score: edge ratio ${edgeAbs.toFixed(1)} + signal stack`}
+            title={`Confidence (1-10 scale, higher = stronger). Combines edge magnitude (${edgeAbs.toFixed(1)} ${STAT_UNIT[bet.stat]}) + sharp money agreement + expert source agreement. Picks ≥ 5.0 typically clear the strong-tier gate.`}
           >
             {bet.score.toFixed(1)}
           </span>
@@ -559,7 +580,7 @@ function BestBetCard({ bet, rank }: { bet: BestBet; rank: number }): JSX.Element
               textTransform: "uppercase",
             }}
           >
-            score
+            confidence / 10
           </span>
         </div>
 

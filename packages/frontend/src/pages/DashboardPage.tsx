@@ -17,8 +17,10 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   BestBet,
+  CalibrationSummary,
   UpcomingGame,
   fetchBestBets,
+  fetchCalibration,
   fetchUpcomingGames,
 } from "../api";
 import { readableTeamColor } from "./UpcomingGamesPage";
@@ -46,6 +48,12 @@ export function DashboardPage() {
   void loading;
   const [hasLoaded, setHasLoaded] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  // Calibration summary — drives the user-facing accuracy strip below
+  // the hero. Best-effort; the dashboard renders fine without it.
+  // Surfaces the receipts the landing page promises ("we publish
+  // wins AND losses") inside the paid app, so paying users can see
+  // the same proof a visitor saw.
+  const [cal, setCal] = useState<CalibrationSummary | null>(null);
   const { theme } = useTheme();
 
   async function refresh() {
@@ -57,7 +65,7 @@ export function DashboardPage() {
       // outage) doesn't poison the whole dashboard with a red
       // banner. The user sees what worked + a quiet log message
       // about what didn't, instead of a "Failed to load" wall.
-      const [b, u] = await Promise.all([
+      const [b, u, c] = await Promise.all([
         fetchBestBets().catch((err) => {
           // eslint-disable-next-line no-console
           console.warn("[dashboard] best-bets failed:", err);
@@ -68,9 +76,11 @@ export function DashboardPage() {
           console.warn("[dashboard] upcoming failed:", err);
           return { data: [] };
         }),
+        fetchCalibration().catch(() => ({ data: null as CalibrationSummary | null })),
       ]);
       setPicks(b.data ?? []);
       setUpcoming(u.data ?? []);
+      setCal(c.data ?? null);
     } catch (err) {
       setMsg(`Failed to load: ${(err as Error).message}`);
     } finally {
@@ -109,13 +119,13 @@ export function DashboardPage() {
         <div className="dash-hero-content">
           <span className="dash-hero-eyebrow">Tonight</span>
           <h1 className="dash-hero-title">
-            {hasLoaded
-              ? heroPicks.length > 0
-                ? `${heroPicks.length} edges worth betting`
+            {!hasLoaded
+              ? "Loading tonight's edges…"
+              : heroPicks.length > 0
+                ? `${heroPicks.length} ${heroPicks.length === 1 ? "edge" : "edges"} worth betting`
                 : tonightCount > 0
-                  ? "Slate is live — picks loading"
-                  : "No games tonight"
-              : "Loading tonight's edges…"}
+                  ? "No edges clear quality gates yet"
+                  : "No games tonight"}
           </h1>
           <p className="dash-hero-sub">
             {tonightCount > 0
@@ -129,6 +139,38 @@ export function DashboardPage() {
             already at most ~60s stale, and a force-refresh post-tipoff
             risks blanking captured book lines on player props. */}
       </header>
+
+      {/* User-facing accuracy proof. Delivers on the landing-page
+          promise ("Every pick the model emits is graded against the
+          actual stat. We publish that hit rate openly — wins AND
+          losses both."). Operator-only diagnostic copy (context
+          slopes, base correction) stays in /admin; this strip just
+          surfaces the headline numbers a paying user wants to see
+          to verify the model has receipts. Hidden until at least 10
+          games have reconciled. */}
+      {cal && cal.reconciledCount >= 10 && (
+        <section className="dash-accuracy" aria-label="Model accuracy">
+          <span className="dash-accuracy-eyebrow">Model accuracy · last {cal.reconciledCount} reconciled games</span>
+          <div className="dash-accuracy-grid">
+            <div className="dash-accuracy-cell">
+              <span className="dash-accuracy-value">{Math.round(cal.rollingWinPct * 100)}%</span>
+              <span className="dash-accuracy-label">Picks correct</span>
+            </div>
+            <div className="dash-accuracy-cell">
+              <span className="dash-accuracy-value">{cal.rollingTotalMae.toFixed(1)}</span>
+              <span className="dash-accuracy-label">Total MAE (pts)</span>
+            </div>
+            <div className="dash-accuracy-cell">
+              <span className="dash-accuracy-value">{cal.rollingMarginMae.toFixed(1)}</span>
+              <span className="dash-accuracy-label">Margin MAE (pts)</span>
+            </div>
+            <div className="dash-accuracy-cell">
+              <span className="dash-accuracy-value">{cal.rollingBrier.toFixed(3)}</span>
+              <span className="dash-accuracy-label">Brier score</span>
+            </div>
+          </div>
+        </section>
+      )}
 
       {msg && (
         <div className="dash-error" role="alert">

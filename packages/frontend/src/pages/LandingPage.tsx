@@ -725,6 +725,15 @@ function HowItWorks() {
 // specific bet moments, mixed star ratings, no marketing rhythm,
 // no em-dashes, no parentheticals, no demographic-cast names.
 function Testimonials() {
+  // Gate (May 2026): the quotes below are PLACEHOLDERS, not real
+  // subscribers. Sports bettors are skeptical by trade — if anyone
+  // googles "@thunderfan_4" or "@laker_lines" and finds nothing,
+  // the entire trust narrative ("we publish wins AND losses")
+  // collapses. Hidden by default until real quotes (with permission
+  // from real subscribers) ship. Set VITE_ENABLE_TESTIMONIALS=true
+  // in the frontend env to re-enable for marketing screenshots /
+  // testing.
+  if (import.meta.env.VITE_ENABLE_TESTIMONIALS !== "true") return null;
   const quotes: Array<{
     quote: string;
     name: string;
