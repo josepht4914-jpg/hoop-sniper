@@ -20,6 +20,7 @@ import {
 } from "../api";
 import { DocumentHead } from "../components/DocumentHead";
 import { useTheme } from "../hooks/useTheme";
+import { useIsAdmin } from "../hooks/useIsAdmin";
 import { track } from "../lib/analytics";
 
 // Primary team colors — official NBA brand colors, tuned slightly for
@@ -582,6 +583,12 @@ export function GameMatchupPage() {
   // routed through, dark-team colors render as raw hex against a
   // dark background and become invisible.
   const { theme } = useTheme();
+  // Admin-only gate for the Self-calibration panel below. End users
+  // shouldn't see the operator-facing model accuracy / drift panel —
+  // it's diagnostic info that lives in the Admin tab. May 2026
+  // request: hide the "Self-calibration active" indicator from
+  // regular users so the matchup page stays clean.
+  const isAdmin = useIsAdmin();
 
   useEffect(() => {
     if (!id) return;
@@ -685,7 +692,12 @@ export function GameMatchupPage() {
           />
           {headerStats && <StatsRow stats={headerStats} data={data} />}
 
-          <ModelAccuracyPanel injectedCal={calData} />
+          {/* Self-calibration / model-accuracy panel. Admin-only —
+              regular users don't need to see the operator's diagnostic
+              copy ("Self-calibration active", base correction, context
+              slopes). The same data is surfaced in the Admin tab's
+              Line Source Health + prop-accuracy panels. */}
+          {isAdmin && <ModelAccuracyPanel injectedCal={calData} />}
 
           <SectionTitle label="Compare to Sportsbook Lines" />
           <SportsbookCompare
@@ -2750,8 +2762,7 @@ function SportsbookCompare({
             })()
           ) : sameSideSpreadLines.length === 0 && modelFavTeam ? (
             <div style={{ color: "var(--text-muted)", fontSize: 12, marginTop: 10 }}>
-              No live spread for {modelFavTeam} (favorite). Add an
-              ODDS_API_KEY in the backend .env, or enter a line manually:
+              No live spread for {modelFavTeam} (favorite). Enter a line manually:
               <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
                 <select
                   value={spreadFavorite}
