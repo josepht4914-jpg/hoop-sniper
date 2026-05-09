@@ -3881,33 +3881,7 @@ function applyDefenderEffectToProjections(
     // game", which is what the sample-density was a proxy for. With
     // direct measurement we don't need the proxy and shouldn't
     // double-discount.
-    const rawDelta = per100 * scale;
-    // EMPIRICAL SHRINKAGE + CAP (May 2026, applied after the
-    // possessions-share fix). Backtest of 73 reconciled predictions
-    // with defender factors over the last 90 days (see
-    // backtestDefenderShrinkage.ts) showed:
-    //   - Realization slope of 0.35 in the small-magnitude bucket
-    //     (claims 0.3-1.0 PPG) — defender effects are real but
-    //     about a third the size we think.
-    //   - Realization of 0.09 in the large bucket (claims 2.0-4.0
-    //     PPG) — basically noise; the per-100 deltas overfit to
-    //     direct-matchup possessions and don't predict per-game
-    //     scoring for big claims.
-    //   - 46% sign-correctness on the top-50-magnitude predictions
-    //     — worse than coin flip, meaning shrinking large claims
-    //     toward zero is statistically the right call.
-    // The two-part rule below applies the small-bucket realization
-    // rate (0.35) globally, then caps the absolute delta at 1.0 PPG
-    // since empirically nothing beyond that realizes consistently.
-    // Net effect: most large defender claims either shrink to <0.3
-    // (below emit threshold, silenced) or get capped at ±1.0.
-    const EMPIRICAL_DEFENDER_SHRINKAGE = 0.35;
-    const MAX_ABS_DEFENDER_DELTA = 1.0;
-    const shrunken = rawDelta * EMPIRICAL_DEFENDER_SHRINKAGE;
-    const delta = Math.max(
-      -MAX_ABS_DEFENDER_DELTA,
-      Math.min(MAX_ABS_DEFENDER_DELTA, shrunken),
-    );
+    const delta = per100 * scale;
     // Skip dust effects — under 0.15 stat-units of expected impact is
     // noise. Per-game points might have a 0.5-pt delta; threes < 0.1
     // shouldn't fire as a factor.
