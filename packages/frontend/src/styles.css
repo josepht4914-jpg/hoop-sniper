@@ -1166,6 +1166,72 @@ html {
 }
 
 /* ─────────────────────────────────────────────────────────────────
+   AUTH-GATE LOADING SHELL
+   Full-viewport state shown after sign-in while the subscription
+   fetch is in flight. Replaces the previous plain-text "Loading…"
+   that read as a blank page during the Azure App Service B1
+   cold-start window (~20-30s). The error variant surfaces
+   "couldn't reach server — reload" instead of silently falling
+   through to the paywall when the backend is unreachable.
+   ───────────────────────────────────────────────────────────────── */
+.lfg-loading-shell {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 2rem;
+  text-align: center;
+  background: var(--lp-bg, #0b1019);
+  color: var(--lp-text, #e6edf3);
+}
+.lfg-loading-shell-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1rem;
+  max-width: 36ch;
+}
+.lfg-loading-spinner {
+  width: 56px;
+  height: 56px;
+  border: 4px solid var(--lp-border-strong, rgba(148, 163, 184, 0.25));
+  border-top-color: var(--lp-accent, #6366f1);
+  border-radius: 50%;
+  animation: lp-spin 0.9s linear infinite;
+}
+.lfg-loading-title {
+  font-size: 1.05rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  margin: 0;
+}
+.lfg-loading-hint {
+  font-size: 0.85rem;
+  line-height: 1.5;
+  color: var(--lp-text-2, #94a3b8);
+  margin: 0;
+}
+.lfg-loading-error-icon {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: rgba(248, 113, 113, 0.12);
+  color: #f87171;
+  font-size: 1.75rem;
+  font-weight: 700;
+  border: 2px solid rgba(248, 113, 113, 0.4);
+}
+@media (prefers-reduced-motion: reduce) {
+  .lfg-loading-spinner {
+    animation: none;
+    border-top-color: transparent;
+    border-color: var(--lp-accent, #6366f1);
+    opacity: 0.55;
+  }
+}
+
+/* ─────────────────────────────────────────────────────────────────
    GLOBAL APP DESIGN SYSTEM
    Applied to the in-app shell (everything past the auth gate). The
    landing page uses --lp-* tokens; the in-app uses --app-* tokens
