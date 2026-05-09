@@ -920,7 +920,23 @@ export function applyCorrections(
       blend += c.h2hWinProbSlope * context.h2hTotalDelta;
     }
     if (typeof context.formDiff === "number") {
-      totalAdjustment += c.formDiffTotalSlope * context.formDiff;
+      // formDiffTotalSlope DROPPED (May 2026 audit, Fix 3). Form fires
+      // through 3 channels with the same sign:
+      //   (1) ELO ratings drift up after wins — directly absorbs form
+      //   (2) Per-player "Heating up / Cooling off" factors emit on
+      //       last-3 vs last-7 deltas, summing into team total
+      //   (3) [removed] formDiffTotalSlope — measured the same signal
+      //       again at game level
+      // The audit found the per-player "Heating up" factor was even
+      // sign-flipped (rawScale -2.02 for points, predicting +1.00 PPG
+      // when actuals come in at -2.03). Stacking three correlated
+      // form channels was over-amplifying the ELO drift's effect on
+      // total predictions. Removed the game-level slope; ELO + per-
+      // player factors carry the signal. Kept formDiffMarginSlope
+      // and formDiffWinProbSlope because margin/winProb need a
+      // direct form-difference channel that ELO drift takes too
+      // long to fully absorb (margin is a single-game read where
+      // ELO's ~20-game half-life misses sharp recent shifts).
       marginAdjust += c.formDiffMarginSlope * context.formDiff;
       blend += c.formDiffWinProbSlope * context.formDiff;
     }

@@ -5819,10 +5819,19 @@ interface TeamContext {
   // nbaAdvancedStats ingest. Per-100-possession ratings + true pace.
   // Null when the team hasn't been ingested yet (cold start) — projection
   // falls back to PPG-based math in that case.
+  //
+  // Two regimes ingested in parallel: regular season + playoffs. The
+  // playoff scopes return empty rowSets during the regular season
+  // (NBA.com Stats endpoint behavior — fine, fallback handles it).
+  // For playoff projections blendAdvancedSnapshot() does a Bayesian
+  // cold-start blend between regimes to handle round 1 sparse data.
   advanced?: {
     season?: AdvancedStatsSnapshot;
     last15?: AdvancedStatsSnapshot;
     last5?: AdvancedStatsSnapshot;
+    playoffsSeason?: AdvancedStatsSnapshot;
+    playoffsLast15?: AdvancedStatsSnapshot;
+    playoffsLast5?: AdvancedStatsSnapshot;
   };
   topContributors: Array<{
     playerId: string;
@@ -5942,7 +5951,11 @@ interface TeamContext {
   };
 }
 
-function blendAdvancedSnapshot(
+// Internal: blend the three regular-season scopes (season / last15 /
+// last5) into one snapshot. Same 30/45/25 weights as before. Returns
+// null when no scope is present so the caller can fall back to a
+// PPG-based path.
+function blendRegularSeasonSnapshot(
   advanced?: TeamContext["advanced"],
 ): AdvancedStatsSnapshot | null {
   if (!advanced) return null;
@@ -5973,6 +5986,105 @@ function blendAdvancedSnapshot(
     tovPct: ref.tovPct,
     orebPct: ref.orebPct,
     drebPct: ref.drebPct,
+  };
+}
+
+// Internal: same blend but for the playoff-scope snapshots. Returns
+// null when no playoff data is available (regular season, or before
+// the team has played any playoff games).
+function blendPlayoffSnapshot(
+  advanced?: TeamContext["advanced"],
+): AdvancedStatsSnapshot | null {
+  if (!advanced) return null;
+  const last15 = advanced.playoffsLast15;
+  const last5 = advanced.playoffsLast5;
+  const season = advanced.playoffsSeason;
+  if (!last15 && !last5 && !season) return null;
+  const w15 = last15 ? 0.45 : 0;
+  const w5 = last5 ? 0.25 : 0;
+  const wSeason = season ? 0.3 : 0;
+  const totalW = w15 + w5 + wSeason || 1;
+  const pick = (field: (snapshot: AdvancedStatsSnapshot) => number): number =>
+    ((last15 ? field(last15) * w15 : 0) +
+      (last5 ? field(last5) * w5 : 0) +
+      (season ? field(season) * wSeason : 0)) /
+    totalW;
+  const ref = last15 ?? last5 ?? season!;
+  return {
+    scope: "playoffs_blended",
+    gamesPlayed: ref.gamesPlayed,
+    offRating: pick((s) => s.offRating),
+    defRating: pick((s) => s.defRating),
+    netRating: pick((s) => s.netRating),
+    pace: pick((s) => s.pace),
+    tsPct: ref.tsPct,
+    efgPct: ref.efgPct,
+    astPct: ref.astPct,
+    tovPct: ref.tovPct,
+    orebPct: ref.orebPct,
+    drebPct: ref.drebPct,
+  };
+}
+
+// Public: regime-aware advanced-stats blend.
+//
+// For RS games (or when isPlayoff is false), returns the regular-season
+// blend unchanged. For playoff games, applies a Bayesian cold-start
+// ramp between playoff and RS scopes:
+//
+//   playoff_weight = n_playoff_gp / (n_playoff_gp + 8)
+//   final = playoff_weight * playoffBlend + (1 - playoff_weight) * rsBlend
+//
+// The K=8 prior pulls toward RS until the playoff sample exceeds
+// roughly 8 games (mid-second-round). With 0 playoff games the formula
+// reduces to RS-only; with 16 games it's 67% playoff / 33% RS; with 30
+// games (deep playoff run) it's ~79% playoff. This handles round 1
+// gracefully and sharpens through the bracket.
+//
+// For play-in games (`005` externalIds), callers should pass
+// isPlayoff=false — those games have RS character despite the
+// "playoffs" label, and NBA.com's Playoffs SeasonType doesn't include
+// them. (See `isPlayoff` detection at line 517 — note that line treats
+// 005 as playoff for OTHER purposes; this one is regime-specific.)
+function blendAdvancedSnapshot(
+  advanced?: TeamContext["advanced"],
+  isPlayoff = false,
+): AdvancedStatsSnapshot | null {
+  const rs = blendRegularSeasonSnapshot(advanced);
+  if (!isPlayoff) return rs;
+
+  const po = blendPlayoffSnapshot(advanced);
+  if (!po) return rs; // No playoff data yet — fall back to RS unchanged.
+  if (!rs) return po; // Symmetric edge case: RS missing but playoffs present.
+
+  // Bayesian blend. Use the playoff `gamesPlayed` count from whichever
+  // scope is most representative — `playoffs_season` is canonical
+  // (full-window count). Falls back to whatever's present.
+  const nPlayoff =
+    advanced?.playoffsSeason?.gamesPlayed ??
+    advanced?.playoffsLast15?.gamesPlayed ??
+    advanced?.playoffsLast5?.gamesPlayed ??
+    0;
+  const PLAYOFF_PRIOR_K = 8;
+  const wPlayoff = nPlayoff / (nPlayoff + PLAYOFF_PRIOR_K);
+  const wRs = 1 - wPlayoff;
+
+  return {
+    scope: `blended_playoff_${nPlayoff}gp`,
+    gamesPlayed: nPlayoff,
+    offRating: po.offRating * wPlayoff + rs.offRating * wRs,
+    defRating: po.defRating * wPlayoff + rs.defRating * wRs,
+    netRating: po.netRating * wPlayoff + rs.netRating * wRs,
+    pace: po.pace * wPlayoff + rs.pace * wRs,
+    // Shooting / usage % rates carry over from the playoff snapshot
+    // since these are already team-level rates that capture the
+    // playoff scoring environment well even at small samples.
+    tsPct: po.tsPct ?? rs.tsPct,
+    efgPct: po.efgPct ?? rs.efgPct,
+    astPct: po.astPct ?? rs.astPct,
+    tovPct: po.tovPct ?? rs.tovPct,
+    orebPct: po.orebPct ?? rs.orebPct,
+    drebPct: po.drebPct ?? rs.drebPct,
   };
 }
 
@@ -6267,6 +6379,9 @@ async function buildTeamContext(
     if (a.scope === "season") advanced.season = snapshot;
     else if (a.scope === "last15") advanced.last15 = snapshot;
     else if (a.scope === "last5") advanced.last5 = snapshot;
+    else if (a.scope === "playoffs_season") advanced.playoffsSeason = snapshot;
+    else if (a.scope === "playoffs_last15") advanced.playoffsLast15 = snapshot;
+    else if (a.scope === "playoffs_last5") advanced.playoffsLast5 = snapshot;
   }
 
   // Recent form + recent-game total averages. Tracking the actual final
@@ -9723,7 +9838,16 @@ function computeProjection(
   // These match observed NBA outcomes much better.
   const diff = homeElo + HOME_COURT - awayElo;
   const eloMargin = diff / 28;
-  const homeAdvStrength = blendAdvancedSnapshot(home.advanced);
+  // Regime-aware advanced-stats blend (May 2026 audit fix). For playoff
+  // games we Bayesian-blend playoff-scope stats (when ingested) with
+  // the RS scopes — closes the +9 pt total over-projection bias caused
+  // by RS-only inputs being used to project lower-scoring playoff
+  // games. Play-in (`005`) games trip `isPlayoff=true` here too but
+  // are NOT in NBA's `Playoffs` SeasonType — so their teams have no
+  // playoff-scope rows ingested, and blendPlayoffSnapshot returns null,
+  // and the function falls back to RS-only. Edge case handled
+  // automatically by the cold-start guard inside blendAdvancedSnapshot.
+  const homeAdvStrength = blendAdvancedSnapshot(home.advanced, isPlayoff);
 
   // NBA-tuned ELO → margin: ~28 ELO points per 1 point of MOV.
   // ELO already encodes win-rate, margin, and (over time) net rating, so
@@ -9731,7 +9855,7 @@ function computeProjection(
   // a small form adjustment (captures hot/cold streaks faster than ELO
   // updates) and a tightened net-rating adjustment (captures efficiency
   // signals ELO is slow to absorb), and drop the raw win-pct term entirely.
-  const awayAdvStrength = blendAdvancedSnapshot(away.advanced);
+  const awayAdvStrength = blendAdvancedSnapshot(away.advanced, isPlayoff);
   // Form clip widened ±2 → ±3.5. Audit found the prior clip squashed
   // legitimate 8-game hot/cold streaks (LAT mid-March, OKC mid-Feb)
   // that empirically moved margins by 5-7 pts. Coefficient stays 0.12;
@@ -9973,23 +10097,42 @@ function computeProjection(
   void usedAdvanced; // tracked in notes; suppress lint warning
 
   // Playoff regime deflator — applied AFTER the totals branch picks a
-  // value from advanced/fallback/league-avg paths. Pace, ratings, and
-  // last-15 blends are ALL anchored on regular-season data (which
-  // dominates the trailing window), but playoff games run measurably
-  // slower and lower-scoring: tighter rotations, more half-court
-  // possessions, fewer garbage-time pace-up runs, sharper defensive
-  // scheme. Audit (May 2026, n=18 reconciled playoff games) found the
-  // totals model overshooting actuals by a mean +9.3 pts. Originally
-  // applied only inside the advanced-stats branch — moved out here so
-  // cold-start playoff games (advanced ingest hasn't run yet) ALSO
-  // get the compression. Flat −4.5 is the conservative end of NBA's
-  // regular-season → playoff PPG gap (historical ~−4 to −7); the
-  // calibration loop will dial in further as post-reset rows
-  // accumulate.
+  // value from advanced/fallback/league-avg paths.
+  //
+  // History (May 2026):
+  //   Initial: flat -4.5 pts on all playoff games. Was the conservative
+  //     end of the historical RS→playoff PPG gap. Closed ~half of the
+  //     measured +9.3 pt over-projection on n=18 reconciled games.
+  //
+  //   Now: ramps DOWN as playoff-scope advanced stats become available.
+  //     The blendAdvancedSnapshot regime-aware blend now mechanically
+  //     deflates pace/ORtg/DRtg via Bayesian-weighted playoff inputs
+  //     (weight = n_playoff / (n_playoff + 8)), so stacking the full
+  //     -4.5 on top would over-correct as the bracket progresses. The
+  //     deflator scales with (1 - playoff_blend_weight):
+  //       Round 1 game 1 (n_playoff=0): full -4.5 (no playoff data)
+  //       Mid-round-2 (n_playoff=8): -2.25 (50% blend has shifted half)
+  //       Conf finals game 5 (n_playoff=16): -1.5 (67% blend, deflator vestigial)
+  //     For play-in (005) games, this still ramps to full -4.5 because
+  //     play-in teams have no playoff-scope rows (NBA's Playoffs
+  //     SeasonType excludes 005), so n_playoff=0 → full deflator.
   if (isPlayoff) {
-    impliedTotal -= 4.5;
+    // Use the home team's playoff sample size as the bellwether — both
+    // teams in a playoff matchup typically have similar playoff sample
+    // counts (same round, same series progression). Falls back to 0
+    // when advanced stats not ingested yet (cold start), which gives
+    // the full -4.5 protection.
+    const homePlayoffGp =
+      home.advanced?.playoffsSeason?.gamesPlayed ??
+      home.advanced?.playoffsLast15?.gamesPlayed ??
+      home.advanced?.playoffsLast5?.gamesPlayed ??
+      0;
+    const PLAYOFF_PRIOR_K = 8; // matches blendAdvancedSnapshot
+    const playoffBlendWeight = homePlayoffGp / (homePlayoffGp + PLAYOFF_PRIOR_K);
+    const deflator = 4.5 * (1 - playoffBlendWeight);
+    impliedTotal -= deflator;
     notes.push(
-      "Playoff regime: total compressed -4.5 pts. Playoff games run slower (tighter rotations, more half-court, sharper defense) than the regular-season averages our pace/rating blends are anchored on.",
+      `Playoff regime: total compressed -${deflator.toFixed(1)} pts (playoff stats blend weight ${(playoffBlendWeight * 100).toFixed(0)}%, n=${homePlayoffGp} games). Playoff scoring environment (slower pace, tighter rotations, sharper defense) is now data-driven from the playoff-scope blend; the residual deflator covers what the blend hasn't yet absorbed.`,
     );
   }
 

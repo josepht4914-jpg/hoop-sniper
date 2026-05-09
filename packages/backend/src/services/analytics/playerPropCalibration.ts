@@ -206,13 +206,26 @@ export async function recordPlayerPropPredictions(
         const m = /^(Points|Rebounds|Assists|Threes)\s*·\s*(.+)$/.exec(label);
         return m ? m[2] : label;
       };
+      // Universally-pruned legacy labels (May 2026 audit): factors that
+      // were sign-flipped or PRUNE-verdict in the reconciled-row audit
+      // and are no longer emitted by current code. Strip on write so
+      // any legacy emission path or cached template can't reintroduce
+      // them. Audit findings:
+      //   - "Closeout opportunity" / "Elimination game": removed
+      //     entirely; calibration rawScale -1.15 / -2.13 (sign-flipped)
+      //   - "Stronger at home" / "Weaker at home": no longer emitted;
+      //     calibration rawScale -2.34 / sign-flipped, n=81/87 PRUNE
+      const SUPPRESSED_LABELS_ALWAYS = new Set([
+        "Closeout opportunity",
+        "Elimination game",
+        "Stronger at home",
+        "Weaker at home",
+      ]);
       const filteredFactors = Array.isArray(p.factors)
         ? p.factors.filter((f) => {
             const rawLabel = (f as { label?: string }).label ?? "";
             const baseLabel = stripStatPrefix(rawLabel);
-            // Always strip Closeout/Elimination (removed entirely),
-            // regardless of stat or prefix.
-            if (baseLabel === "Closeout opportunity" || baseLabel === "Elimination game") return false;
+            if (SUPPRESSED_LABELS_ALWAYS.has(baseLabel)) return false;
             // Strip Heating up only on points/PRA where it was suppressed.
             if (
               (p.stat === "points" || p.stat === "pra") &&

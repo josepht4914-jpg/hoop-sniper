@@ -9,13 +9,30 @@
 // per-100-possession ratings (the gold standard for matchup modeling) plus
 // true pace, eFG%, TS%, AST%, TOV%, and rebound rates.
 //
-// We pull three scopes per team to capture both stability and recency:
-//   - "season"  — full-season averages (LastNGames=0)
-//   - "last15"  — most recent 15 games (LastNGames=15) for hot/cold streaks
-//   - "last5"   — last 5 games for sharp recency
+// We pull six scopes per team to capture both stability + recency AND
+// regular-season vs playoff regimes:
+//   Regular-season scopes (drive RS-game projections):
+//   - "season"   — full-season averages (LastNGames=0)
+//   - "last15"   — most recent 15 games (LastNGames=15) for hot/cold streaks
+//   - "last5"    — last 5 games for sharp recency
 //
-// All three from the same endpoint, different params. A single ingest pass
-// is one fetch per scope (3 total) and one DB upsert per team-scope.
+//   Playoff scopes (used as Bayesian-blend overlay for playoff games):
+//   - "playoffs_season" — full playoff-window averages
+//   - "playoffs_last5"  — most recent 5 playoff games
+//   - "playoffs_last15" — most recent 15 playoff games (often == season for
+//                         current playoffs since teams play <30 games)
+//
+// All from the same endpoint with different params (SeasonType=Regular Season
+// vs Playoffs). Six fetches per pass, six upserts per team. Playoff scopes
+// silently return zero rows during the regular season (NBA.com Stats endpoint
+// returns the column headers but an empty rowSet) — that's fine, the
+// blendAdvancedSnapshot consumer falls back to RS until the playoff scope
+// has enough samples to be reliable.
+//
+// Why playoff-scope matters: playoff pace runs ~3 possessions slower and
+// playoff ORtg runs 3-5 pts lower than regular-season averages. Using
+// RS-only stats for playoff projections caused a measured +9.3 pt total
+// over-projection bias on the 2025-26 playoff sample (May 2026 audit).
 
 import prisma from "../../db";
 
@@ -53,10 +70,18 @@ export interface IngestResult {
   results: AdvancedStatsResult[];
 }
 
-const SCOPES: Array<{ scope: string; lastN: number }> = [
-  { scope: "season", lastN: 0 },
-  { scope: "last15", lastN: 15 },
-  { scope: "last5", lastN: 5 },
+// Scopes ingested per pass. `seasonType` drives the NBA Stats `SeasonType`
+// param: "Regular Season" populates the RS scopes, "Playoffs" populates
+// the playoff-prefixed scopes that blendAdvancedSnapshot prefers when
+// projecting a playoff game. Order doesn't matter; the consumer keys
+// rows by (teamId, season, scope).
+const SCOPES: Array<{ scope: string; lastN: number; seasonType: "Regular Season" | "Playoffs" }> = [
+  { scope: "season", lastN: 0, seasonType: "Regular Season" },
+  { scope: "last15", lastN: 15, seasonType: "Regular Season" },
+  { scope: "last5", lastN: 5, seasonType: "Regular Season" },
+  { scope: "playoffs_season", lastN: 0, seasonType: "Playoffs" },
+  { scope: "playoffs_last15", lastN: 15, seasonType: "Playoffs" },
+  { scope: "playoffs_last5", lastN: 5, seasonType: "Playoffs" },
 ];
 
 export async function ingestNbaAdvancedStats(opts: {
@@ -67,8 +92,8 @@ export async function ingestNbaAdvancedStats(opts: {
   const season = opts.season ?? currentSeason();
   const results: AdvancedStatsResult[] = [];
 
-  for (const { scope, lastN } of SCOPES) {
-    const r = await fetchAndStoreScope(fetchImpl, season, scope, lastN);
+  for (const { scope, lastN, seasonType } of SCOPES) {
+    const r = await fetchAndStoreScope(fetchImpl, season, scope, lastN, seasonType);
     results.push(r);
   }
   return { results };
@@ -79,6 +104,7 @@ async function fetchAndStoreScope(
   season: string,
   scope: string,
   lastN: number,
+  seasonType: "Regular Season" | "Playoffs" = "Regular Season",
 ): Promise<AdvancedStatsResult> {
   const errors: string[] = [];
   // The full param set required by leaguedashteamstats. Missing GameSegment /
@@ -99,7 +125,7 @@ async function fetchAndStoreScope(
     Rank: "N",
     Season: season,
     SeasonSegment: "",
-    SeasonType: "Regular Season",
+    SeasonType: seasonType,
     TeamID: "0",
     VsConference: "",
     VsDivision: "",
