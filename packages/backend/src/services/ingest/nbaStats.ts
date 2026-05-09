@@ -59,7 +59,10 @@ interface RawTeam {
   teamName: string;
   teamCity: string;
   teamTricode: string;
-  score: number;
+  // NBA's CDN sometimes returns score as a string (contract drift seen
+  // historically). Typed loosely + coerced at the upsert site via
+  // `coerceScore()` rather than `typeof === "number"` rejecting strings.
+  score: number | string | null | undefined;
 }
 
 interface RawGame {
@@ -168,14 +171,25 @@ export async function ingestNbaSchedule(
         continue;
       }
 
-      // A "played" game is one with both scores > 0. NBA sometimes lags
-      // `gameStatus` → 3 for minutes after the final horn, so we trust the
-      // scores field (both non-null AND both > 0) instead of only the flag.
+      // A "played" game is one with both scores present + finite + > 0.
+      // NBA sometimes lags `gameStatus` → 3 for minutes after the final
+      // horn, so we trust the scores field rather than the flag alone.
+      //
+      // H5 (May 2026 audit): the prior implementation used
+      // `typeof score === "number" && score > 0`. If NBA's CDN ever
+      // returns scores as strings (contract drift — exactly the kind of
+      // thing this codepath needs to be robust against), `typeof`
+      // returned `"string"` and `hasScores` evaluated false, silently
+      // dropping the score on first ingest of a freshly-finished game.
+      // Coerce via Number() + Number.isFinite, accept >= 1 (a true
+      // final has both teams ≥ 50 anyway).
+      const homeScoreNum = coerceScore(g.homeTeam?.score);
+      const awayScoreNum = coerceScore(g.awayTeam?.score);
       const hasScores =
-        typeof g.homeTeam?.score === "number" &&
-        typeof g.awayTeam?.score === "number" &&
-        g.homeTeam.score > 0 &&
-        g.awayTeam.score > 0;
+        homeScoreNum !== null &&
+        awayScoreNum !== null &&
+        homeScoreNum > 0 &&
+        awayScoreNum > 0;
       const isFinal = g.gameStatus === 3 || hasScores;
 
       if (!isFinal && !includeUpcoming) {
@@ -236,7 +250,15 @@ export async function ingestNbaSchedule(
     teamIdMap.set(rawId, row.id);
   }
 
-  // Upsert games.
+  // Upsert games. L3 (May 2026 audit): sort by tipoff so downstream
+  // ordering-dependent derivations (currently none, but defensive
+  // against future ordering-sensitive consumers) see chronological
+  // order. The existing per-game upsert is already idempotent.
+  games.sort((a, b) => {
+    const aMs = new Date(a.gameDateTimeUTC ?? a.gameDateEst).getTime();
+    const bMs = new Date(b.gameDateTimeUTC ?? b.gameDateEst).getTime();
+    return aMs - bMs;
+  });
   let gamesUpserted = 0;
   for (const g of games) {
     const homeId = teamIdMap.get(g.homeTeam.teamId);
@@ -245,11 +267,15 @@ export async function ingestNbaSchedule(
       skip.unresolvedTeam++;
       continue;
     }
+    // H5 (May 2026): coerce + finite-check rather than typeof. See
+    // coerceScore helper at end of file.
+    const homeScoreNum = coerceScore(g.homeTeam.score);
+    const awayScoreNum = coerceScore(g.awayTeam.score);
     const hasScores =
-      typeof g.homeTeam.score === "number" &&
-      typeof g.awayTeam.score === "number" &&
-      g.homeTeam.score > 0 &&
-      g.awayTeam.score > 0;
+      homeScoreNum !== null &&
+      awayScoreNum !== null &&
+      homeScoreNum > 0 &&
+      awayScoreNum > 0;
     const externalId = `nbagame_${g.gameId}`;
     // Prefer actual tipoff timestamp (gameDateTimeUTC) over calendar-day
     // midnight (gameDateEst) so the UI can display real tip times. Fall back
@@ -271,8 +297,8 @@ export async function ingestNbaSchedule(
       season: seasonYear,
     };
     if (hasScores) {
-      updatePayload.homeScore = g.homeTeam.score;
-      updatePayload.awayScore = g.awayTeam.score;
+      updatePayload.homeScore = homeScoreNum;
+      updatePayload.awayScore = awayScoreNum;
     }
     await prisma.game.upsert({
       where: { externalId },
@@ -281,8 +307,8 @@ export async function ingestNbaSchedule(
         date: tipTime,
         homeTeamId: homeId,
         awayTeamId: awayId,
-        homeScore: hasScores ? g.homeTeam.score : null,
-        awayScore: hasScores ? g.awayTeam.score : null,
+        homeScore: hasScores ? homeScoreNum : null,
+        awayScore: hasScores ? awayScoreNum : null,
         season: seasonYear,
       },
       update: updatePayload,
@@ -309,4 +335,18 @@ export async function ingestNbaSchedule(
     skipReasons: skip,
     range: { from: earliest, to: latest },
   };
+}
+
+// Coerce a score field that the NBA CDN may return as either number or
+// string (contract drift) into a finite number, or null on anything
+// nonsensical (NaN, undefined, negative). The "never overwrite non-null
+// with null" guard at the upsert site covers already-persisted finals;
+// this coercion is what lets a FIRST-TIME ingest of a freshly-finished
+// game survive a string-typed payload.
+function coerceScore(v: unknown): number | null {
+  if (v === null || v === undefined) return null;
+  const n = typeof v === "number" ? v : Number(v);
+  if (!Number.isFinite(n)) return null;
+  if (n < 0) return null;
+  return n;
 }

@@ -46,6 +46,26 @@ export interface SchedulerState {
     injuryInFlight: boolean;
     eloInFlight: boolean;
     eloInFlightSince: number;
+    // Generation token (M4 audit fix): incremented every time a NEW
+    // refreshElo run takes the lock. The owning run captures its
+    // generation at entry and only clears `eloInFlight=false` in its
+    // finally block if the generation still matches. This prevents
+    // the failure mode where:
+    //   1. Run A wedges (eloInFlight=true, gen=1)
+    //   2. Watchdog trips, run B starts (gen=2)
+    //   3. A finally-eventually runs and CLEARS the flag while B is alive
+    //   4. Run C sees flag=false, proceeds → 3 concurrent refreshElos
+    eloInFlightGen: number;
+    // H1 audit fix: scoreFastPoll has its own re-entrancy guard. The
+    // post-final ELO catch-up sweep inside scoreFastPoll can take 30-90s
+    // (runEloBackfill on a backlog), and the 5-min interval ticks would
+    // collide while the first was still inside the sweep — concurrent
+    // `prisma.matchupAnalysis.deleteMany` invalidating MA rows the user
+    // had just regenerated. Match the same generation-token pattern
+    // as eloInFlight.
+    scoreFastInFlight: boolean;
+    scoreFastInFlightSince: number;
+    scoreFastInFlightGen: number;
   };
 }
 
@@ -57,9 +77,21 @@ export interface SchedulerState {
 // let `scoreFastPoll` short-circuit indefinitely on a stuck flag —
 // that's exactly how 5/6 SAS-MIN slipped through with homeScore=null.
 const ELO_WATCHDOG_MS = 10 * 60_000;
+// Watchdog for scoreFastPoll. The post-final catch-up sweep is bounded
+// by runEloBackfill (~30-90s) + a few hundred ms of MA invalidation.
+// 4 minutes is generous — anything past that is wedged.
+const SCORE_FAST_WATCHDOG_MS = 4 * 60_000;
 function eloLockHeld(flags: { eloInFlight: boolean; eloInFlightSince: number }): boolean {
   if (!flags.eloInFlight) return false;
   if (Date.now() - flags.eloInFlightSince > ELO_WATCHDOG_MS) return false;
+  return true;
+}
+function scoreFastLockHeld(flags: {
+  scoreFastInFlight: boolean;
+  scoreFastInFlightSince: number;
+}): boolean {
+  if (!flags.scoreFastInFlight) return false;
+  if (Date.now() - flags.scoreFastInFlightSince > SCORE_FAST_WATCHDOG_MS) return false;
   return true;
 }
 
@@ -67,7 +99,15 @@ export function startScheduler(
   prisma: PrismaClient,
   logger?: { info: (...a: unknown[]) => void; error: (...a: unknown[]) => void },
 ): SchedulerState {
-  const flags = { injuryInFlight: false, eloInFlight: false, eloInFlightSince: 0 };
+  const flags = {
+    injuryInFlight: false,
+    eloInFlight: false,
+    eloInFlightSince: 0,
+    eloInFlightGen: 0,
+    scoreFastInFlight: false,
+    scoreFastInFlightSince: 0,
+    scoreFastInFlightGen: 0,
+  };
   const cancels: Cancel[] = [];
 
   const injuryMs = num(process.env.INJURY_POLL_INTERVAL_MS, 180_000);
@@ -114,19 +154,22 @@ export function startScheduler(
       if (flags.eloInFlight) {
         // Watchdog tripped — prior run hasn't released the flag for
         // >ELO_WATCHDOG_MS. Most likely an upstream NBA/BBR endpoint
-        // is hanging mid-await. Force-clear and proceed; the prior
-        // call's `finally` will harmlessly clear the flag again
-        // when (if) it ever returns.
+        // is hanging mid-await. Force-take the lock and bump the
+        // generation so when the wedged run's finally eventually
+        // fires it will see a stale generation and NOT clear our
+        // flag (M4 audit fix).
         const heldFor = Date.now() - flags.eloInFlightSince;
         logger?.error?.({
           scheduler: "elo",
           watchdog: "tripped",
           heldForMs: heldFor,
-          msg: "force-clearing wedged eloInFlight flag",
+          msg: "taking lock with new generation; wedged run will be ignored on its eventual return",
         });
       }
       flags.eloInFlight = true;
       flags.eloInFlightSince = Date.now();
+      flags.eloInFlightGen++;
+      const myGen = flags.eloInFlightGen;
       try {
         const ingest = await ingestNbaSchedule();
         // After schedule update, fetch play-by-play for any newly-completed
@@ -263,7 +306,13 @@ export function startScheduler(
       } catch (err) {
         logger?.error({ scheduler: "elo", err: (err as Error).message });
       } finally {
-        flags.eloInFlight = false;
+        // Only clear if we're still the current owner. If the watchdog
+        // tripped and a newer run took the lock, our generation no longer
+        // matches and we MUST NOT clear — otherwise the third caller
+        // sees flag=false and runs concurrently with the live run.
+        if (flags.eloInFlightGen === myGen) {
+          flags.eloInFlight = false;
+        }
       }
     };
     // Kick off once at startup (non-blocking).
@@ -318,12 +367,36 @@ export function startScheduler(
           heldForMs: Date.now() - flags.eloInFlightSince,
         });
       }
+      // H1 audit fix: own re-entrancy guard. The post-final ELO
+      // catch-up sweep below can take 30-90s on a backlog and the
+      // 5-min interval ticks would otherwise stack, running the
+      // `prisma.matchupAnalysis.deleteMany` block concurrently and
+      // wiping AI prose the user just regenerated. Match the elo
+      // generation-token pattern (M4).
+      if (scoreFastLockHeld(flags)) return;
+      if (flags.scoreFastInFlight) {
+        logger?.error?.({
+          scheduler: "scoreFastPoll",
+          watchdog: "tripped",
+          heldForMs: Date.now() - flags.scoreFastInFlightSince,
+          msg: "taking lock with new generation; wedged scoreFastPoll will be ignored on its eventual return",
+        });
+      }
+      flags.scoreFastInFlight = true;
+      flags.scoreFastInFlightSince = Date.now();
+      flags.scoreFastInFlightGen++;
+      const myScoreGen = flags.scoreFastInFlightGen;
       // Adaptive: are we in "game hours" (any unfinished game within
       // ±4h of now — covers upcoming, in-progress, and just-ended)?
       const inGameWindow = await anyGameAroundNow(prisma, 4).catch(() => false);
       if (!inGameWindow) {
         scoreIdleCounter++;
-        if (scoreIdleCounter < SCORE_IDLE_SKIP) return;
+        if (scoreIdleCounter < SCORE_IDLE_SKIP) {
+          if (flags.scoreFastInFlightGen === myScoreGen) {
+            flags.scoreFastInFlight = false;
+          }
+          return;
+        }
       }
       scoreIdleCounter = 0;
       try {
@@ -428,6 +501,13 @@ export function startScheduler(
           scheduler: "scoreFastPoll",
           err: (err as Error).message,
         });
+      } finally {
+        // H1+M4: only release the lock if we're still the current
+        // owner (a watchdog-triggered new run will have bumped the
+        // generation; we must not stomp on its lock).
+        if (flags.scoreFastInFlightGen === myScoreGen) {
+          flags.scoreFastInFlight = false;
+        }
       }
     };
     // Fire once at startup so a fresh restart catches up immediately.

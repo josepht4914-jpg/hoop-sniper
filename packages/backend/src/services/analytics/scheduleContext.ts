@@ -30,28 +30,104 @@ const ALTITUDE_VENUES: Set<string> = new Set([
   "MEX", // Mexico City Arena (used for occasional NBA games), ~7,300 ft
 ]);
 
-// Approximate time-zone hour offsets per home venue. Used to detect
-// when a team has crossed time zones since their previous game (≥2h
-// shift = meaningful jet-lag exposure when stacked on top of a B2B).
-// Keyed by team abbreviation. UTC offsets are in hours, signed
-// (negative for North America). Values reflect winter standard time;
-// DST shifts roughly apply equally so don't materially affect the
-// "did the team cross zones" delta.
-const TEAM_TZ_OFFSETS: Record<string, number> = {
-  // Eastern (UTC-5)
-  ATL: -5, BOS: -5, BKN: -5, CHA: -5, CLE: -5, DET: -5, IND: -5, MIA: -5,
-  NYK: -5, ORL: -5, PHI: -5, TOR: -5, WAS: -5,
-  // Central (UTC-6)
-  CHI: -6, DAL: -6, HOU: -6, MEM: -6, MIL: -6, MIN: -6, NOP: -6, OKC: -6,
-  SAS: -6,
-  // Mountain (UTC-7)
-  DEN: -7, UTA: -7,
-  // Pacific (UTC-8)
-  GSW: -8, LAC: -8, LAL: -8, PHX: -7 /* PHX is MST year-round, no DST */,
-  POR: -8, SAC: -8,
-  // International / special
-  MEX: -6,
+// IANA time-zone identifier per home venue. Used to compute correct
+// local clock time at the venue regardless of DST state, plus tz-shift
+// magnitude vs the team's previous game venue.
+//
+// History: the prior implementation hardcoded numeric STANDARD-TIME
+// offsets (e.g. NYK = -5) and used them year-round. During DST (~8
+// months of the regular season) Eastern is actually UTC-4, not -5, so
+// `localHour` was off by one hour and `isDayGame` (tip < 17:00 local)
+// fired on every 5pm-6pm ET tipoff during DST — a calibration
+// pollution bug that ran for the entire DST half of the season.
+//
+// IANA strings + Intl handle DST automatically. Phoenix uses
+// America/Phoenix (Arizona doesn't observe DST → MST year-round);
+// Toronto uses America/Toronto (Canadian DST is identical to US DST,
+// but kept separate for correctness in case rules diverge).
+const TEAM_TIME_ZONES: Record<string, string> = {
+  // Eastern
+  ATL: "America/New_York", BOS: "America/New_York", BKN: "America/New_York",
+  CHA: "America/New_York", CLE: "America/New_York", DET: "America/New_York",
+  IND: "America/New_York", MIA: "America/New_York", NYK: "America/New_York",
+  ORL: "America/New_York", PHI: "America/New_York", WAS: "America/New_York",
+  TOR: "America/Toronto",
+  // Central
+  CHI: "America/Chicago", DAL: "America/Chicago", HOU: "America/Chicago",
+  MEM: "America/Chicago", MIL: "America/Chicago", MIN: "America/Chicago",
+  NOP: "America/Chicago", OKC: "America/Chicago", SAS: "America/Chicago",
+  // Mountain
+  DEN: "America/Denver", UTA: "America/Denver",
+  // Pacific
+  GSW: "America/Los_Angeles", LAC: "America/Los_Angeles",
+  LAL: "America/Los_Angeles", POR: "America/Los_Angeles",
+  SAC: "America/Los_Angeles",
+  // Phoenix — never observes DST.
+  PHX: "America/Phoenix",
+  // International
+  MEX: "America/Mexico_City",
 };
+
+const FALLBACK_IANA = "America/New_York";
+
+function venueIana(homeAbbr: string): string {
+  return TEAM_TIME_ZONES[homeAbbr] ?? FALLBACK_IANA;
+}
+
+// Local clock hour (0-23) at `zone` for the UTC instant `at`. DST-safe.
+function localHourAt(zone: string, at: Date): number {
+  const s = new Intl.DateTimeFormat("en-US", {
+    timeZone: zone,
+    hour: "2-digit",
+    hour12: false,
+  }).format(at);
+  // en-US with hour12:false emits "00" through "23", or sometimes "24"
+  // for midnight depending on the engine — normalize to 0.
+  const n = parseInt(s, 10);
+  if (!Number.isFinite(n)) return 0;
+  return n === 24 ? 0 : n;
+}
+
+// Offset of `zone` from UTC, in MINUTES, at the instant `at`. DST-safe:
+// returns -240 for ET in summer (DST) and -300 in winter.
+function offsetMinutesAt(zone: string, at: Date): number {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: zone,
+    year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit",
+    hour12: false,
+  }).formatToParts(at);
+  const get = (t: string): string =>
+    parts.find((p) => p.type === t)?.value ?? "00";
+  const hourRaw = get("hour");
+  const hour = hourRaw === "24" ? "00" : hourRaw;
+  const iso = `${get("year")}-${get("month")}-${get("day")}T${hour}:${get("minute")}:${get("second")}Z`;
+  const fauxUtcMs = new Date(iso).getTime();
+  return Math.round((fauxUtcMs - at.getTime()) / 60_000);
+}
+
+// Calendar-day diff in `zone` between two instants. DST-safe — the
+// prior `Math.floor(ms / 86_400_000) - 1` returned wrong values
+// across DST transitions because the actual gap was 23h or 25h.
+function calendarDaysDiffAt(zone: string, start: Date, end: Date): number {
+  const fmt = new Intl.DateTimeFormat("en-CA", {
+    timeZone: zone,
+    year: "numeric", month: "2-digit", day: "2-digit",
+  });
+  const startKey = fmt.format(start); // YYYY-MM-DD
+  const endKey = fmt.format(end);
+  // Anchor each key at noon-UTC (no DST risk) and diff in days.
+  const startMs = new Date(`${startKey}T12:00:00Z`).getTime();
+  const endMs = new Date(`${endKey}T12:00:00Z`).getTime();
+  return Math.round((endMs - startMs) / 86_400_000);
+}
+
+// Sentinel emitted when there is no prior game in the recompute window
+// (true cold start — first game of the season). Documented as a
+// constant so consumers can detect it and skip rather than treating
+// "99 days rest" as a real well-rested signal. Schema is non-nullable
+// so we keep an out-of-band sentinel rather than NULL.
+export const SCHEDULE_CTX_REST_UNKNOWN = 99;
 
 export interface ScheduleContextRow {
   gameId: string;
@@ -110,10 +186,6 @@ export function computeTeamScheduleSequence(
     awayTeamAbbr: string;
   }>,
 ): ScheduleContextRow[] {
-  // Each game's home team's TZ; if the abbr isn't in the table, fall
-  // back to ET as the canonical NBA timezone.
-  const venueTz = (homeAbbr: string): number => TEAM_TZ_OFFSETS[homeAbbr] ?? -5;
-
   const out: ScheduleContextRow[] = [];
   let currentRoadTripLeg = 0;
   let currentHomeStreak = 0;
@@ -128,30 +200,36 @@ export function computeTeamScheduleSequence(
       currentRoadTripLeg++;
       currentHomeStreak = 0;
     }
-    // Days of rest = calendar-day difference. Same-day-as-previous
-    // (rare back-to-back during doubleheader weeks) → 0; next day → 0
-    // (pure B2B); two days later → 1; etc. Floors any sub-day to 0.
-    let daysOfRest = 99;
+    const homeIana = venueIana(g.homeTeamAbbr);
+    // Days of rest = calendar-day difference at the HOME venue's tz,
+    // minus 1. DST-safe via Intl-derived calendar keys. NBA convention:
+    //   - prior game yesterday  → daysOfRest=0  (B2B)
+    //   - prior game 2 days ago → daysOfRest=1  (one off)
+    //   - prior game 3+ days    → daysOfRest≥2  (well-rested)
+    // The previous `Math.floor(ms / 86_400_000) - 1` returned wrong
+    // values on March/November DST-transition weeks because the
+    // calendar gap is 23h or 25h, not 24h.
+    let daysOfRest = SCHEDULE_CTX_REST_UNKNOWN;
     if (prevGameDate) {
-      const ms = g.date.getTime() - prevGameDate.getTime();
-      // Use calendar-day floor (24h chunks) — partial days are still
-      // back-to-back in basketball terms.
-      daysOfRest = Math.max(0, Math.floor(ms / 86_400_000) - 1);
+      const calDiff = calendarDaysDiffAt(homeIana, prevGameDate, g.date);
+      daysOfRest = Math.max(0, calDiff - 1);
     }
+    // tzShift: difference in venue offsets in HOURS, evaluated at the
+    // current game's instant so DST is consistent for both sides of
+    // the comparison.
     const tzShift = prevHomeAbbr
-      ? Math.abs(venueTz(g.homeTeamAbbr) - venueTz(prevHomeAbbr))
+      ? Math.round(
+          Math.abs(
+            offsetMinutesAt(homeIana, g.date) -
+              offsetMinutesAt(venueIana(prevHomeAbbr), g.date),
+          ) / 60,
+        )
       : 0;
     // Altitude: visiting team in one of the marked venues.
     const altitudeFlag = !isHome && ALTITUDE_VENUES.has(g.homeTeamAbbr);
-    // Day game: tipoff before 5pm local time at the HOME venue.
-    // Convert game.date (UTC) to home-venue local hour.
-    const homeOffsetMinutes = venueTz(g.homeTeamAbbr) * 60;
-    const localHour =
-      ((g.date.getUTCHours() * 60 + g.date.getUTCMinutes() + homeOffsetMinutes) /
-        60 +
-        24) %
-      24;
-    const isDayGame = localHour < 17;
+    // Day game: tipoff before 5pm local time at the HOME venue,
+    // using DST-correct local-hour derivation.
+    const isDayGame = localHourAt(homeIana, g.date) < 17;
     out.push({
       gameId: g.gameId,
       teamId,

@@ -170,8 +170,12 @@ export async function runEloBackfill(
   function restDaysFor(teamId: string, currentGameDate: Date): number | null {
     const prev = lastGameDate.get(teamId);
     if (!prev) return null;
-    const diffMs = currentGameDate.getTime() - prev.getTime();
-    return Math.floor(diffMs / (24 * 60 * 60 * 1000)) - 1;
+    // Calendar-day diff in US/Eastern (the canonical NBA scheduling
+    // timezone). DST-safe: the prior `Math.floor(ms/86_400_000) - 1`
+    // returned wrong values across DST transitions because the actual
+    // calendar gap is 23h or 25h on those days. Mirrors the pattern in
+    // matchupAnalyzer.calendarDaysDiffET.
+    return calendarDaysDiffET(prev, currentGameDate) - 1;
   }
 
   // history lookup — skip games already processed
@@ -353,8 +357,27 @@ export async function eloFairProbability(
 
 function daysFromLast(last: Date | null | undefined, now: Date): number | null {
   if (!last) return null;
-  const diffMs = now.getTime() - last.getTime();
-  return Math.floor(diffMs / (24 * 60 * 60 * 1000)) - 1;
+  // DST-safe calendar-day diff in US/Eastern. See restDaysFor() above.
+  return calendarDaysDiffET(last, now) - 1;
+}
+
+// Calendar-day difference between two timestamps, evaluated in
+// US/Eastern (the canonical NBA scheduling timezone). DST-safe: a Mon
+// 8pm → Wed 6pm sequence returns 2 (normal rest) on every week of the
+// year, including the spring-forward / fall-back transitions where a
+// raw ms-floor would return 1 or 3.
+function calendarDaysDiffET(start: Date, end: Date): number {
+  const fmt = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/New_York",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
+  const startKey = fmt.format(start); // YYYY-MM-DD
+  const endKey = fmt.format(end);
+  const startMs = new Date(`${startKey}T12:00:00Z`).getTime();
+  const endMs = new Date(`${endKey}T12:00:00Z`).getTime();
+  return Math.round((endMs - startMs) / 86_400_000);
 }
 
 export async function liveTeamMissing(

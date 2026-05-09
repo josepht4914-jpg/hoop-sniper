@@ -208,12 +208,23 @@ async function fetchAndStoreScope(
     const rawId = String(row[i.playerId] ?? "");
     const playerId = playerIdByExternal.get(`nba_player_${rawId}`);
     if (!playerId) continue;
+    // M6 (May 2026 audit): use `toFloat` (which returns null for
+    // non-finite / undefined / missing) for every numeric so we can
+    // distinguish "field absent" from "actual 0". Then drop only when
+    // the row is unusable (gp missing or 0; pts missing). Previously
+    // `Number(row[i.gp]) || 0` mapped both undefined and "0" to 0 and
+    // the `gamesPlayed === 0` filter kicked the row — but a real 0
+    // (e.g. DNP-CD season totals row) is ALSO a legitimate skip; the
+    // problem was just that we couldn't tell them apart for logging.
+    const gpRaw = toFloat(row[i.gp]);
+    const ptsRaw = toFloat(row[i.pts]);
+    if (gpRaw === null || gpRaw === 0 || ptsRaw === null) continue;
     const data = {
-      gamesPlayed: Number(row[i.gp]) || 0,
-      minutesPerGame: Number(row[i.min]) || 0,
-      pointsPerGame: Number(row[i.pts]) || 0,
-      reboundsPerGame: Number(row[i.reb]) || 0,
-      assistsPerGame: Number(row[i.ast]) || 0,
+      gamesPlayed: Math.round(gpRaw),
+      minutesPerGame: toFloat(row[i.min]) ?? 0,
+      pointsPerGame: ptsRaw,
+      reboundsPerGame: toFloat(row[i.reb]) ?? 0,
+      assistsPerGame: toFloat(row[i.ast]) ?? 0,
       threesMadePerGame: i.fg3m >= 0 ? toFloat(row[i.fg3m]) : null,
       fieldGoalPct: i.fgPct >= 0 ? toFloat(row[i.fgPct]) : null,
       threePct: i.fg3Pct >= 0 ? toFloat(row[i.fg3Pct]) : null,
@@ -222,7 +233,6 @@ async function fetchAndStoreScope(
       // already scaled to 0..100 by fetchAdvancedUsage().
       usagePct: usageByPlayerId.get(rawId) ?? null,
     };
-    if (data.gamesPlayed === 0 || !Number.isFinite(data.pointsPerGame)) continue;
     await prisma.playerStats.upsert({
       where: { playerId_season_scope: { playerId, season, scope } },
       create: { playerId, season, scope, ...data, fetchedAt: new Date() },
