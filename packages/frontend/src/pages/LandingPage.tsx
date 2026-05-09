@@ -283,7 +283,57 @@ export function LandingPage() {
 // SECTIONS
 // ──────────────────────────────────────────────────────────────────────
 
+// Shared "Start 3-day free trial" CTA used in Hero / Pricing / FinalCTA.
+// Branches on auth state:
+//   - Signed-out: opens Clerk SignUp modal → /?signup=1 (post-signup
+//     useEffect on LandingPage triggers the checkout flow).
+//   - Signed-in: navigates straight to /dashboard. AuthGate decides
+//     what to render based on subscription status (paywall or app).
+//     Without this branch, signed-in clicks fell through Clerk's
+//     SignUpButton modal which silently no-ops on already-authed
+//     users — manifesting as "the button doesn't work."
+function PrimaryTrialCta({
+  className,
+  arrow,
+}: {
+  className: string;
+  arrow?: boolean;
+}) {
+  const { isSignedIn } = useAuth();
+  const navigate = useNavigate();
+  const inner = (
+    <>
+      Start 3-day free trial
+      {arrow && (
+        <span className="lp-cta-arrow" aria-hidden>
+          →
+        </span>
+      )}
+    </>
+  );
+  if (isSignedIn) {
+    return (
+      <button
+        className={className}
+        type="button"
+        onClick={() => navigate("/dashboard")}
+      >
+        {inner}
+      </button>
+    );
+  }
+  return (
+    <SignUpButton mode="modal" forceRedirectUrl="/?signup=1">
+      <button className={className} type="button">
+        {inner}
+      </button>
+    </SignUpButton>
+  );
+}
+
 function NavBar() {
+  const { isSignedIn } = useAuth();
+  const navigate = useNavigate();
   return (
     <header className="lp-nav">
       <a href="#top" className="lp-nav-brand">
@@ -296,28 +346,39 @@ function NavBar() {
         <a href="#faq">FAQ</a>
       </nav>
       <div className="lp-nav-cta">
-        {/* Sign-in: ALWAYS open the Clerk modal so the user is shown
-            the login form before being routed anywhere. Previously,
-            already-signed-in users were jumped straight to /dashboard,
-            which then auto-rendered the paywall — confusing for
-            people who clicked Sign-in expecting a login prompt.
-            Clerk's modal handles the "already signed-in" case
-            gracefully (lets them confirm or switch accounts) before
-            redirecting to /dashboard. */}
-        <SignInButton mode="modal" forceRedirectUrl="/dashboard">
-          <button className="lp-link" type="button">
-            Sign in
+        {/* Sign-in CTAs branch on auth state:
+            - Signed-out: Clerk modal opens for sign-in / sign-up.
+            - Signed-in: a single "Go to dashboard" button — no Clerk
+              modal (Clerk's SignInButton/SignUpButton silently no-op
+              when the user is already authenticated, which the user
+              reported as "buttons don't work"). Routing straight to
+              /dashboard lets AuthGate decide what to show:
+                · admin email → actual dashboard (admin bypass)
+                · paying user → actual dashboard
+                · trial-ended → "Your free trial is up" paywall
+                · never subscribed → "Start your 3-day free trial" paywall */}
+        {isSignedIn ? (
+          <button
+            className="lp-cta-pill"
+            onClick={() => navigate("/dashboard")}
+            type="button"
+          >
+            Go to dashboard
           </button>
-        </SignInButton>
-        {/* Sign-up: always opens the Clerk modal even for returning
-            users so they can create a separate account if they want.
-            The redirect carries `?signup=1` so the post-signup
-            checkout flow knows this is a fresh sign-up. */}
-        <SignUpButton mode="modal" forceRedirectUrl="/?signup=1">
-          <button className="lp-cta-pill" type="button">
-            Start free trial
-          </button>
-        </SignUpButton>
+        ) : (
+          <>
+            <SignInButton mode="modal" forceRedirectUrl="/dashboard">
+              <button className="lp-link" type="button">
+                Sign in
+              </button>
+            </SignInButton>
+            <SignUpButton mode="modal" forceRedirectUrl="/?signup=1">
+              <button className="lp-cta-pill" type="button">
+                Start free trial
+              </button>
+            </SignUpButton>
+          </>
+        )}
       </div>
     </header>
   );
@@ -342,14 +403,7 @@ function Hero() {
           a unit.
         </p>
         <div className="lp-cta-row">
-          <SignUpButton mode="modal" forceRedirectUrl="/?signup=1">
-            <button className="lp-cta-primary" type="button">
-              Start 3-day free trial
-              <span className="lp-cta-arrow" aria-hidden>
-                →
-              </span>
-            </button>
-          </SignUpButton>
+          <PrimaryTrialCta className="lp-cta-primary" arrow />
         </div>
         <div className="lp-trust-row">
           <span className="lp-trust-item">
@@ -793,11 +847,7 @@ function Pricing({ onPrimaryCtaClick }: { onPrimaryCtaClick: () => void }) {
             </li>
           ))}
         </ul>
-        <SignUpButton mode="modal" forceRedirectUrl="/?signup=1">
-          <button className="lp-cta-primary lp-cta-block" type="button">
-            Start 3-day free trial
-          </button>
-        </SignUpButton>
+        <PrimaryTrialCta className="lp-cta-primary lp-cta-block" />
         <p className="lp-price-note">
           We collect a card to start the trial so the experience doesn&apos;t
           break on day 4. Cancel inside 3 days and you pay $0. After that,
@@ -868,14 +918,7 @@ function FinalCTA() {
           3 days on us. No charge. No contract. If the picks don&apos;t move the
           needle, cancel and you pay nothing.
         </p>
-        <SignUpButton mode="modal" forceRedirectUrl="/?signup=1">
-          <button className="lp-cta-primary" type="button">
-            Start 3-day free trial
-            <span className="lp-cta-arrow" aria-hidden>
-              →
-            </span>
-          </button>
-        </SignUpButton>
+        <PrimaryTrialCta className="lp-cta-primary" arrow />
       </div>
     </section>
   );
