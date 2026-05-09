@@ -802,10 +802,6 @@ html {
   animation: lp-testimonial-marquee 60s linear infinite;
   will-change: transform;
 }
-.lp-testimonials-track:hover,
-.lp-testimonials-track:focus-within {
-  animation-play-state: paused;
-}
 .lp-testimonials-marquee .lp-quote {
   flex: 0 0 340px;
   width: 340px;

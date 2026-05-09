@@ -200,17 +200,22 @@ export async function billingRoutes(app: FastifyInstance): Promise<void> {
       return { error: `auth: ${msg}` };
     }
     const access = userHasAccess(user);
-    // [Diagnostic log removed] The post-Stripe paywall bug it was
-    // capturing is fixed. The dashboard polls this endpoint on every
-    // page load, so leaving the log in spammed Azure log streams +
-    // Sentry breadcrumbs at one entry per signed-in pageview. Remove
-    // recovers free quota in both. If we hit a similar bug again, an
-    // explicit ?debug=1 query flag is the better pattern.
+    // `hadSubscription` is true once the user has ever had a Stripe
+    // subscription tied to their account — the webhook sets
+    // stripeSubscriptionId on first `customer.subscription.created`
+    // and never clears it. The frontend uses this to decide whether
+    // the paywall offers a "Start 3-day free trial" or a plain
+    // "Subscribe" button: returning customers don't get a second
+    // trial, so showing the trial CTA to them led to the
+    // "checkout session failed" error users were hitting.
+    const hadSubscription =
+      !!user.stripeSubscriptionId || !!user.subscriptionStatus;
     return {
       hasAccess: access,
       status: user.subscriptionStatus,
       trialEndsAt: user.trialEndsAt?.toISOString() ?? null,
       currentPeriodEnd: user.currentPeriodEnd?.toISOString() ?? null,
+      hadSubscription,
     };
   });
 

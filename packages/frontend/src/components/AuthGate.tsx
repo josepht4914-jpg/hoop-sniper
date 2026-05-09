@@ -17,6 +17,13 @@ interface SubscriptionState {
   status: string | null;
   trialEndsAt: string | null;
   currentPeriodEnd: string | null;
+  // True if the user has ever had a Stripe subscription (current or
+  // past). Drives the paywall copy + button label so returning
+  // customers see "Subscribe — $7.99/mo" instead of "Start 3-day
+  // free trial" — backend won't grant them another trial anyway,
+  // and showing the trial CTA used to surface as "checkout session
+  // failed" when Stripe rejected the duplicate-trial request.
+  hadSubscription: boolean;
 }
 
 export function AuthGate({ children }: { children: ReactNode }) {
@@ -115,6 +122,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
               status: null,
               trialEndsAt: null,
               currentPeriodEnd: null,
+              hadSubscription: false,
             });
           }
         } else {
@@ -123,6 +131,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
             status: null,
             trialEndsAt: null,
             currentPeriodEnd: null,
+            hadSubscription: false,
           });
         }
       } catch {
@@ -132,6 +141,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
           status: null,
           trialEndsAt: null,
           currentPeriodEnd: null,
+          hadSubscription: false,
         });
       } finally {
         if (!cancelled) setLoading(false);
@@ -261,23 +271,43 @@ function PaywallScreen({
     }
   }
 
+  // Three branches based on subscription state. The critical one is
+  // `hadSubscription` — if the user has EVER had a Stripe subscription
+  // (current or past, including a cancelled trial), the backend won't
+  // grant another 3-day trial. Showing the trial CTA in that case used
+  // to throw "checkout session failed" when Stripe rejected the
+  // duplicate-trial request. Now we render a "Subscribe — $7.99/mo"
+  // button directly for returning customers.
+  const isReturning = subscription?.hadSubscription === true;
+  const headlineText =
+    subscription?.status === "past_due"
+      ? "Update your payment method"
+      : isReturning
+        ? "Your free trial is up"
+        : "Start your 3-day free trial";
+  const bodyText =
+    subscription?.status === "past_due"
+      ? "Your last payment didn't go through. Update your card to keep getting picks."
+      : isReturning
+        ? "Your 3-day free trial has ended. Subscribe for $7.99/month to keep accessing today's Best Bets and projections. Cancel anytime in one click."
+        : "3 days of free access starts as soon as you check out. We collect a card so billing is seamless after — cancel during the trial and you pay $0.";
+  const buttonText = loading
+    ? "Loading…"
+    : isReturning
+      ? "Subscribe — $7.99/mo"
+      : "Start 3-day free trial · $7.99/mo after";
+
   return (
     <div className="lfg-paywall">
       <div className="lfg-paywall-card">
-        <h1>Reactivate your subscription</h1>
-        <p>
-          {subscription?.status === "past_due"
-            ? "Your last payment didn't go through. Update your card to keep getting picks."
-            : subscription?.status === "canceled"
-              ? "Your subscription has ended. Resubscribe to continue."
-              : "Start your 3-day free trial to access today's Best Bets and projections."}
-        </p>
+        <h1>{headlineText}</h1>
+        <p>{bodyText}</p>
         <button
           onClick={startCheckout}
           disabled={loading}
           className="lp-cta-primary lp-cta-block"
         >
-          {loading ? "Loading…" : "Start 3-day free trial · $7.99/mo after"}
+          {buttonText}
         </button>
         {error && (
           <p

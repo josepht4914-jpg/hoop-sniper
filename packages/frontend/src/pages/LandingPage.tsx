@@ -284,8 +284,6 @@ export function LandingPage() {
 // ──────────────────────────────────────────────────────────────────────
 
 function NavBar() {
-  const { isSignedIn } = useAuth();
-  const navigate = useNavigate();
   return (
     <header className="lp-nav">
       <a href="#top" className="lp-nav-brand">
@@ -298,26 +296,19 @@ function NavBar() {
         <a href="#faq">FAQ</a>
       </nav>
       <div className="lp-nav-cta">
-        {/* Sign-in: returning users with a valid Clerk session click
-            this and go straight to the dashboard. New users (or any
-            signed-out visitor) get the Clerk modal. The dashboard
-            route's own gate handles the case where the session has
-            no active subscription — we don't need to check here. */}
-        {isSignedIn ? (
-          <button
-            className="lp-link"
-            onClick={() => navigate("/dashboard")}
-            type="button"
-          >
+        {/* Sign-in: ALWAYS open the Clerk modal so the user is shown
+            the login form before being routed anywhere. Previously,
+            already-signed-in users were jumped straight to /dashboard,
+            which then auto-rendered the paywall — confusing for
+            people who clicked Sign-in expecting a login prompt.
+            Clerk's modal handles the "already signed-in" case
+            gracefully (lets them confirm or switch accounts) before
+            redirecting to /dashboard. */}
+        <SignInButton mode="modal" forceRedirectUrl="/dashboard">
+          <button className="lp-link" type="button">
             Sign in
           </button>
-        ) : (
-          <SignInButton mode="modal" forceRedirectUrl="/dashboard">
-            <button className="lp-link" type="button">
-              Sign in
-            </button>
-          </SignInButton>
-        )}
+        </SignInButton>
         {/* Sign-up: always opens the Clerk modal even for returning
             users so they can create a separate account if they want.
             The redirect carries `?signup=1` so the post-signup
