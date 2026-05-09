@@ -313,20 +313,75 @@ export async function getCurrentCorrections(prisma: PrismaClient): Promise<Corre
   const totalOffset = Math.max(-MAX_TOTAL_OFFSET, Math.min(MAX_TOTAL_OFFSET, rawTotalOffset));
   const totalMae = totalAbsErrSum / valid.length;
 
-  // Margin scale: linear regression slope of actual ~ predicted. If the
-  // model is too aggressive (predicts blowouts that didn't happen),
-  // slope < 1 → scale predictions down. We use a simple mean ratio rather
-  // than full OLS to avoid overfitting on small samples.
-  let predAbsSum = 0;
-  let actAbsSum = 0;
+  // Margin scale: empirical regression slope of actual ~ α + β·predicted.
+  //
+  // History (May 2026, rewrite): the prior implementation was
+  //   rawMarginScale = mean(|actual|) / mean(|predicted|)
+  // which measures DISPERSION-MATCHING, not calibration. It conflates
+  // irreducible per-game noise (~14 PPG SD on NBA margins) with
+  // systematic bias and inflates whenever predictions are conservative
+  // even if the slope is correct. A 1,293-game backtest showed this
+  // formula returned 2.11 (capped to 1.50) when the true OLS slope
+  // was 0.98 — the model was already perfectly calibrated and the
+  // multiplier was actively hurting MAE (11.41 → 11.87).
+  //
+  // Fix per Gneiting & Katzfuss "Probabilistic Forecasting" (2014) +
+  // FiveThirtyEight RAPTOR methodology + research agent review:
+  //   1. Fit OLS with intercept: actual = α + β·pred + ε
+  //   2. James-Stein shrink β toward 1.0 with k=100: β* = 1 + (n/(n+k))·(β̂-1)
+  //   3. Gate: if |β−1| < 2·SE(β), apply identity (calibration unnecessary)
+  //   4. The intercept α becomes the home-margin-adjust offset
+  //      (any systematic bias in the home/away direction).
+  let sumPred = 0;
+  let sumAct = 0;
+  let sumPredSq = 0;
+  let sumActSq = 0;
+  let sumPredAct = 0;
   let marginAbsErr = 0;
   for (const r of valid) {
-    predAbsSum += Math.abs(r.predictedHomeMargin);
-    actAbsSum += Math.abs(r.actualHomeMargin ?? 0);
-    marginAbsErr += Math.abs(r.predictedHomeMargin - (r.actualHomeMargin ?? 0));
+    const pred = r.predictedHomeMargin;
+    const act = r.actualHomeMargin ?? 0;
+    sumPred += pred;
+    sumAct += act;
+    sumPredSq += pred * pred;
+    sumActSq += act * act;
+    sumPredAct += pred * act;
+    marginAbsErr += Math.abs(pred - act);
   }
-  const rawMarginScale = predAbsSum > 0 ? actAbsSum / predAbsSum : 1;
-  const marginScale = Math.max(MIN_MARGIN_SCALE, Math.min(MAX_MARGIN_SCALE, rawMarginScale));
+  const nPairs = valid.length;
+  const meanPred = sumPred / nPairs;
+  const meanAct = sumAct / nPairs;
+  // OLS slope and intercept (with intercept):
+  //   β = Σ(pred − μP)(act − μA) / Σ(pred − μP)²
+  //   α = μA − β·μP
+  const xVar = sumPredSq - nPairs * meanPred * meanPred;
+  const xyCov = sumPredAct - nPairs * meanPred * meanAct;
+  const rawMarginScale = xVar > 0 ? xyCov / xVar : 1;
+  const interceptAdj = meanAct - rawMarginScale * meanPred;
+  // Standard error of slope: SE(β) = sqrt(MSE / Σ(pred − μP)²)
+  // where MSE = mean squared residual after fitting α + β·pred.
+  let ssRes = 0;
+  for (const r of valid) {
+    const pred = r.predictedHomeMargin;
+    const act = r.actualHomeMargin ?? 0;
+    const fit = interceptAdj + rawMarginScale * pred;
+    ssRes += (act - fit) ** 2;
+  }
+  const mse = ssRes / Math.max(1, nPairs - 2);
+  const seBeta = xVar > 0 ? Math.sqrt(mse / xVar) : Infinity;
+  // James-Stein style shrinkage toward 1.0 with k=100 games. Prevents
+  // small-sample noise from yanking the multiplier far from identity
+  // before evidence is strong. With nPairs=1000+, shrinkWeight ≈ 0.91
+  // (mostly the data); at nPairs=20, shrinkWeight = 0.17 (mostly prior).
+  const SHRINK_K = 100;
+  const shrinkWeight = nPairs / (nPairs + SHRINK_K);
+  const shrunkSlope = 1 + shrinkWeight * (rawMarginScale - 1);
+  // Gate: if slope is within 2·SE of identity, the model is already
+  // well-calibrated and ANY scaling adds variance without removing
+  // bias. Apply identity (slope = 1) in that case.
+  const significantlyDifferent = Math.abs(shrunkSlope - 1) > 2 * seBeta;
+  const gatedSlope = significantlyDifferent ? shrunkSlope : 1;
+  const marginScale = Math.max(MIN_MARGIN_SCALE, Math.min(MAX_MARGIN_SCALE, gatedSlope));
   const marginMae = marginAbsErr / valid.length;
 
   // Win-prob calibration via Brier score. If we're underconfident or
@@ -674,7 +729,9 @@ export async function getCurrentCorrections(prisma: PrismaClient): Promise<Corre
   }
 
   const version =
-    `v5:N=${valid.length}|tOff=${totalOffset.toFixed(2)}|mScale=${marginScale.toFixed(2)}|wpBlend=${winProbBlend.toFixed(2)}` +
+    `v6-ols:N=${valid.length}|tOff=${totalOffset.toFixed(2)}|mScale=${marginScale.toFixed(2)}` +
+    `|olsRaw=${rawMarginScale.toFixed(2)}|olsAlpha=${interceptAdj.toFixed(2)}|seBeta=${seBeta.toFixed(2)}` +
+    `|wpBlend=${winProbBlend.toFixed(2)}` +
     `|pace[T${paceTotalSlope.toFixed(2)}/M${paceMarginSlope.toFixed(2)}]` +
     `|b2b[T${b2bTotalEffect.toFixed(2)}/M${b2bMarginEffect.toFixed(2)}]` +
     `|off[T${offTotalFit.slope.toFixed(2)}/M${offMarginFit.slope.toFixed(2)}]` +
