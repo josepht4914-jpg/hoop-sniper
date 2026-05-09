@@ -91,19 +91,36 @@ const MONEYLINE_PROB_EDGE = 0.06;
 // calendar games per the user's local timezone. Returns
 // [dayStart, dayEnd) as UTC instants. Implementation derives the
 // offset from Intl so DST transitions are handled correctly.
+//
+// DST-correctness (May 2026 audit): on the spring-forward day a CT
+// calendar day is 23 hours; on fall-back it is 25 hours. The previous
+// implementation (`dayEnd = dayStart + 24h`) leaked tomorrow's earliest
+// games on spring-forward and dropped today's late games on fall-back.
+// Compute dayEnd from TOMORROW's CT calendar date with TOMORROW's
+// offset so the window is exactly the span of today's CT calendar
+// day, regardless of DST transition.
 function easternDayWindow(now: Date): { dayStart: Date; dayEnd: Date } {
-  const parts = new Intl.DateTimeFormat("en-CA", {
+  const fmt = new Intl.DateTimeFormat("en-CA", {
     timeZone: "America/Chicago",
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
-  }).format(now);
-  const offsetMinutes = ctOffsetMinutes(now);
-  const dayStartUtc =
-    new Date(`${parts}T00:00:00Z`).getTime() - offsetMinutes * 60_000;
+  });
+  const todayStr = fmt.format(now);
+  const offsetTodayMinutes = ctOffsetMinutes(now);
+  const dayStartUtcMs =
+    new Date(`${todayStr}T00:00:00Z`).getTime() - offsetTodayMinutes * 60_000;
+  // Pick a reference instant 26h after today's CT midnight — guaranteed
+  // to land on the next calendar day regardless of DST direction (worst
+  // case after fall-back the day is 25h, so 26h still firmly in tomorrow).
+  const tomorrowAnchor = new Date(dayStartUtcMs + 26 * 3_600_000);
+  const tomorrowStr = fmt.format(tomorrowAnchor);
+  const offsetTomorrowMinutes = ctOffsetMinutes(tomorrowAnchor);
+  const dayEndUtcMs =
+    new Date(`${tomorrowStr}T00:00:00Z`).getTime() - offsetTomorrowMinutes * 60_000;
   return {
-    dayStart: new Date(dayStartUtc),
-    dayEnd: new Date(dayStartUtc + 86_400_000),
+    dayStart: new Date(dayStartUtcMs),
+    dayEnd: new Date(dayEndUtcMs),
   };
 }
 function ctOffsetMinutes(at: Date): number {
@@ -112,10 +129,33 @@ function ctOffsetMinutes(at: Date): number {
     timeZoneName: "shortOffset",
   }).format(at);
   const m = s.match(/GMT([+-]\d{1,2})(?::(\d{2}))?/);
-  if (!m) return -300; // CDT fallback
-  const hours = parseInt(m[1], 10);
-  const mins = m[2] ? parseInt(m[2], 10) : 0;
-  return hours * 60 + (hours < 0 ? -mins : mins);
+  if (m) {
+    const hours = parseInt(m[1], 10);
+    const mins = m[2] ? parseInt(m[2], 10) : 0;
+    return hours * 60 + (hours < 0 ? -mins : mins);
+  }
+  // DST-aware fallback (May 2026 audit): the prior `return -300` (CDT)
+  // was wrong half the year. If Intl's shortOffset format ever drops
+  // the GMT prefix, derive the offset by formatting `at` as the local
+  // CT clock time and reinterpreting as UTC — the difference IS the
+  // current CT offset, DST-correct.
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Chicago",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).formatToParts(at);
+  const get = (t: string): string => parts.find((p) => p.type === t)?.value ?? "00";
+  // Intl en-CA may render midnight as "24" — normalize to "00".
+  const hourRaw = get("hour");
+  const hour = hourRaw === "24" ? "00" : hourRaw;
+  const isoLocal = `${get("year")}-${get("month")}-${get("day")}T${hour}:${get("minute")}:${get("second")}Z`;
+  const fauxUtcMs = new Date(isoLocal).getTime();
+  return Math.round((fauxUtcMs - at.getTime()) / 60_000);
 }
 
 export async function computeBestBets(prisma: PrismaClient): Promise<BestBetsResult> {

@@ -1854,6 +1854,10 @@ export async function analyzeMatchup(
     // caps miss (e.g. Oubre 10.6 baseline → 3.4 mid via 5 negatives).
     clampCumulativeFactorDeltas(allStats);
     clampNonNegativeProjections(allStats);
+    // M3: re-reconcile PRA after clamps so the displayed PRA equals
+    // the displayed sum of components (the in-function recomposition
+    // ran BEFORE these clamps could drift them apart).
+    reconcilePraToComponents(allStats);
     attachBookLines(
       allStats,
       c.name,
@@ -2118,6 +2122,10 @@ export async function analyzeMatchup(
     // caps miss (e.g. Oubre 10.6 baseline → 3.4 mid via 5 negatives).
     clampCumulativeFactorDeltas(allStats);
     clampNonNegativeProjections(allStats);
+    // M3: re-reconcile PRA after clamps so the displayed PRA equals
+    // the displayed sum of components (the in-function recomposition
+    // ran BEFORE these clamps could drift them apart).
+    reconcilePraToComponents(allStats);
     attachBookLines(
       allStats,
       c.name,
@@ -5256,6 +5264,30 @@ function clampNonNegativeProjections(projections: StatProjection[]): void {
     sp.mid = Math.max(sp.low, sp.mid);
     sp.high = Math.max(sp.mid, sp.high);
   }
+}
+
+// M3 (May 2026 audit) — final-pass PRA recomposition.
+//
+// PRA is initially recomposed inside applyContextualFactorsToProjections,
+// BEFORE clampCumulativeFactorDeltas + clampNonNegativeProjections run.
+// Those clamps mutate the per-stat mids INDEPENDENTLY, so a per-component
+// cap or floor can drift the displayed PTS/REB/AST sum off the displayed
+// PRA value (e.g. user sees PTS=18.2 + REB=9.6 + AST=7.8 → 35.6 but
+// PRA shows 35.4).
+//
+// Fix: recompose PRA from the post-clamp components so the structural
+// invariant `displayed PRA == displayed PTS + REB + AST` holds across
+// every projection path. Pure visual coherence — no model behavior
+// changes.
+function reconcilePraToComponents(projections: StatProjection[]): void {
+  const pra = projections.find((p) => p.stat === "pra");
+  const pts = projections.find((p) => p.stat === "points");
+  const reb = projections.find((p) => p.stat === "rebounds");
+  const ast = projections.find((p) => p.stat === "assists");
+  if (!pra || !pts || !reb || !ast) return;
+  pra.mid = round(pts.mid + reb.mid + ast.mid, 1);
+  pra.low = round(pts.low + reb.low + ast.low, 1);
+  pra.high = round(pts.high + reb.high + ast.high, 1);
 }
 
 // CUMULATIVE-DELTA CAP — the structural fix flagged as highest ROI in

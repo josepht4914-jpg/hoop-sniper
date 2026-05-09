@@ -80,14 +80,23 @@ export async function loadPlayoffSeriesState(
       recentMomentum: 0,
     };
   }
-  // Prior playoff games between these two teams within the last 30 days.
-  // 30 days is a generous window — a series usually plays out in 14-21
-  // days, but conference finals into Finals could extend.
-  const since = new Date(game.date.getTime() - 30 * 86_400_000);
+  // Prior playoff games between these two teams within the last 45 days.
+  // 45 days is a generous window — a series usually plays out in 14-21
+  // days, but conference finals into Finals can extend, AND postponed
+  // games can stretch a series beyond 30 days (the 2017 Pelicans fire
+  // postponement precedent). The previous 30-day window silently
+  // truncated those — gameNumber undercounted (M1 audit).
+  //
+  // M1 fix: do NOT filter on `homeScore: { not: null }` for the
+  // gameNumber count. A scheduled-and-tipped playoff game IS Game N in
+  // the series whether or not its score has finished ingesting yet.
+  // The previous filter was the cause of `isGame7` failing to detect a
+  // real Game 7 during the ~5-30 min window between game-end and
+  // score-ingest — exactly when users hit the matchup endpoint.
+  const since = new Date(game.date.getTime() - 45 * 86_400_000);
   const priorGames = await prisma.game.findMany({
     where: {
       date: { gte: since, lt: game.date },
-      homeScore: { not: null },
       OR: [
         { homeTeamId: game.homeTeamId, awayTeamId: game.awayTeamId },
         { homeTeamId: game.awayTeamId, awayTeamId: game.homeTeamId },
@@ -103,19 +112,32 @@ export async function loadPlayoffSeriesState(
     orderBy: { date: "desc" },
   });
   const playoffPrior = priorGames.filter((g) => isPlayoffExternalId(g.externalId));
+  // gameNumber counts ALL prior playoff games between these teams,
+  // even those whose scores haven't finished ingesting yet.
+  const gameNumber = playoffPrior.length + 1;
+  // Win/loss counting + recentMomentum REQUIRE both scores to be
+  // present (M1 dual-null guard for the `?? 0` defaults at line 111
+  // of the prior version — those defaults silently injected 0-0
+  // "ties" into the recentMomentum mean as soon as the homeScore
+  // filter was relaxed for gameNumber).
   let homeWins = 0;
   let awayWins = 0;
   const last3HomeMargins: number[] = [];
   for (const g of playoffPrior) {
+    if (g.homeScore == null || g.awayScore == null) continue;
     const isThisGameHomeTeamHome = g.homeTeamId === game.homeTeamId;
-    const homeMargin = (g.homeScore ?? 0) - (g.awayScore ?? 0);
+    const homeMargin = g.homeScore - g.awayScore;
     // Convert to the perspective of THIS game's home team.
     const marginFromHomePerspective = isThisGameHomeTeamHome ? homeMargin : -homeMargin;
+    // M2 fix: explicit < 0 / > 0 / == 0 — a tie (impossible in NBA but
+    // possible if data is corrupted) previously defaulted to away.
     if (marginFromHomePerspective > 0) homeWins++;
-    else awayWins++;
+    else if (marginFromHomePerspective < 0) awayWins++;
+    // ties: skip silently (data corruption — neither team gets credit).
     if (last3HomeMargins.length < 3) last3HomeMargins.push(marginFromHomePerspective);
   }
-  const gameNumber = playoffPrior.length + 1;
+  // Game 7 requires 3-3 entering AND BOTH prior scores recorded so
+  // the win counts are trustworthy.
   const isGame7 = gameNumber === 7 && homeWins === 3 && awayWins === 3;
   const isCompetitiveLateGame =
     gameNumber >= 5 && homeWins >= 2 && awayWins >= 2;
