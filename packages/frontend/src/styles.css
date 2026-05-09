@@ -764,11 +764,72 @@ html {
 
 /* ────────── TESTIMONIALS ────────── */
 
-.lp-testimonials-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-  gap: 1.5rem;
+/* Marquee — quotes scroll continuously left → right.
+   - Outer .lp-testimonials-marquee clips overflow + fades the edges
+     with a horizontal mask so cards don't pop in/out abruptly.
+   - Inner .lp-testimonials-track holds 2× the quotes (rendered
+     duplicated in JSX) and animates `translateX(-50%)` → `0` in a
+     linear loop. Because the second copy is byte-identical to the
+     first, the wrap-around is invisible.
+   - Animation pauses on hover or keyboard focus inside the strip.
+   - prefers-reduced-motion disables the animation and falls back to
+     a horizontally-scrollable strip. */
+.lp-testimonials-marquee {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
   margin-bottom: 1rem;
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    black 6%,
+    black 94%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    black 6%,
+    black 94%,
+    transparent 100%
+  );
+}
+.lp-testimonials-track {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 1.5rem;
+  width: max-content;
+  animation: lp-testimonial-marquee 60s linear infinite;
+  will-change: transform;
+}
+.lp-testimonials-track:hover,
+.lp-testimonials-track:focus-within {
+  animation-play-state: paused;
+}
+.lp-testimonials-marquee .lp-quote {
+  flex: 0 0 340px;
+  width: 340px;
+  margin: 0;
+}
+@keyframes lp-testimonial-marquee {
+  /* Animating from -50% to 0 makes the track shift rightward, which
+     visually moves cards from left to right (the requested direction). */
+  from {
+    transform: translateX(-50%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lp-testimonials-marquee {
+    overflow-x: auto;
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+  .lp-testimonials-track {
+    animation: none;
+  }
 }
 .lp-quote {
   background: var(--lp-surface);

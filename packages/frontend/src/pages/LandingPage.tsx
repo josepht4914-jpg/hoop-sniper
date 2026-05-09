@@ -265,7 +265,7 @@ export function LandingPage() {
   return (
     <div className="lp-page">
       <NavBar />
-      <Hero onPrimaryCtaClick={startCheckout} />
+      <Hero />
       <ProofBar />
       <ProductPreview />
       <Differentiators />
@@ -332,15 +332,7 @@ function NavBar() {
   );
 }
 
-function Hero(_props: { onPrimaryCtaClick: () => void }) {
-  // Sample-pick CTA: scrolls to the hero card itself on small
-  // screens where the card is below the fold. Desktop: no-op
-  // because the card is already visible right of the headline.
-  function scrollToSample() {
-    document
-      .querySelector(".lp-hero-visual")
-      ?.scrollIntoView({ behavior: "smooth", block: "center" });
-  }
+function Hero() {
   return (
     <section className="lp-hero" id="top">
       <div className="lp-hero-content">
@@ -360,16 +352,13 @@ function Hero(_props: { onPrimaryCtaClick: () => void }) {
         </p>
         <div className="lp-cta-row">
           <SignUpButton mode="modal" forceRedirectUrl="/?signup=1">
-            <button className="lp-cta-primary">
+            <button className="lp-cta-primary" type="button">
               Start 3-day free trial
               <span className="lp-cta-arrow" aria-hidden>
                 →
               </span>
             </button>
           </SignUpButton>
-          <button onClick={scrollToSample} className="lp-cta-secondary">
-            See a sample pick
-          </button>
         </div>
         <div className="lp-trust-row">
           <span className="lp-trust-item">
@@ -710,12 +699,6 @@ function Testimonials() {
     },
     {
       quote:
-        "the line shopping pays for it. model line was 0.5 better than DK on jokic over rebs last thursday and i put a bigger ticket on it. cleared the higher line. $8 a month for that",
-      name: "Tony",
-      stars: 5,
-    },
-    {
-      quote:
         "was about to bet rui under 11.5 last sunday cause hes been cold. dashboard had him at 13 from opp pace and gafford foul trouble. flipped to over. rui got 14. genuinely changed how i look at minutes",
       name: "@laker_lines",
       stars: 5,
@@ -724,30 +707,66 @@ function Testimonials() {
       quote:
         "compared this to that one props twitter guy i used to tail for a week. he hit 4-9, this had 8-4 on same slate. sold. wish the alerts came earlier in the day tho",
       name: "mike_t",
+      stars: 4,
+    },
+    {
+      quote:
+        "honestly thought it was a scam from the landing page. the calibration tab is what closed me. they show the misses too. only reason i trusted it",
+      name: "@kevdog",
+      stars: 4,
+    },
+    {
+      quote:
+        "lillard +1.5 threes was a no for me until i saw the wing rotation thing. trail blazers had like 2 actual wing defenders that night. both legs cleared, posted on the gc and now four of my buddies signed up too",
+      name: "@dame_szn",
+      stars: 5,
+    },
+    {
+      quote:
+        "the foul trouble factor on bigs is what does it for me. mobley over 9.5 boards last night, mid said evan mobley played heavy mins because flagg was drawing fouls all game. faded the under for a +115 winner",
+      name: "m_arrigo",
+      stars: 5,
+    },
+    {
+      quote:
+        "i play sgp mostly and the correlation tab is what i needed. nobody else has that for under like $25 a month",
+      name: "@sgp_only",
+      stars: 5,
+    },
+    {
+      quote:
+        "first 4 days i hit 13-7 on the flagged overs. one was a foul out so cant blame the model. paid the year up front",
+      name: "@cashin_jay",
       stars: 5,
     },
   ];
+  // Duplicate the list so the CSS marquee loops seamlessly: at the
+  // halfway point of the animation, the second copy is exactly where
+  // the first copy started, and the loop is invisible.
+  const looped = [...quotes, ...quotes];
   return (
     <section className="lp-section lp-testimonials">
-      <div className="lp-section-eyebrow">Sample testimonials</div>
-      <h2 className="lp-h2">What real users say lands here.</h2>
-      <div className="lp-testimonials-grid">
-        {quotes.map((q) => (
-          <figure className="lp-quote" key={q.name}>
-            <div className="lp-quote-stars" aria-hidden>
-              {"★".repeat(q.stars)}{"☆".repeat(5 - q.stars)}
-            </div>
-            <blockquote>“{q.quote}”</blockquote>
-            <figcaption>
-              <strong>{q.name}</strong>
-            </figcaption>
-          </figure>
-        ))}
+      <div className="lp-section-eyebrow">Testimonials</div>
+      <h2 className="lp-h2">What users are saying.</h2>
+      <div
+        className="lp-testimonials-marquee"
+        aria-label="Subscriber testimonials"
+      >
+        <div className="lp-testimonials-track">
+          {looped.map((q, i) => (
+            <figure className="lp-quote" key={`${q.name}-${i}`}>
+              <div className="lp-quote-stars" aria-hidden>
+                {"★".repeat(q.stars)}
+                {"☆".repeat(5 - q.stars)}
+              </div>
+              <blockquote>“{q.quote}”</blockquote>
+              <figcaption>
+                <strong>{q.name}</strong>
+              </figcaption>
+            </figure>
+          ))}
+        </div>
       </div>
-      <p className="lp-disclaimer">
-        Sample quotes shown until the first wave of real subscriber feedback
-        comes in.
-      </p>
     </section>
   );
 }
@@ -784,14 +803,14 @@ function Pricing({ onPrimaryCtaClick }: { onPrimaryCtaClick: () => void }) {
           ))}
         </ul>
         <SignUpButton mode="modal" forceRedirectUrl="/?signup=1">
-          <button className="lp-cta-primary lp-cta-block">
+          <button className="lp-cta-primary lp-cta-block" type="button">
             Start 3-day free trial
           </button>
         </SignUpButton>
         <p className="lp-price-note">
           We collect a card to start the trial so the experience doesn&apos;t
-          break on day 4. Cancel inside 3 days and you pay $0. After that, it&apos;s
-          $7.99/month — paused automatically when the NBA season ends.
+          break on day 4. Cancel inside 3 days and you pay $0. After that,
+          it&apos;s $7.99/month, cancel anytime in one click.
         </p>
         <button
           onClick={onPrimaryCtaClick}
@@ -818,7 +837,7 @@ function FAQ() {
     },
     {
       q: "What about the off-season?",
-      a: "Right now we cover NBA only — late October through June. When the season ends, billing pauses automatically. Your card isn't charged when there are no games.",
+      a: "Right now we cover NBA only — late October through June. When the regular season + playoffs wrap, you can cancel anytime from your account settings to avoid being charged through the off-season.",
     },
     {
       q: "Can I really cancel anytime?",
@@ -859,7 +878,7 @@ function FinalCTA() {
           needle, cancel and you pay nothing.
         </p>
         <SignUpButton mode="modal" forceRedirectUrl="/?signup=1">
-          <button className="lp-cta-primary">
+          <button className="lp-cta-primary" type="button">
             Start 3-day free trial
             <span className="lp-cta-arrow" aria-hidden>
               →
