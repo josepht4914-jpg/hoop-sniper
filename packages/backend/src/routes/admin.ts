@@ -1,5 +1,5 @@
 import { FastifyInstance } from "fastify";
-import { authenticate } from "../middleware/auth";
+import { isAdminEmail } from "../services/auth/admin";
 import prisma from "../db";
 import { ingestPlayerGameLogs } from "../services/ingest/nbaPlayerGameLogs";
 import { getPlayerPropAccuracySummary } from "../services/analytics/playerPropCalibration";
@@ -77,28 +77,29 @@ function actualForStat(
 }
 
 export async function adminRoutes(app: FastifyInstance): Promise<void> {
-  // --- Auth (registered BEFORE the auth hook so login itself isn't gated) ---
-  // POST /api/admin/login — issue JWT (simple username/password for MVP)
-  app.post("/login", async (request, reply) => {
-    const { username, password } = request.body as { username: string; password: string };
-    const expected = process.env.ADMIN_PASSWORD;
-    // Log a short diagnostic when the login fails so we can tell whether
-    // the env var is missing vs the password genuinely doesn't match.
-    if (!expected) {
-      app.log.warn("ADMIN_PASSWORD env var is not set — login will always fail");
-      return reply
-        .status(500)
-        .send({ error: true, message: "Server misconfigured: ADMIN_PASSWORD not set", statusCode: 500 });
+  // Auth (May 2026 migration): admin routes used to gate behind a
+  // separate username+password JWT (POST /api/admin/login). Now that
+  // we have first-class Clerk auth, every admin route just verifies
+  // the caller is signed in AND their email is on the ADMIN_EMAILS
+  // allowlist — same pattern feedback / elo-purge / billing-admin
+  // already use. Removed surface area:
+  //   - POST /api/admin/login (no longer needed; Clerk handles sign-in)
+  //   - ADMIN_PASSWORD env var (admin gate is purely email-based now)
+  //   - localStorage adminToken on the frontend
+  // Single source of truth for "who's an admin" is `ADMIN_EMAILS`.
+  app.addHook("preHandler", async (req, reply) => {
+    let user;
+    try {
+      user = await req.requireAuth();
+    } catch (err) {
+      reply.code(401).send({ error: `auth: ${(err as Error).message}` });
+      return;
     }
-    if (username === "admin" && password === expected) {
-      const token = app.jwt.sign({ sub: username, role: "admin" }, { expiresIn: "8h" });
-      return { token };
+    if (!isAdminEmail(user.email)) {
+      reply.code(403).send({ error: "admin only" });
+      return;
     }
-    return reply.status(401).send({ error: true, message: "Invalid credentials", statusCode: 401 });
   });
-
-  // Everything below this hook requires a valid JWT.
-  app.addHook("preHandler", authenticate);
 
   // GET /api/admin/prop-accuracy — rolling player-prop calibration
   // summary. Reads PlayerPropPrediction rows reconciled in the last
@@ -664,9 +665,6 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
   // Optional ?lookbackHours=N tailors the window.
   app.get<{ Querystring: { lookbackHours?: string } }>(
     "/scraper-health",
-    {
-      preHandler: authenticate,
-    },
     async (request) => {
       const lookbackHours = Math.min(
         Math.max(1, parseInt(request.query.lookbackHours ?? "24", 10) || 24),

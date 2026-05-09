@@ -2933,7 +2933,27 @@ function SportsbookCompare({
               const sProj = projsByStat.get(stat);
               if (!sProj) continue;
               const market = STAT_TO_MARKET[stat];
-              const sLines = standardLines.filter((l) => l.market === market);
+              let sLines = standardLines.filter((l) => l.market === market);
+              // Underdog/PrizePicks resilience: when no live line is
+              // available for this stat (upstream blocked, rate-limited,
+              // or all sources timed out), fall back to the LOCKED
+              // pregame bookLine that was captured on the projection
+              // at first-analysis time. Without this, every player on
+              // every stat was filtered out the moment Underdog went
+              // down — leaving the matchup tab visibly empty. Shows
+              // the user the model's edge against the most recent
+              // line we ever captured rather than nothing.
+              if (sLines.length === 0 && sProj.bookLine?.value != null) {
+                sLines = [
+                  {
+                    book: sProj.bookLine.book,
+                    market,
+                    line: sProj.bookLine.value,
+                    playerName: p.name,
+                    fetchedAt: sProj.bookLine.capturedAt,
+                  } as BookLine,
+                ];
+              }
               if (sLines.length === 0) continue;
               const best = pickBestValueClient(sProj.mid, sLines);
               if (!best) continue;

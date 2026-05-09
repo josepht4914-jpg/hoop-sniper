@@ -630,7 +630,8 @@ export async function gamesRoutes(app: FastifyInstance): Promise<void> {
 
   // GET /api/games/:id/lines — fetch live sportsbook lines (PrizePicks for
   // player props, OddsAPI for spread/total/h2h if ODDS_API_KEY is set).
-  // Cached for 90s to stay under the OddsAPI free-tier rate limit.
+  // Cached for 6 hours to keep us under upstream rate limits and to
+  // survive Underdog/PrizePicks outages (see stale-while-error path).
   app.get("/:id/lines", async (req) => {
     const { id } = req.params as { id: string };
     const { refresh } = req.query as { refresh?: string };
@@ -639,6 +640,26 @@ export async function gamesRoutes(app: FastifyInstance): Promise<void> {
       return { data: cached.data, cached: true };
     }
     const data = await getLinesForGame(id);
+    // Stale-while-error: when the fresh fetch returns nothing useful
+    // (Underdog rate-limited / down, all sources failed → empty
+    // playerProps), prefer the last-good cached entry over caching
+    // the empty result. Without this, an outage would flip every
+    // game's cache to {} and the matchup page would show no player
+    // props for hours even after upstream recovered.
+    const hasPlayerProps =
+      data &&
+      typeof data === "object" &&
+      "playerProps" in data &&
+      Object.keys((data as { playerProps?: Record<string, unknown> }).playerProps ?? {}).length > 0;
+    if (hasPlayerProps) {
+      linesCache.set(id, { fetchedAt: Date.now(), data });
+      return { data, cached: false };
+    }
+    if (cached) {
+      return { data: cached.data, cached: true, stale: true };
+    }
+    // No prior cache to fall back on — return whatever the fresh fetch
+    // produced (may have spread/total even with empty playerProps).
     if (data) linesCache.set(id, { fetchedAt: Date.now(), data });
     return { data, cached: false };
   });

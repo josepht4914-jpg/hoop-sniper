@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useAuth } from "@clerk/clerk-react";
 import { DocumentHead } from "../components/DocumentHead";
 
 // Cross-origin API base. In production VITE_API_URL points at the Azure
@@ -79,10 +80,15 @@ interface ResultRow {
 }
 
 export function AdminPage() {
-  const [token, setToken] = useState<string>(() => localStorage.getItem("adminToken") ?? "");
-  const [username, setUsername] = useState("admin");
-  const [password, setPassword] = useState("");
-  const [loginError, setLoginError] = useState("");
+  // Admin auth (May 2026): we used to mint a separate 8-hour admin JWT
+  // via POST /api/admin/login (username + ADMIN_PASSWORD env var).
+  // Now the backend gates admin routes on Clerk auth + ADMIN_EMAILS
+  // allowlist directly — the frontend just attaches the user's normal
+  // Clerk session token. AdminRouteGuard in App.tsx ensures only
+  // admin emails ever render this page; the backend independently
+  // enforces the allowlist so the gate isn't only client-side.
+  const { getToken } = useAuth();
+  const [token, setToken] = useState<string>("");
 
   const [rows, setRows] = useState<ResultRow[]>([]);
   const [loading, setLoading] = useState(false);
@@ -90,36 +96,28 @@ export function AdminPage() {
   const [days, setDays] = useState(7);
   const [error, setError] = useState("");
 
+  // Fetch a fresh Clerk JWT on mount, then refresh every 50s to stay
+  // ahead of the ~60s Clerk token TTL. Without periodic refresh, an
+  // admin who left this tab open for a minute would see every action
+  // (Reload, Pull box scores, Refresh experts) start 401-ing.
+  useEffect(() => {
+    let cancelled = false;
+    const refresh = async () => {
+      const t = await getToken().catch(() => null);
+      if (!cancelled && t) setToken(t);
+    };
+    void refresh();
+    const id = setInterval(() => void refresh(), 50_000);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [getToken]);
+
   useEffect(() => {
     if (token) loadResults(token, days);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
-
-  async function handleLogin() {
-    setLoginError("");
-    try {
-      const res = await fetch(`${API_BASE}/api/admin/login`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username, password }),
-      });
-      if (!res.ok) {
-        setLoginError("Invalid credentials");
-        return;
-      }
-      const data = (await res.json()) as { token: string };
-      setToken(data.token);
-      localStorage.setItem("adminToken", data.token);
-    } catch {
-      setLoginError("Login failed");
-    }
-  }
-
-  function logout() {
-    setToken("");
-    localStorage.removeItem("adminToken");
-    setRows([]);
-  }
 
   async function loadResults(authToken: string, windowDays: number) {
     setLoading(true);
@@ -128,8 +126,17 @@ export function AdminPage() {
       const res = await fetch(`${API_BASE}/api/admin/results?days=${windowDays}`, {
         headers: { Authorization: `Bearer ${authToken}` },
       });
-      if (res.status === 401) {
-        logout();
+      if (res.status === 401 || res.status === 403) {
+        // 401 = Clerk session expired (token refresh useEffect should
+        // have caught it; if it's 401 the session is genuinely gone).
+        // 403 = signed in but email is not on ADMIN_EMAILS allowlist.
+        // Either way, surface an explicit error rather than silently
+        // emptying the page like the legacy `logout()` flow did.
+        setError(
+          res.status === 401
+            ? "Your session expired. Refresh the page to sign back in."
+            : "Your account is not on the admin allowlist.",
+        );
         return;
       }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -196,50 +203,14 @@ export function AdminPage() {
   }
 
   if (!token) {
+    // Brief loading state while Clerk mints the JWT. Should resolve in
+    // <300ms — AdminRouteGuard already verified the user is signed in
+    // and on the admin allowlist before rendering this page, so the
+    // token fetch is just paperwork.
     return (
-      <div style={{ maxWidth: 380, margin: "60px auto" }}>
-        <DocumentHead title="Admin Login" noIndex />
-        <h1 style={{ marginBottom: "1rem", color: "var(--text-primary)" }}>Admin Login</h1>
-        <form
-          style={{ display: "flex", flexDirection: "column", gap: "0.75rem" }}
-          onSubmit={(e) => {
-            e.preventDefault();
-            handleLogin();
-          }}
-        >
-          <label className="lfg-eyebrow" htmlFor="admin-username">
-            Username
-          </label>
-          <input
-            id="admin-username"
-            type="text"
-            placeholder="Username"
-            value={username}
-            autoComplete="username"
-            onChange={(e) => setUsername(e.target.value)}
-            className="lfg-input"
-          />
-          <label className="lfg-eyebrow" htmlFor="admin-password">
-            Password
-          </label>
-          <input
-            id="admin-password"
-            type="password"
-            placeholder="Password"
-            value={password}
-            autoComplete="current-password"
-            onChange={(e) => setPassword(e.target.value)}
-            className="lfg-input"
-          />
-          <button type="submit" className="lfg-btn lfg-btn--primary">
-            Login
-          </button>
-          {loginError && (
-            <div className="lfg-error-banner" role="alert" aria-live="polite">
-              {loginError}
-            </div>
-          )}
-        </form>
+      <div style={{ maxWidth: 380, margin: "60px auto", textAlign: "center" }}>
+        <DocumentHead title="Admin" noIndex />
+        <p style={{ color: "var(--text-muted)" }}>Authenticating…</p>
       </div>
     );
   }
@@ -301,9 +272,8 @@ export function AdminPage() {
           >
             ↻ Refresh experts
           </button>
-          <button type="button" onClick={logout} className="lfg-btn lfg-btn--ghost lfg-btn--sm">
-            Logout
-          </button>
+          {/* Logout removed (May 2026): admin auth now flows through
+              Clerk; sign out via the UserButton in the top nav. */}
         </div>
       </header>
 
