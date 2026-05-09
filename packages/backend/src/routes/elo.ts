@@ -6,6 +6,27 @@ import { ingestNbaSchedule } from "../services/ingest/nbaStats";
 import { ingestNbaAdvancedStats } from "../services/ingest/nbaAdvancedStats";
 import { isAdminEmail } from "../services/auth/admin";
 
+// In-memory cache for /api/elo/:teamId/history responses.
+//
+// History route is the slowest in the ELO surface: 2-4 prisma queries
+// + an ESPN scoreboard scrape per unique date. On cold Azure App Service
+// + Neon, the first hit can push 15-25s. Subsequent hits in the same
+// 5-min window can be served from this map in <5ms.
+//
+// Invalidation: ELO history only changes when a new game finalizes,
+// which happens at most a few times an hour. A 5-min TTL is safe —
+// users won't see a meaningful staleness window.
+//
+// Map keys include the season + limit query params so different
+// requests don't collide. Sized small (~30 teams × handful of variants);
+// no manual eviction needed beyond TTL expiry.
+type EloHistoryCacheEntry = {
+  expiresAt: number;
+  payload: unknown;
+};
+const eloHistoryCache = new Map<string, EloHistoryCacheEntry>();
+const ELO_HISTORY_TTL_MS = 5 * 60_000;
+
 export async function eloRoutes(app: FastifyInstance): Promise<void> {
   // GET /api/elo — all teams with current rating + trend (delta over last 5 EloHistory rows)
   //
@@ -71,6 +92,18 @@ export async function eloRoutes(app: FastifyInstance): Promise<void> {
   app.get("/:teamId/history", async (req, reply) => {
     const { teamId } = req.params as { teamId: string };
     const { season, limit } = (req.query ?? {}) as { season?: string; limit?: string };
+
+    // In-memory cache check — 5-min TTL. If the same team's history was
+    // computed recently, return it instantly (~5ms vs 15-25s cold).
+    // Browser-level Cache-Control header below adds an additional layer
+    // so the request never even reaches the server on the warm path.
+    const cacheKey = `${teamId}|s=${season ?? ""}|l=${limit ?? ""}`;
+    const cached = eloHistoryCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      reply.header("Cache-Control", "public, max-age=300");
+      reply.header("X-Cache", "HIT");
+      return cached.payload;
+    }
 
     // May 2026 audit: parallelize the team + rating lookups (independent
     // queries) and wrap each in withRetry. Team is small + cached; rating
@@ -200,7 +233,7 @@ export async function eloRoutes(app: FastifyInstance): Promise<void> {
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
 
-    return {
+    const payload = {
       data: {
         team: { id: team.id, name: team.name, abbreviation: team.abbreviation },
         currentRating: rating?.rating ?? null,
@@ -208,6 +241,17 @@ export async function eloRoutes(app: FastifyInstance): Promise<void> {
         history: decorated,
       },
     };
+    // Stash in in-memory cache (5-min TTL) and tell the browser to
+    // also cache for 5 min via Cache-Control. So the second click on
+    // the same team in a session = instant from browser cache; even
+    // a hard-refresh hits the in-memory hot path on the server.
+    eloHistoryCache.set(cacheKey, {
+      expiresAt: Date.now() + ELO_HISTORY_TTL_MS,
+      payload,
+    });
+    reply.header("Cache-Control", "public, max-age=300");
+    reply.header("X-Cache", "MISS");
+    return payload;
   });
 
   // Admin gate for the mutation routes below. Audit (May 2026) found

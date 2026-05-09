@@ -287,6 +287,18 @@ export async function gamesRoutes(app: FastifyInstance): Promise<void> {
     return payload;
   });
 
+  // Single-flight protection (May 2026): when multiple users hit the
+  // same `/:id/matchup` URL on a cold cache, all of them used to
+  // independently call `analyzeMatchup` (which fans out to Gemini /
+  // Claude generation + sportsbook scrapers). Each redundant call
+  // burned API quota AND hit upstream rate limits. Now: keep an
+  // in-memory map of in-flight regen promises keyed by gameId. Second
+  // request on the same gameId during a regen awaits the same promise
+  // — one analysis runs, all waiters get the result. Map entry is
+  // deleted in the .finally() so subsequent regens (after cache
+  // invalidation) can re-trigger.
+  const matchupRegenInFlight = new Map<string, Promise<unknown>>();
+
   // GET /api/games/:id/matchup — full matchup analysis (refresh=1 to regenerate)
   // Response includes game metadata (teams, date, scores) so the frontend
   // can build a proper header without a separate round-trip.
@@ -421,62 +433,82 @@ export async function gamesRoutes(app: FastifyInstance): Promise<void> {
       }
     }
 
-    const report = await analyzeMatchup(prisma, id);
-    const toJson = (v: unknown): Prisma.InputJsonValue =>
-      v as unknown as Prisma.InputJsonValue;
-    const saved = await prisma.matchupAnalysis.upsert({
-      where: { gameId: id },
-      create: {
-        gameId: id,
-        homeMismatchScore: report.homeMismatchScore,
-        awayMismatchScore: report.awayMismatchScore,
-        homeOffenseTendencies: toJson(report.homeTendencies.offense),
-        awayOffenseTendencies: toJson(report.awayTendencies.offense),
-        homeDefenseTendencies: toJson(report.homeTendencies.defense),
-        awayDefenseTendencies: toJson(report.awayTendencies.defense),
-        injuryAdjustedNotes: report.injuryAdjustedNotes,
-        summary: report.summary,
-        playerProjections: toJson(report.playerProjections),
-        modelProjection: toJson(report.modelProjection),
-      },
-      update: {
-        homeMismatchScore: report.homeMismatchScore,
-        awayMismatchScore: report.awayMismatchScore,
-        homeOffenseTendencies: toJson(report.homeTendencies.offense),
-        awayOffenseTendencies: toJson(report.awayTendencies.offense),
-        homeDefenseTendencies: toJson(report.homeTendencies.defense),
-        awayDefenseTendencies: toJson(report.awayTendencies.defense),
-        injuryAdjustedNotes: report.injuryAdjustedNotes,
-        summary: report.summary,
-        playerProjections: toJson(report.playerProjections),
-        modelProjection: toJson(report.modelProjection),
-      },
-    });
+    // Single-flight: dedupe concurrent regens for the same gameId.
+    // If another request kicked off a regen for this gameId already,
+    // we await the same promise instead of starting our own.
+    let inFlight = matchupRegenInFlight.get(id) as
+      | Promise<{
+          data: Record<string, unknown>;
+          cached: boolean;
+        }>
+      | undefined;
+    if (!inFlight) {
+      inFlight = (async () => {
+        const report = await analyzeMatchup(prisma, id);
+        const toJson = (v: unknown): Prisma.InputJsonValue =>
+          v as unknown as Prisma.InputJsonValue;
+        const saved = await prisma.matchupAnalysis.upsert({
+          where: { gameId: id },
+          create: {
+            gameId: id,
+            homeMismatchScore: report.homeMismatchScore,
+            awayMismatchScore: report.awayMismatchScore,
+            homeOffenseTendencies: toJson(report.homeTendencies.offense),
+            awayOffenseTendencies: toJson(report.awayTendencies.offense),
+            homeDefenseTendencies: toJson(report.homeTendencies.defense),
+            awayDefenseTendencies: toJson(report.awayTendencies.defense),
+            injuryAdjustedNotes: report.injuryAdjustedNotes,
+            summary: report.summary,
+            playerProjections: toJson(report.playerProjections),
+            modelProjection: toJson(report.modelProjection),
+          },
+          update: {
+            homeMismatchScore: report.homeMismatchScore,
+            awayMismatchScore: report.awayMismatchScore,
+            homeOffenseTendencies: toJson(report.homeTendencies.offense),
+            awayOffenseTendencies: toJson(report.awayTendencies.offense),
+            homeDefenseTendencies: toJson(report.homeTendencies.defense),
+            awayDefenseTendencies: toJson(report.awayTendencies.defense),
+            injuryAdjustedNotes: report.injuryAdjustedNotes,
+            summary: report.summary,
+            playerProjections: toJson(report.playerProjections),
+            modelProjection: toJson(report.modelProjection),
+          },
+        });
 
-    // Same cascade as the background prewarm path — kick off long-
-    // form analysis pre-generation for the top edges in this game so
-    // when the user opens any pick's dropdown, the prose is already
-    // in cache. Fire-and-forget so the matchup endpoint still
-    // returns immediately.
-    void prewarmGameAnalysisCache(id, { force: true })
-      .then((r) =>
-        // eslint-disable-next-line no-console
-        console.log(
-          `[prewarm-analysis] ${id}: warmed ${r.warmed}/${r.scanned} (skipped ${r.skipped})`,
-        ),
-      )
-      .catch((e) => {
-        // eslint-disable-next-line no-console
-        console.warn(
-          `[prewarm-analysis] ${id} failed:`,
-          (e as Error).message,
-        );
+        // Same cascade as the background prewarm path — kick off long-
+        // form analysis pre-generation for the top edges in this game so
+        // when the user opens any pick's dropdown, the prose is already
+        // in cache. Fire-and-forget so the matchup endpoint still
+        // returns immediately.
+        void prewarmGameAnalysisCache(id, { force: true })
+          .then((r) =>
+            // eslint-disable-next-line no-console
+            console.log(
+              `[prewarm-analysis] ${id}: warmed ${r.warmed}/${r.scanned} (skipped ${r.skipped})`,
+            ),
+          )
+          .catch((e) => {
+            // eslint-disable-next-line no-console
+            console.warn(
+              `[prewarm-analysis] ${id} failed:`,
+              (e as Error).message,
+            );
+          });
+
+        return {
+          data: { ...saved, report, modelProjection: report.modelProjection, game: gameMeta },
+          cached: false,
+        };
+      })().finally(() => {
+        // Clear the in-flight slot AFTER the promise resolves/rejects
+        // so the next regen request (post cache-invalidation) creates
+        // a fresh promise.
+        matchupRegenInFlight.delete(id);
       });
-
-    return {
-      data: { ...saved, report, modelProjection: report.modelProjection, game: gameMeta },
-      cached: false,
-    };
+      matchupRegenInFlight.set(id, inFlight);
+    }
+    return inFlight;
   });
 
   // GET /api/games/calibration — model accuracy stats over recent reconciled
