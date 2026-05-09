@@ -141,21 +141,28 @@ function hasRefreshFlag(path: string): boolean {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  // Global 30s timeout per request. Without this, a wedged Azure
+  // Global 45s timeout per request. Without this, a wedged Azure
   // backend (Prisma pool exhausted, network blip) hangs ANY page
-  // (player detail, ELO, matchups) indefinitely with no error. 30s
-  // covers Azure B1 cold-start (5-30s) plus normal requests by a
-  // wide margin. The caller can override via `init.signal` for
-  // longer-running endpoints (none today).
+  // (player detail, ELO, matchups) indefinitely with no error.
+  //
+  // Why 45s instead of 30s (May 2026 audit): the original 30s budget
+  // was tuned for warm Azure B1 (~500ms typical) plus a single 5-30s
+  // cold-start tax. In practice the worst-case stack — App Service
+  // worker wake (5-15s) + Postgres connection pool re-establishment
+  // (1-3s) + serial queries (200-500ms × 2) — could push 30s on a
+  // double-cold scenario, producing the recurring "signal timed out"
+  // on /elo. 45s adds 15s of headroom without making the bad-case
+  // user wait noticeably longer (they'd already be staring at a
+  // spinner). Caller can override via `init.signal` if needed.
   const timeoutSignal =
     typeof AbortSignal !== "undefined" && "timeout" in AbortSignal
       ? // Modern browsers (Chrome 103+, Firefox 100+, Safari 16+).
         // Falls back below for older user agents.
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        (AbortSignal as any).timeout(30_000)
+        (AbortSignal as any).timeout(45_000)
       : (() => {
           const c = new AbortController();
-          setTimeout(() => c.abort(), 30_000);
+          setTimeout(() => c.abort(), 45_000);
           return c.signal;
         })();
 

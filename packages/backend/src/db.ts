@@ -1,23 +1,27 @@
 import { PrismaClient, Prisma } from "@prisma/client";
 
-// Neon serverless Postgres auto-suspends compute after ~5 minutes of
-// inactivity to save resources. The first query after suspend has to
-// wait for the compute to wake up, which can take 1-3 seconds. If the
-// driver's default connection timeout fires before the wake completes,
-// Prisma throws P1001 "Can't reach database server" — exactly what
-// production has been hitting on /api/games/upcoming.
+// Transient-error retry layer for Postgres connections.
 //
-// Two-part defense:
-//   1. The PrismaClient is configured with connection pooling and
-//      a longer connect timeout via the connection string. The
-//      production DATABASE_URL should include `-pooler` and
-//      `connect_timeout=30` for Neon. Without those tweaks, even
-//      this retry wrapper can't fully mask the cold start.
-//   2. The `withRetry` helper wraps prisma calls and auto-retries
-//      on the specific error codes Neon emits during a cold start.
-//      Three attempts with exponential backoff is enough to cover a
-//      typical 2-3 second wake; longer than that means the database
-//      is genuinely unreachable and we should fail fast.
+// History: when production ran on Neon serverless Postgres, compute
+// auto-suspended after ~5 minutes of inactivity. The first query
+// after suspend had to wait 1-3 seconds for compute to wake up; if
+// Prisma's connection timeout fired first, it threw P1001 "Can't
+// reach database server" and a paying user saw a 500. The
+// `withRetry` helper below was added to absorb that.
+//
+// Post-migration to Azure Database for PostgreSQL Flexible Server
+// (May 2026) the DB no longer auto-suspends, so P1001 from cold
+// start is no longer the dominant failure mode. The retry layer
+// stays useful for OTHER transient cases:
+//   - App Service worker scaling/restart (closed connections)
+//   - Azure maintenance windows (~5-15 min, periodic)
+//   - Pool exhaustion under burst traffic (P2024)
+//   - Network blips between App Service and the DB tier
+//
+// Connection string requirements:
+//   - Azure Flexible Server: include `?sslmode=require`
+//   - Local docker: no extra params needed
+//   - (legacy) Neon: include `-pooler` host suffix and `connect_timeout=30`
 const prisma = new PrismaClient({
   log: process.env.NODE_ENV === "development" ? ["query", "warn", "error"] : ["warn", "error"],
 });
@@ -27,11 +31,11 @@ const prisma = new PrismaClient({
 // because the request hasn't been processed by the DB at all — it
 // failed at the connection layer.
 const TRANSIENT_ERROR_CODES = new Set([
-  "P1001", // Can't reach database server (Neon cold start)
+  "P1001", // Can't reach database server (cold start, network blip)
   "P1002", // The database server was reached but timed out
   "P1008", // Operations timed out
-  "P1017", // Server has closed the connection
-  "P2024", // Timed out fetching a new connection from the pool
+  "P1017", // Server has closed the connection (App Service worker restart, Azure maintenance)
+  "P2024", // Timed out fetching a new connection from the pool (burst load)
 ]);
 
 function isTransientPrismaError(err: unknown): boolean {

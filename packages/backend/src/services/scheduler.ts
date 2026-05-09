@@ -6,6 +6,7 @@
 // Overlapping runs are skipped via in-flight flags.
 
 import { PrismaClient } from "@prisma/client";
+import { withRetry } from "../db";
 import { ingestNbaInjuries } from "./ingest/nbaInjuries";
 import { ingestNbaSchedule } from "./ingest/nbaStats";
 import { backfillMissingPlayByPlay } from "./ingest/nbaPlayByPlay";
@@ -144,6 +145,51 @@ export function startScheduler(
     cancels.push(() => clearInterval(h));
   }
 
+  // STARTUP RECOVERY SWEEP (May 2026 audit) — addresses the symptom
+  // where games finalizing during a worker-hibernation window never
+  // got ingested, because all in-process timers freeze when Azure App
+  // Service hibernates a worker and only resume after the next request
+  // wakes the worker.
+  //
+  // On every worker boot, we run a wider-window catch-up that
+  // duplicates what the hourly cron does but with a 14-day data window
+  // for player game logs and defender matchups. Idempotent — only
+  // writes rows that don't exist. Cheap on the warm path (~5-10s when
+  // there's no backlog).
+  //
+  // This runs ONCE per worker lifetime, on top of (not replacing) the
+  // hourly cron. Belt + suspenders.
+  void (async () => {
+    try {
+      logger?.info?.({ scheduler: "startupRecovery", action: "begin" });
+      const t0 = Date.now();
+      const sched = await withRetry(() => ingestNbaSchedule()).catch((err) => ({
+        error: (err as Error).message,
+      }));
+      const elo = await runEloBackfill(prisma).catch((err) => ({
+        error: (err as Error).message,
+      }));
+      const since = new Date(Date.now() - 14 * 86_400_000);
+      const logs = await ingestPlayerGameLogs({ dateFrom: since }).catch((err) => ({
+        error: (err as Error).message,
+      }));
+      const matchups = await ingestPlayerDefenderMatchups({ dateFrom: since }).catch((err) => ({
+        error: (err as Error).message,
+      }));
+      logger?.info?.({
+        scheduler: "startupRecovery",
+        action: "done",
+        durationMs: Date.now() - t0,
+        sched,
+        elo,
+        gameLogs: logs,
+        matchups,
+      });
+    } catch (err) {
+      logger?.error?.({ scheduler: "startupRecovery", err: (err as Error).message });
+    }
+  })();
+
   if (eloMs > 0) {
     // Re-ingest NBA schedule (picks up new finals), refresh play-by-play,
     // recompute ELO, reconcile predictions, and pull NBA.com advanced +
@@ -171,19 +217,30 @@ export function startScheduler(
       flags.eloInFlightGen++;
       const myGen = flags.eloInFlightGen;
       try {
-        const ingest = await ingestNbaSchedule();
+        // May 2026 audit: each phase now has its own try/catch so a
+        // single transient failure (NBA CDN blip, DB cold-start, BBR
+        // scrape error) doesn't cascade into skipping every later
+        // phase for an entire hour. Each error is logged and the
+        // pipeline continues with the next step.
+        const ingest = await withRetry(() => ingestNbaSchedule()).catch((err) => ({
+          error: (err as Error).message,
+        }));
         // After schedule update, fetch play-by-play for any newly-completed
         // games that don't have shots yet. Caps at 25 per tick so a cold DB
         // catches up over the next few hourly runs instead of one long blast.
         const pbp = await backfillMissingPlayByPlay(prisma, {
           maxGames: 25,
           logger: logger as { info?: (...a: unknown[]) => void; warn?: (...a: unknown[]) => void } | undefined,
-        });
-        const elo = await runEloBackfill(prisma);
+        }).catch((err) => ({ error: (err as Error).message }));
+        const elo = await runEloBackfill(prisma).catch((err) => ({
+          error: (err as Error).message,
+        }));
         // Reconcile predictions: any games that finished since the last
         // tick get their actuals recorded so the next analyzer run picks
         // up the new calibration sample.
-        const calibrated = await reconcilePredictions(prisma);
+        const calibrated = await reconcilePredictions(prisma).catch((err) => ({
+          error: (err as Error).message,
+        }));
         // Reconcile per-player prop predictions too — same idea but at
         // the (player, stat) granularity. Reads PlayerGameLog for any
         // unreconciled snapshot whose game has finished, stamps the
@@ -388,7 +445,14 @@ export function startScheduler(
       const myScoreGen = flags.scoreFastInFlightGen;
       // Adaptive: are we in "game hours" (any unfinished game within
       // ±4h of now — covers upcoming, in-progress, and just-ended)?
-      const inGameWindow = await anyGameAroundNow(prisma, 4).catch(() => false);
+      //
+      // Fail-OPEN (May 2026 audit): the prior `.catch(() => false)`
+      // defaulted to "no game window" on any DB error, which silently
+      // skipped ingestion — exactly the case we need to ingest IN.
+      // Now: on persistent error, default to TRUE so we still attempt
+      // the schedule fetch (NBA CDN call doesn't depend on our DB).
+      // Worst case: a few extra idle-period CDN calls, no user impact.
+      const inGameWindow = await withRetry(() => anyGameAroundNow(prisma, 4)).catch(() => true);
       if (!inGameWindow) {
         scoreIdleCounter++;
         if (scoreIdleCounter < SCORE_IDLE_SKIP) {
@@ -400,7 +464,10 @@ export function startScheduler(
       }
       scoreIdleCounter = 0;
       try {
-        const r = await ingestNbaSchedule();
+        // ingestNbaSchedule does an NBA CDN fetch then prisma upserts.
+        // Wrap so a single transient connection blip doesn't kill the
+        // whole tick.
+        const r = await withRetry(() => ingestNbaSchedule());
         logger?.info?.({ scheduler: "scoreFastPoll", ...r });
         // Post-final catch-up sweep (May 2026): when scoreFastPoll
         // ingests a final score for a game that just ended, the
@@ -419,13 +486,15 @@ export function startScheduler(
         // played any of the freshly-ELO'd recent games. Lazy regen
         // happens on next user request OR via the prewarm sweeper.
         // Sweep runs at most once per scoreFastPoll tick (~5 min).
-        const eloBacklog = await prisma.game.count({
-          where: {
-            homeScore: { not: null },
-            awayScore: { not: null },
-            eloHistory: { none: {} },
-          },
-        });
+        const eloBacklog = await withRetry(() =>
+          prisma.game.count({
+            where: {
+              homeScore: { not: null },
+              awayScore: { not: null },
+              eloHistory: { none: {} },
+            },
+          }),
+        );
         if (eloBacklog > 0) {
           logger?.info?.({ scheduler: "scoreFastPoll", eloBacklog, action: "running incremental ELO catch-up" });
           const eloResult = await runEloBackfill(prisma).catch((err) => ({
@@ -577,13 +646,15 @@ export function startScheduler(
 async function anyGameWithinHours(prisma: PrismaClient, hours: number): Promise<boolean> {
   const now = new Date();
   const horizon = new Date(now.getTime() + hours * 3600 * 1000);
-  const g = await prisma.game.findFirst({
-    where: {
-      date: { gte: now, lte: horizon },
-      homeScore: null,
-    },
-    select: { id: true },
-  });
+  const g = await withRetry(() =>
+    prisma.game.findFirst({
+      where: {
+        date: { gte: now, lte: horizon },
+        homeScore: null,
+      },
+      select: { id: true },
+    }),
+  );
   return g !== null;
 }
 
@@ -596,13 +667,15 @@ async function anyGameAroundNow(prisma: PrismaClient, hours: number): Promise<bo
   const now = new Date();
   const earliest = new Date(now.getTime() - hours * 3600 * 1000);
   const horizon = new Date(now.getTime() + hours * 3600 * 1000);
-  const g = await prisma.game.findFirst({
-    where: {
-      date: { gte: earliest, lte: horizon },
-      homeScore: null,
-    },
-    select: { id: true },
-  });
+  const g = await withRetry(() =>
+    prisma.game.findFirst({
+      where: {
+        date: { gte: earliest, lte: horizon },
+        homeScore: null,
+      },
+      select: { id: true },
+    }),
+  );
   return g !== null;
 }
 

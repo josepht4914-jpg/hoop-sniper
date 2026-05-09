@@ -16,6 +16,7 @@ import { picksRoutes } from "./routes/picks";
 import { subscriberRoutes } from "./routes/subscribers";
 import { billingRoutes } from "./routes/billing";
 import { feedbackRoutes } from "./routes/feedback";
+import prisma, { withRetry } from "./db";
 import { registerClerkAuth } from "./services/auth/clerk";
 import {
   initSentry,
@@ -280,8 +281,35 @@ export function buildServer(): FastifyInstance {
   // is not set.
   registerSentryErrorReporting(app);
 
-  // Health check
-  app.get("/api/health", async () => ({ status: "ok", timestamp: new Date().toISOString() }));
+  // Health check.
+  //
+  // Two purposes (May 2026 audit):
+  //   1. App Service / load-balancer probe: 200 = healthy, 5xx = unhealthy.
+  //   2. Pool-warm-up endpoint: the frontend pings this on app boot so
+  //      the Prisma connection pool wakes BEFORE the user clicks into
+  //      a route like /api/elo. Without this, the first user-facing
+  //      request after worker idle paid the full cold-start tax,
+  //      which was the dominant source of "signal timed out" symptoms.
+  //
+  // We run a trivial `SELECT 1` so the route exercises the DB
+  // round-trip rather than just confirming the process is alive.
+  // Wrapped in withRetry to absorb the very cold-start case it's
+  // meant to warm — without retry, the first health ping after a
+  // long idle could fail with P1001 and defeat the warm-up.
+  app.get("/api/health", async (_req, reply) => {
+    try {
+      await withRetry(() => prisma.$queryRaw`SELECT 1`);
+      return { status: "ok", db: "ok", timestamp: new Date().toISOString() };
+    } catch (err) {
+      reply.code(503);
+      return {
+        status: "degraded",
+        db: "error",
+        error: (err as Error).message,
+        timestamp: new Date().toISOString(),
+      };
+    }
+  });
 
   // Public routes
   app.register(playerRoutes, { prefix: "/api/players" });
