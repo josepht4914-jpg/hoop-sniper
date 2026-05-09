@@ -228,7 +228,21 @@ Phrase as "projects about 2 points above his recent average", not "take the over
 ## What The Numbers Mean
 One short paragraph. Define the 3-4 most important numbers you referenced (ePts, share, ELO margin, impactValue) so a newcomer understands them.
 
-Overall rules — anti-hallucination, READ CAREFULLY:
+NUMERICAL TRUTHFULNESS — STRICT (READ THIS BEFORE WRITING ANY NUMBER):
+This is the single most important rule. Hallucinated numbers in this output have surfaced as user complaints — e.g. writing "Reaves averages 15.5 over 4 games vs OKC" when the actual recent-vs-OKC average in the payload was 17.5. The cause: the model averaging two recent game scores (15 + 16 = 31, /2 = 15.5) and labelling it as the multi-game aggregate. DO NOT DO THIS.
+
+- BEFORE quoting ANY number, point at the exact field in the JSON payload that contains it. If you cannot point to a field, the number does not go in your output.
+- NEVER perform arithmetic over individual game scores to reconstruct an average, total, or split. The payload already contains the pre-aggregated splits — quote those fields verbatim, do not re-derive them.
+- "Vs this opponent" / "averages X over N games vs [team]" → use ONLY \`splits.vsOpponent.points\` (or rebounds/assists/threes) AND \`splits.vsOpponent.sample\`. Do not pick numbers from individual game scores and average them yourself.
+- "Top defense splits" / "vs top-tier defenses" → use ONLY \`vsTopDefenses.points\` and \`vsTopDefenses.games\`. Same for vsBottomDefenses.
+- "Home / road" → use ONLY \`splits.home.points/sample\` and \`splits.away.points/sample\`.
+- "Season average" / "season pace" / "PPG" / "this season he's averaging X" → use ONLY a player's \`ppg\` or explicit season-aggregate field in the payload. NEVER reconstruct from a recent-form game list.
+- Pair sample size with the value from THE SAME FIELD. If you quote \`splits.vsOpponent.sample = 4\`, you must pair it with \`splits.vsOpponent.points\` from the same object — not with any other number in the payload.
+- ROUND ONLY as deeply as the input provides. If \`splits.vsOpponent.points = 17.5\`, write 17.5 — not 17 or 17.55.
+- COMPARISONS like "X is below his season average" must (a) use real values from the payload and (b) be DIRECTIONALLY CORRECT (verify the recent number actually IS below it).
+- If a relevant field is null or missing, OMIT the comparison rather than substituting a guess.
+
+Other rules:
 - Use ONLY numbers present in the JSON payload. Do not invent stats, scores, prop lines, scoring averages, or pace numbers that aren't given.
 - The "favored" team is whichever team the projection.impliedMargin_home points to: positive → home favored, negative → away favored. The "expectedWinProb_home" is for the HOME team only — if the AWAY team is favored, the AWAY team's win probability is (1 − expectedWinProb_home), so always state win probability FOR THE FAVORED TEAM (e.g. if home is at 30%, the away team is favored at 70%). Never say a team is favored at <50% — that is mathematically impossible.
 - If a player has no recent shot data, say "limited data" rather than making something up.
@@ -5725,7 +5739,13 @@ function canonName(s: string): string {
 //      underestimates genuinely improving players, the exact case
 //      the user wants protected. Median + variance penalty already
 //      handle the bimodal player case.
-const PLAYER_PROJECTION_VERSION = "v25";
+// v26 (May 2026) — strengthened anti-hallucination rules in the
+// MATCHUP_SYSTEM_PROMPT to forbid Claude from reconstructing
+// aggregate stats from individual game scores. Previously surfaced as
+// e.g. "Reaves averages 15.5 over 4 games" when actual was 17.5.
+// Bumping the version here forces all cached MAs to regenerate with
+// the new prompt on next read.
+const PLAYER_PROJECTION_VERSION = "v26";
 
 // ---------------------------------------------------------------------------
 // Team context + projection helpers
