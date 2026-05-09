@@ -1024,6 +1024,13 @@ model DefenderShooterEffect {
   shrunkThreesDelta    Float    @map("shrunk_threes_delta")
   shrunkAstDelta       Float    @map("shrunk_ast_delta")
   samples              Float    // total partial possessions across season
+  // Distinct games where the pair actually matched up. Used at
+  // projection time to compute the realistic per-game share
+  // (partialPossessions / gamesObserved) instead of assuming the
+  // defender guarded the shooter for the whole game. Without this,
+  // every defender-effect factor was 6× too loud on average — see
+  // diagDsePairWeighting.ts for the dataset-wide audit.
+  gamesObserved        Int      @default(0) @map("games_observed")
   computedAt           DateTime @default(now()) @map("computed_at")
   defender             Player @relation("DefenderEffectDef",   fields: [defenderId], references: [id], onDelete: Cascade)
   shooter              Player @relation("DefenderEffectShoot", fields: [shooterId],  references: [id], onDelete: Cascade)

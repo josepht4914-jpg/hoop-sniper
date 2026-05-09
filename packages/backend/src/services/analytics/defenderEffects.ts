@@ -78,6 +78,14 @@ interface PairAggregate {
   threesAttempted: number;
   threesMade: number;
   assists: number;
+  // Distinct game IDs where this pair matched up (after garbage-time
+  // filter). Used at projection time to compute the realistic
+  // per-game share (partialPossessions / gamesObserved). Without
+  // this, every defender effect was scaled to the SHOOTER's full-
+  // game possessions (~60), but McDaniels-vs-Jokić-class pairs
+  // actually only match up for ~3-5 possessions per game due to
+  // switching, position differences, lineup rotations.
+  gameIds: Set<string>;
 }
 
 interface ShooterBaseline {
@@ -119,6 +127,7 @@ export async function recomputeDefenderEffects(
   // never overlapped during competitive minutes.
   const rows = await prisma.playerDefenderMatchup.findMany({
     select: {
+      gameId: true,
       defenderId: true,
       shooterId: true,
       partialPossessions: true,
@@ -214,6 +223,7 @@ export async function recomputeDefenderEffects(
       threesAttempted: 0,
       threesMade: 0,
       assists: 0,
+      gameIds: new Set<string>(),
     };
     p.partialPossessions += r.partialPossessions * w;
     p.fga += r.fga * w;
@@ -222,6 +232,7 @@ export async function recomputeDefenderEffects(
     p.threesAttempted += r.threesAttempted * w;
     p.threesMade += r.threesMade * w;
     p.assists += r.assists * w;
+    p.gameIds.add(r.gameId);
     byPair.set(pkey, p);
 
     const s = byShooter.get(r.shooterId) ?? {
@@ -293,6 +304,7 @@ export async function recomputeDefenderEffects(
     shrunkThreesDelta: number;
     shrunkAstDelta: number;
     samples: number;
+    gamesObserved: number;
   }> = [];
 
   for (const [, p] of byPair) {
@@ -370,6 +382,7 @@ export async function recomputeDefenderEffects(
       shrunkThreesDelta,
       shrunkAstDelta,
       samples: p.partialPossessions,
+      gamesObserved: p.gameIds.size,
     });
   }
 
@@ -409,9 +422,20 @@ export interface DefenderEffectLookup {
   // fallback (n mpg)") so users can tell when the chosen defender is a
   // rotation player vs a starter.
   fallbackMpg?: number;
-  // Shooter's expected possessions tonight (for converting per-100
-  // deltas to per-game). Caller multiplies delta × possessions / 100.
+  // Shooter's expected possessions tonight (mpg/48 × pace × 0.9 — the
+  // shooter's TOTAL personal possessions). Used by the position-
+  // fallback path which has no measured per-pair share, in conjunction
+  // with FALLBACK_MATCHUP_SHARE.
   expectedPossessions: number;
+  // Realistic per-game matchup share for THIS specific (defender,
+  // shooter) pair. Computed as totalPartialPossessions /
+  // gamesObserved during recomputeDefenderEffects. Replaces the prior
+  // assumption that the defender guards the shooter for the full
+  // game — that produced 6× over-weighting on average across the
+  // dataset (see diagDsePairWeighting.ts). 0 for position-fallback
+  // entries, which use FALLBACK_MATCHUP_SHARE × expectedPossessions
+  // as a heuristic instead.
+  avgPossessionsPerGame: number;
 }
 
 // Strong-match threshold — at this many partial possessions
@@ -615,6 +639,15 @@ export async function loadDefenderEffectForShooter(
     );
   }
 
+  // Realistic per-game matchup share — cornerstone of the May 2026
+  // weighting fix. partialPossessions is recency-weighted (so it's a
+  // float, not an integer poss-count), but the ratio to
+  // gamesObserved still gives a meaningful per-game expectation.
+  // Floor at 1 game to avoid divide-by-zero on legacy rows that
+  // pre-date the column.
+  const topAvgPerGame =
+    top.gamesObserved > 0 ? top.partialPossessions / top.gamesObserved : 0;
+
   // Blend check: if a second eligible defender has samples within
   // BLEND_RATIO of the top, blend their deltas weighted by samples.
   const second = eligible.length > 1 ? eligible[1] : null;
@@ -633,6 +666,11 @@ export async function loadDefenderEffectForShooter(
     const blendedAst =
       (top.shrunkAstDelta * top.samples + second.shrunkAstDelta * second.samples) /
       totalW;
+    // Blended share: sum of both defenders' per-game shares is the
+    // right answer because a blend represents BOTH guarding the
+    // shooter, so the combined exposure is additive.
+    const secondAvgPerGame =
+      second.gamesObserved > 0 ? second.partialPossessions / second.gamesObserved : 0;
     return {
       defenderId: top.defenderId,
       defenderName: `${top.defender.firstName} ${top.defender.lastName}`,
@@ -646,6 +684,7 @@ export async function loadDefenderEffectForShooter(
         samples: second.samples,
       },
       expectedPossessions,
+      avgPossessionsPerGame: topAvgPerGame + secondAvgPerGame,
     };
   }
 
@@ -660,6 +699,7 @@ export async function loadDefenderEffectForShooter(
       astDeltaPer100: top.shrunkAstDelta,
       source: "pair",
       expectedPossessions,
+      avgPossessionsPerGame: topAvgPerGame,
     };
   }
 
@@ -674,6 +714,7 @@ export async function loadDefenderEffectForShooter(
     astDeltaPer100: top.shrunkAstDelta,
     source: "pair",
     expectedPossessions,
+    avgPossessionsPerGame: topAvgPerGame,
   };
 }
 
@@ -828,6 +869,15 @@ async function positionLevelFallback(
   // Half the pair-level effect — fallback is less specific so we
   // don't apply the full delta.
   const SCALE = 0.5;
+  // Position-fallback path has no per-pair `gamesObserved` to draw
+  // from, so we estimate the matchup share from typical primary-
+  // defender data. Empirically (per diagDsePairWeighting.ts audit
+  // May 2026) primary same-position defenders cover ~25% of the
+  // shooter's possessions per game (Gobert-Jokic at 40-71% is the
+  // upper end; most starters cover their assigned shooter for
+  // 15-25%). 25% × 60 expected possessions ≈ 15 partial possessions
+  // per game, which is in the right ballpark.
+  const FALLBACK_MATCHUP_SHARE = 0.25;
   return {
     defenderId: best.defenderId,
     defenderName: best.name,
@@ -838,5 +888,6 @@ async function positionLevelFallback(
     source: "position-fallback",
     fallbackMpg: mpgFor(best),
     expectedPossessions,
+    avgPossessionsPerGame: expectedPossessions * FALLBACK_MATCHUP_SHARE,
   };
 }

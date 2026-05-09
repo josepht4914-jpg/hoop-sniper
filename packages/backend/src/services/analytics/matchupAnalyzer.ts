@@ -3840,12 +3840,25 @@ function applyDefenderEffectToProjections(
       ? Math.max(exposure, exposureToDefender(baseline, effect.defenderId))
       : exposure;
   const residualScale = Math.max(0, 1 - blendExposure);
-  // Per-100 → per-game conversion. expectedPossessions is the shooter's
-  // personal possessions for the night (mpg/48 × pace × 0.9), so a
-  // typical starter gets ~55–65 personal possessions and the per-100
-  // delta scales DOWN by that fraction. Then × residualScale to remove
-  // the portion already encoded in the baseline.
-  const scale = (effect.expectedPossessions / 100) * residualScale;
+  // Per-100 → per-game conversion (May 2026 weighting fix).
+  //
+  // OLD: scale = (expectedPossessions / 100) × residualScale. That
+  // assumed the defender guards the shooter for the FULL game (~60
+  // personal possessions). Dataset-wide audit found this inflated
+  // every defender effect by 6× on average — a McDaniels-on-Jokić
+  // pair with 4 partial poss/game was being scaled as if McDaniels
+  // guarded Jokić for all 60. See diagDsePairWeighting.ts for the
+  // 3,256-pair audit.
+  //
+  // NEW: scale by the ACTUAL per-game matchup share — the average
+  // partial possessions this specific (defender, shooter) pair
+  // generates per game. Pair lookups carry it directly; position-
+  // fallback uses a 25% × expectedPossessions heuristic. This
+  // collapses inflated factors (most switching residue stops firing
+  // at all because the realistic delta is below the 0.3 emit floor)
+  // and leaves only the genuinely-sustained matchups (Gobert-Jokić,
+  // Caruso-SGA) at full strength.
+  const scale = (effect.avgPossessionsPerGame / 100) * residualScale;
   const lastName = lastNameOf(effect.defenderName).slice(
     0,
     18,
@@ -3861,32 +3874,14 @@ function applyDefenderEffectToProjections(
         : sp.stat === "threes"
           ? effect.threesDeltaPer100
           : effect.astDeltaPer100;
-    // Sample-density scale (May 2026 walkthrough): a backup C with
-    // 20 partial possessions vs a star shooter is technically over the
-    // PAIR_MIN_SAMPLES=15 gate, but those 20 possessions represent
-    // <10% of a typical starter-vs-starter pair-density (~200/season).
-    // Applying the per-100 delta as if the defender guarded the star
-    // for the FULL 56 possessions tonight is wrong — they only match
-    // up for a fraction of minutes. Linearly scale impact between
-    // 15 samples (14% of full strength) and 50 samples (full strength).
-    // This closes the residual that surfaced in the data: rotation
-    // defenders like Kornet over-suppressing star scorers by ~1.2 PPG
-    // on average. Bigger samples remain at full strength (real matchup
-    // density). Position-fallback path bypasses this scaling because
-    // it's already a low-confidence pick.
-    const SAMPLE_DENSITY_FULL = 50;
-    const SAMPLE_DENSITY_FLOOR = 15;
-    const sampleDensityScale =
-      effect.source === "position-fallback"
-        ? 1
-        : Math.min(
-            1,
-            Math.max(
-              SAMPLE_DENSITY_FLOOR / SAMPLE_DENSITY_FULL,
-              effect.samples / SAMPLE_DENSITY_FULL,
-            ),
-          );
-    const delta = per100 * scale * sampleDensityScale;
+    // sampleDensityScale removed (May 2026 weighting fix). Previously
+    // capped at samples/50 to attenuate thin-sample pair effects —
+    // but the new `avgPossessionsPerGame` scaling above already
+    // encodes "how much does this defender guard this shooter per
+    // game", which is what the sample-density was a proxy for. With
+    // direct measurement we don't need the proxy and shouldn't
+    // double-discount.
+    const delta = per100 * scale;
     // Skip dust effects — under 0.15 stat-units of expected impact is
     // noise. Per-game points might have a 0.5-pt delta; threes < 0.1
     // shouldn't fire as a factor.
@@ -3911,7 +3906,7 @@ function applyDefenderEffectToProjections(
       detail =
         `Split assignment: ${lastName} (${Math.round(effect.samples - effect.blendedWith.samples)}p) + ` +
         `${otherLast} (${Math.round(effect.blendedWith.samples)}p) — ` +
-        `weighted per-100 ${per100.toFixed(2)} × ${(effect.expectedPossessions / 100).toFixed(2)} possessions × residual ${residualScale.toFixed(2)} = ${delta.toFixed(2)}${exposureSuffix}`;
+        `weighted per-100 ${per100.toFixed(2)} × ${effect.avgPossessionsPerGame.toFixed(1)} actual poss/game ÷ 100 × residual ${residualScale.toFixed(2)} = ${delta.toFixed(2)}${exposureSuffix}`;
     } else if (effect.source === "position-fallback") {
       // Annotate with the defender's mpg so it's clear this is a
       // low-confidence position-level pick (no strong pair-level
