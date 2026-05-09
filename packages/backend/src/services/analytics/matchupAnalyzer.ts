@@ -27,6 +27,7 @@ import { loadEffectsForBeneficiary } from "./teammateOutEffects";
 import { loadOpponentPresenceEffects } from "./opponentPresenceEffects";
 import {
   loadDefenderEffectForShooter,
+  loadAllDefenderEffectsForShooter,
   type DefenderEffectLookup,
 } from "./defenderEffects";
 import {
@@ -1748,7 +1749,24 @@ export async function analyzeMatchup(
         awayActiveNames,
         homeBaseline,
       );
-      const hDef = applyDefenderEffectToProjections(allStats, homeDefenderEffect, homeBaseline);
+      // Multi-defender summation (May 2026 v4): apply share-weighted
+      // contributions across ALL eligible opposing defenders, not
+      // just the single top-by-samples pick. Falls back to the
+      // single-defender path when there are no measurable pair
+      // effects (position-fallback path inside loadDefenderEffectForShooter).
+      const allHomeDefenders = await loadAllDefenderEffectsForShooter(
+        prisma,
+        c.playerId,
+        awayContext.teamId,
+        awayOutForCorrelation,
+        c.minutesPerGame,
+        ((homeContext.advanced?.last15?.pace ?? homeContext.advanced?.season?.pace ?? 99) +
+          (awayContext.advanced?.last15?.pace ?? awayContext.advanced?.season?.pace ?? 99)) /
+          2,
+      ).catch(() => [] as Awaited<ReturnType<typeof loadAllDefenderEffectsForShooter>>);
+      const hDef = allHomeDefenders.length > 0
+        ? applyMultiDefenderEffectsToProjections(allStats, allHomeDefenders, homeBaseline)
+        : applyDefenderEffectToProjections(allStats, homeDefenderEffect, homeBaseline);
       if (hDef !== 0) homeDefenderPointsDeltas.push(hDef);
     }
     // Consensus alignment — blends model toward FantasyPros / etc.
@@ -2007,7 +2025,22 @@ export async function analyzeMatchup(
         homeActiveNames,
         awayBaseline,
       );
-      const aDef = applyDefenderEffectToProjections(allStats, awayDefenderEffect, awayBaseline);
+      // Multi-defender summation (May 2026 v4) — same approach as
+      // home block above. See applyMultiDefenderEffectsToProjections
+      // for the full methodology.
+      const allAwayDefenders = await loadAllDefenderEffectsForShooter(
+        prisma,
+        c.playerId,
+        homeContext.teamId,
+        homeOutForCorrelation,
+        c.minutesPerGame,
+        ((homeContext.advanced?.last15?.pace ?? homeContext.advanced?.season?.pace ?? 99) +
+          (awayContext.advanced?.last15?.pace ?? awayContext.advanced?.season?.pace ?? 99)) /
+          2,
+      ).catch(() => [] as Awaited<ReturnType<typeof loadAllDefenderEffectsForShooter>>);
+      const aDef = allAwayDefenders.length > 0
+        ? applyMultiDefenderEffectsToProjections(allStats, allAwayDefenders, awayBaseline)
+        : applyDefenderEffectToProjections(allStats, awayDefenderEffect, awayBaseline);
       if (aDef !== 0) awayDefenderPointsDeltas.push(aDef);
     }
     // Consensus alignment — same as home loop.
@@ -3960,6 +3993,158 @@ function applyDefenderEffectToProjections(
     }
     sp.factors.push({ label, delta, detail });
     if (sp.stat === "points") appliedPointsDelta = delta;
+  }
+  return appliedPointsDelta;
+}
+
+// Multi-defender summation (May 2026 v4).
+//
+// The single-defender `applyDefenderEffectToProjections` above picks
+// one top defender and ignores the rest of the opposing roster. That
+// hides cases like Brunson torching the rookie Edgecombe (+4.85
+// per-100 over 5 games) — the dominant signal — because Oubre had
+// more samples and got picked first.
+//
+// This function applies the full team-direct-defense effect by
+// summing share-weighted contributions across EVERY measurable
+// defender on the opposing roster. Per the methodology agent review
+// validated against NBA analytics literature (Franks et al SSAC 2015,
+// EPV SSAC 2014, BBall-Index LEBRON):
+//   - Summation is the correct functional form: E[per-100 effect |
+//     observed defender mix] = Σ (per100[d] × share[d])
+//   - DO NOT normalize to 100% share — missing-data-as-zero is
+//     correct. The unmeasured ~30% of partial possessions are split
+//     across small-sample defenders (correctly shrunk to 0 by K=75
+//     prior) and switches/help/scrambles (no individual owner).
+//   - Share-weighting beats sample-weighting for projection (DARKO
+//     methodology): the question is "what's tonight's expected
+//     defender mix" not "which defender's data is most reliable".
+//
+// Display rule: emit individual-defender factors only when the
+// per-defender contribution is ≥ 0.5 PPG (substantial enough to be
+// worth surfacing). Smaller contributions get rolled up into a
+// single "Other defenders" line so the card isn't cluttered with
+// tiny noise pairs.
+//
+// Known limitation flagged by methodology review: lineup confounding.
+// We can't fully separate a defender's individual contribution from
+// the team scheme behind them (Embiid's drop coverage helping or
+// hurting the perimeter assignment). Proper fix requires lineup-
+// level RAPM which we don't ingest yet. Meanwhile, the share-
+// weighting at least uses the right functional form.
+function applyMultiDefenderEffectsToProjections(
+  projections: StatProjection[],
+  defenders: DefenderEffectLookup[],
+  baseline: RecentBaselineContext | null,
+): number {
+  if (defenders.length === 0) return 0;
+  const DETERRENCE_K = 200;
+  const MAX_INFLATION = 2.5;
+  const SIGNIFICANT_DELTA = 0.5; // PPG threshold for individual factor display
+  const ROLLUP_MIN_DELTA = 0.2; // PPG threshold for emitting "Other defenders" rollup
+
+  let appliedPointsDelta = 0;
+  for (const sp of projections) {
+    if (sp.stat !== "points" && sp.stat !== "threes" && sp.stat !== "assists") continue;
+    type Contrib = {
+      name: string;
+      defenderId: string;
+      delta: number;
+      per100: number;
+      samples: number;
+      avgPossPerGame: number;
+      inflationFactor: number;
+      residualScale: number;
+    };
+    const contribs: Contrib[] = [];
+    for (const d of defenders) {
+      const per100 =
+        sp.stat === "points"
+          ? d.ptsDeltaPer100
+          : sp.stat === "threes"
+            ? d.threesDeltaPer100
+            : d.astDeltaPer100;
+      const exposure = baseline ? exposureToDefender(baseline, d.defenderId) : 0;
+      const residualScale = Math.max(0, 1 - exposure);
+      const credibility = d.samples / (d.samples + DETERRENCE_K);
+      const inflationFactor = 1.0 + credibility * (MAX_INFLATION - 1.0);
+      const scale = (d.avgPossessionsPerGame / 100) * inflationFactor * residualScale;
+      const delta = per100 * scale;
+      // Skip dust contributions at the per-stat level
+      const minDust = sp.stat === "points" ? 0.05 : 0.02;
+      if (Math.abs(delta) < minDust) continue;
+      contribs.push({
+        name: d.defenderName,
+        defenderId: d.defenderId,
+        delta,
+        per100,
+        samples: d.samples,
+        avgPossPerGame: d.avgPossessionsPerGame,
+        inflationFactor,
+        residualScale,
+      });
+    }
+    if (contribs.length === 0) continue;
+
+    // Total share-weighted team direct effect — apply to projection.
+    // Note: each emitted factor (significant + rollup) increments
+    // sp.mid, so the math sums naturally. We do NOT separately apply
+    // the total here — that would double-count.
+    contribs.sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta));
+
+    const significant = contribs.filter(
+      (c) => Math.abs(c.delta) >= (sp.stat === "points" ? SIGNIFICANT_DELTA : 0.15),
+    );
+    const minor = contribs.filter(
+      (c) => Math.abs(c.delta) < (sp.stat === "points" ? SIGNIFICANT_DELTA : 0.15),
+    );
+
+    for (const c of significant) {
+      const direction = c.delta < 0 ? "Tough" : "Soft";
+      const lastName = lastNameOf(c.name).slice(0, 18);
+      sp.mid = round(sp.mid + c.delta, 1);
+      sp.low = round(sp.low + c.delta, 1);
+      sp.high = round(sp.high + c.delta, 1);
+      sp.factors.push({
+        label: `${direction} defender: ${lastName}`,
+        delta: c.delta,
+        detail:
+          `${lastName} vs this shooter: per-100 ${c.per100.toFixed(2)} × ` +
+          `${c.avgPossPerGame.toFixed(1)} avg poss/game ÷ 100 × ` +
+          `${c.inflationFactor.toFixed(2)} deterrence-infl × ` +
+          `residual ${c.residualScale.toFixed(2)} = ${c.delta >= 0 ? "+" : ""}${c.delta.toFixed(2)} ` +
+          `(over ${Math.round(c.samples)} partial poss)`,
+      });
+    }
+
+    if (minor.length > 0) {
+      const rollupDelta = minor.reduce((a, c) => a + c.delta, 0);
+      const rollupAbs = Math.abs(rollupDelta);
+      if (rollupAbs >= ROLLUP_MIN_DELTA) {
+        const direction = rollupDelta < 0 ? "Net suppression" : "Net boost";
+        const names = minor
+          .slice(0, 3)
+          .map((c) => lastNameOf(c.name).slice(0, 14))
+          .join(", ");
+        const moreSuffix = minor.length > 3 ? ` +${minor.length - 3} more` : "";
+        sp.mid = round(sp.mid + rollupDelta, 1);
+        sp.low = round(sp.low + rollupDelta, 1);
+        sp.high = round(sp.high + rollupDelta, 1);
+        sp.factors.push({
+          label: `Other defenders: ${direction.toLowerCase()}`,
+          delta: rollupDelta,
+          detail:
+            `Net of ${minor.length} smaller pair-effects (${names}${moreSuffix}). ` +
+            `Each below the ${sp.stat === "points" ? SIGNIFICANT_DELTA : 0.15}-${sp.stat} ` +
+            `display threshold individually.`,
+        });
+      }
+    }
+
+    if (sp.stat === "points") {
+      appliedPointsDelta = significant.reduce((a, c) => a + c.delta, 0) +
+        (minor.length > 0 ? minor.reduce((a, c) => a + c.delta, 0) : 0);
+    }
   }
   return appliedPointsDelta;
 }

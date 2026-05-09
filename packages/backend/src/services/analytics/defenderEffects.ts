@@ -718,6 +718,68 @@ export async function loadDefenderEffectForShooter(
   };
 }
 
+// Multi-defender lookup (May 2026 v4 share-weighted summation).
+//
+// Replaces the old "pick top-1 defender, optionally blend top-2"
+// approach with a return of EVERY measurable defender on the
+// opposing roster. The analyzer then sums share-weighted
+// contributions across all of them — capturing team-direct-defense
+// rather than just the dominant single matchup.
+//
+// Per the methodology agent review (NBA analytics literature
+// validated): summation is the correct functional form; missing-
+// data-as-zero is correct (don't normalize to 100% share); share-
+// weighting beats sample-size weighting for projection. Known
+// limitation: lineup confounding (can't separate one defender's
+// contribution from team-scheme behind them) requires lineup-
+// level RAPM which we don't ingest yet.
+export async function loadAllDefenderEffectsForShooter(
+  prisma: PrismaClient,
+  shooterId: string,
+  opponentTeamId: string,
+  outOpponentIds: Set<string>,
+  shooterMinutesPerGame: number,
+  matchupPace: number,
+): Promise<DefenderEffectLookup[]> {
+  const candidates = await prisma.defenderShooterEffect.findMany({
+    where: {
+      shooterId,
+      defender: { teamId: opponentTeamId },
+    },
+    include: {
+      defender: {
+        select: { id: true, firstName: true, lastName: true },
+      },
+    },
+    orderBy: { samples: "desc" },
+  });
+  const eligible = candidates.filter(
+    (c) => !outOpponentIds.has(c.defenderId) && c.samples >= PAIR_MIN_SAMPLES,
+  );
+  if (eligible.length === 0) return [];
+
+  const expectedPossessions = (shooterMinutesPerGame / 48) * matchupPace * 0.9;
+
+  const results: DefenderEffectLookup[] = [];
+  for (const c of eligible) {
+    const avgPerGame =
+      c.gamesObserved > 0 ? c.partialPossessions / c.gamesObserved : 0;
+    if (avgPerGame <= 0) continue;
+    results.push({
+      defenderId: c.defenderId,
+      defenderName: `${c.defender.firstName} ${c.defender.lastName}`,
+      samples: c.samples,
+      ptsDeltaPer100: c.shrunkPtsDelta,
+      threesDeltaPer100: c.shrunkThreesDelta,
+      astDeltaPer100: c.shrunkAstDelta,
+      source: "pair",
+      expectedPossessions,
+      avgPossessionsPerGame: avgPerGame,
+    });
+  }
+  return results;
+}
+
 // Minimum minutes-per-game thresholds for the position-level fallback.
 // Without a minutes filter, an end-of-bench wing with strong per-possession
 // defense (e.g. Javonte Green at ~13.9 mpg on DET) can outrank a 30-mpg
