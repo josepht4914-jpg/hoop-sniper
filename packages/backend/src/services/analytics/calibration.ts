@@ -168,7 +168,13 @@ export const NEUTRAL_CORRECTIONS: Corrections = {
 // blowout would skew the model in a bad direction.
 const MIN_RECONCILED_FOR_CORRECTION = 10;
 // Cap total offset so a few wild games can't slam the model way off.
-const MAX_TOTAL_OFFSET = 8;
+// MAX_TOTAL_OFFSET = 4 (May 2026, lowered from 8). At N=25 reconciled
+// games the standard error of the mean residual is ~2.4 pts. Anything
+// outside ±2·SE = ±4.8 pts is statistically indistinguishable from
+// noise. Capping at 4 forces the system to stay inside the noise band
+// until data accumulates. As N grows past 50 the cap stops binding
+// naturally because real bias becomes detectable.
+const MAX_TOTAL_OFFSET = 4;
 // Cap margin scale within reasonable bounds.
 const MIN_MARGIN_SCALE = 0.5;
 const MAX_MARGIN_SCALE = 1.5;
