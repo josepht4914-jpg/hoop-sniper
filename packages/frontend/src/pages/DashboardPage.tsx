@@ -196,23 +196,94 @@ export function DashboardPage() {
       <section className="dash-section">
         <div className="dash-quick-grid">
           <Link to="/best-bets" className="dash-quick-card">
-            <span className="dash-quick-icon">▤</span>
+            <span className="dash-quick-icon" aria-hidden>
+              <QuickIconBoard />
+            </span>
             <span className="dash-quick-title">Full picks board</span>
             <span className="dash-quick-sub">All qualifying edges, ranked</span>
           </Link>
           <Link to="/players" className="dash-quick-card">
-            <span className="dash-quick-icon">○</span>
+            <span className="dash-quick-icon" aria-hidden>
+              <QuickIconSearch />
+            </span>
             <span className="dash-quick-title">Player search</span>
             <span className="dash-quick-sub">Look up any player&apos;s projection</span>
           </Link>
           <Link to="/matchups" className="dash-quick-card">
-            <span className="dash-quick-icon">◇</span>
+            <span className="dash-quick-icon" aria-hidden>
+              <QuickIconMatchup />
+            </span>
             <span className="dash-quick-title">Matchup explorer</span>
             <span className="dash-quick-sub">Player vs defender deep-dive</span>
           </Link>
         </div>
       </section>
     </div>
+  );
+}
+
+// ──────────────────────────────────────────────────────────────────────
+// Quick-jump icons — minimalist line marks. The prior
+// emoji-as-icon row (▤, ○, ◇) read as "AI placeholder" because it
+// mixed glyph weights and broke the typography rhythm of the rest
+// of the page. Replacing with stroked inline SVGs at 22px gives the
+// rail a designed-on-purpose feel while staying theme-aware via
+// currentColor — the icon picks up the card's accent color.
+// ──────────────────────────────────────────────────────────────────────
+
+function QuickIconBoard() {
+  return (
+    <svg
+      width="22"
+      height="22"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.75"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <line x1="3" y1="9" x2="21" y2="9" />
+      <line x1="3" y1="14" x2="21" y2="14" />
+    </svg>
+  );
+}
+
+function QuickIconSearch() {
+  return (
+    <svg
+      width="22"
+      height="22"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.75"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <circle cx="11" cy="11" r="6.5" />
+      <line x1="20" y1="20" x2="16.2" y2="16.2" />
+    </svg>
+  );
+}
+
+function QuickIconMatchup() {
+  return (
+    <svg
+      width="22"
+      height="22"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.75"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <circle cx="6.5" cy="12" r="3.5" />
+      <circle cx="17.5" cy="12" r="3.5" />
+      <line x1="10" y1="12" x2="14" y2="12" />
+    </svg>
   );
 }
 
