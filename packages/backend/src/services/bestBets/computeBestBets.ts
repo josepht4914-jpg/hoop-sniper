@@ -341,21 +341,37 @@ export async function computeBestBets(prisma: PrismaClient): Promise<BestBetsRes
         const MODERATE_EDGE_RATIO = 1.3;    // was 1.2 → bumped 1.5 (overshoot) → 1.3 realistic
         const LEAN_EDGE_RATIO = 1.05;       // small but real edge floor
         // Model-only path — when expert pipeline has no coverage on
-        // the game, allow higher-edge picks through as strong without
-        // dual confirmation. 2.0× = 8 PPG edge (already rare).
-        const MODEL_ONLY_RATIO = 2.0;       // was 2.5/3.0 (overshoot) → 2.0 realistic
+        // THIS specific game, allow higher-edge picks through as
+        // strong without dual confirmation. Threshold tightens by
+        // tier so a thin slate still surfaces picks while the model
+        // stays honest about uncertainty.
+        //
+        // History (May 2026): MODEL_ONLY_RATIO was 2.0 (= 8 PPG edge
+        // on points). On a 2-game playoff slate with the expert pipe
+        // silent, 8 PPG edges are essentially nonexistent — Best Bets
+        // returned ZERO picks even though the model had real reads.
+        // Lowered to 1.4 for the strong-tier model-only path AND
+        // added a moderate-tier model-only path at 1.2 so high-
+        // confidence picks on a quiet slate aren't silently dropped.
+        // Picks coming through on this path are clearly tagged
+        // "⚠ unverified — model only" so the user knows the model
+        // is unconfirmed by external sources.
+        const MODEL_ONLY_STRONG_RATIO = 1.4;    // strong tier when expert silent
+        const MODEL_ONLY_MODERATE_RATIO = 1.2;  // moderate tier when expert silent
         // Model-only fallback: triggered when THIS specific game has
         // no usable expert coverage (either the global pipeline is
         // down OR this game just hasn't been written about yet — both
-        // valid reasons to allow strong-tier model edges through with
-        // an "unverified" badge). Threshold (1.6× the strong edge)
-        // is calibrated so we only auto-confirm picks the model is
-        // VERY sure about when we have no editorial signal.
+        // valid reasons to allow model edges through with an
+        // "unverified" badge).
         const thisGameCoverage = expertPicksByGame.get(game.id) ?? 0;
         const thisGameExpertSilent = thisGameCoverage === 0;
+        const modelOnlyExpertSilent = expertPipelineDown || thisGameExpertSilent;
+        // Eligibility tier — anything from moderate-ratio up qualifies
+        // as a model-only pick; the strong-vs-moderate classification
+        // happens in the tier-resolution block below.
         const modelOnlyEligible =
-          (expertPipelineDown || thisGameExpertSilent) &&
-          absEdge / strongThreshold >= MODEL_ONLY_RATIO;
+          modelOnlyExpertSilent &&
+          absEdge / strongThreshold >= MODEL_ONLY_MODERATE_RATIO;
         if (!sharpFor && !expertConfirms && !crossConfirms && !modelOnlyEligible) {
           continue;
         }
@@ -389,20 +405,30 @@ export async function computeBestBets(prisma: PrismaClient): Promise<BestBetsRes
 
         const confirmationCount =
           (sharpFor ? 1 : 0) + (expertConfirms ? 1 : 0) + (crossConfirms ? 1 : 0);
-        // STRONG: edge ≥ 2.5× AND 2+ confirmations AND quality pass,
-        // OR model-only ultra-edge (≥3.0×) with no expert coverage.
+        const edgeRatioForTier = absEdge / strongThreshold;
+        // STRONG: confirmed picks need edge ≥ 1.8× AND 2+ sources AND
+        // quality pass. Unconfirmed (model-only) picks need a TIGHTER
+        // edge of 1.4× to qualify as strong since the dual-confirmation
+        // safety net is gone — but no longer the prohibitive 2.0×
+        // that made strong-tier model-only picks essentially impossible.
         const meetsStrongTier =
-          (absEdge / strongThreshold >= STRONG_EDGE_RATIO &&
+          (edgeRatioForTier >= STRONG_EDGE_RATIO &&
             confirmationCount >= 2 &&
             qualityPass) ||
-          modelOnlyEligible;
-        // MODERATE: edge ≥ 1.5× AND 1+ confirmation. Looser than strong
-        // but still requires a second source.
+          (modelOnlyExpertSilent &&
+            edgeRatioForTier >= MODEL_ONLY_STRONG_RATIO &&
+            qualityPass);
+        // MODERATE: edge ≥ 1.3× AND 1+ confirmation, OR model-only
+        // edge ≥ 1.2× with no expert coverage. The model-only path
+        // here means a thin slate still surfaces real edges instead
+        // of the page going empty when experts haven't written about
+        // tonight's matchups yet.
         const meetsModerateTier =
-          absEdge / strongThreshold >= MODERATE_EDGE_RATIO && confirmationCount >= 1;
-        // LEAN: edge ≥ 1.15× (small but real) regardless of
+          (edgeRatioForTier >= MODERATE_EDGE_RATIO && confirmationCount >= 1) ||
+          (modelOnlyExpertSilent && edgeRatioForTier >= MODEL_ONLY_MODERATE_RATIO);
+        // LEAN: edge ≥ 1.05× (small but real) regardless of
         // confirmation count.
-        const meetsLeanTier = absEdge / strongThreshold >= LEAN_EDGE_RATIO;
+        const meetsLeanTier = edgeRatioForTier >= LEAN_EDGE_RATIO;
         // Drop the pick entirely if it doesn't meet at least lean.
         // This is the bar that distinguishes "real edge" from "stat-
         // line noise" — picks below 1.15× the strong threshold are
