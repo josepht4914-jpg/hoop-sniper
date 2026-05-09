@@ -30,6 +30,12 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const { isSignedIn, isLoaded, getToken } = useAuth();
   const [subscription, setSubscription] = useState<SubscriptionState | null>(null);
   const [loading, setLoading] = useState(true);
+  // Backend-unreachable signal — distinct from "no access". When the
+  // /api/billing/subscription fetch errors or aborts (30s timeout), we
+  // used to silently fall through to PaywallScreen, which was misleading
+  // ("subscribe!" when the truth was "server is down"). Now we surface
+  // a reload prompt instead.
+  const [networkError, setNetworkError] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
   // Fix (May 2026 review): the subscription-check useEffect previously
@@ -56,6 +62,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
     }
     let cancelled = false;
     setColdStartHint(false);
+    setNetworkError(false);
     const coldStartTimer = setTimeout(() => {
       if (!cancelled) setColdStartHint(true);
     }, 5_000);
@@ -125,6 +132,11 @@ export function AuthGate({ children }: { children: ReactNode }) {
               hadSubscription: false,
             });
           }
+        } else if (res.status >= 500) {
+          // Backend is misbehaving — surface a "reload" prompt instead
+          // of pretending the user has no subscription. Falling through
+          // to the paywall used to mask real outages as billing issues.
+          setNetworkError(true);
         } else {
           setSubscription({
             hasAccess: false,
@@ -135,14 +147,11 @@ export function AuthGate({ children }: { children: ReactNode }) {
           });
         }
       } catch {
+        // Fetch threw — either a network error (DNS, offline, CORS) or
+        // the 30s abort timer fired. Either way the truth is "couldn't
+        // reach server", not "you don't have access".
         if (cancelled) return;
-        setSubscription({
-          hasAccess: false,
-          status: null,
-          trialEndsAt: null,
-          currentPeriodEnd: null,
-          hadSubscription: false,
-        });
+        setNetworkError(true);
       } finally {
         if (!cancelled) setLoading(false);
         clearTimeout(coldStartTimer);
@@ -185,6 +194,13 @@ export function AuthGate({ children }: { children: ReactNode }) {
     return <LoadingShell coldStart={coldStartHint} />;
   }
 
+  // Backend was unreachable — show a reload prompt rather than
+  // misrepresenting the situation as a paywall block. The user
+  // can hit Reload to retry from scratch.
+  if (networkError) {
+    return <LoadingShell networkError />;
+  }
+
   if (!isSignedIn) {
     // Hitting a protected route without auth → land them on the
     // landing page so they can sign up. Defer the navigate to a
@@ -204,24 +220,51 @@ export function AuthGate({ children }: { children: ReactNode }) {
   return <>{children}</>;
 }
 
-function LoadingShell({ coldStart = false }: { coldStart?: boolean }) {
-  return (
-    <div
-      style={{
-        height: "100vh",
-        display: "grid",
-        placeItems: "center",
-        color: "var(--lfg-text-secondary, #888)",
-        textAlign: "center",
-        padding: "2rem",
-      }}
-    >
-      <div>
-        <div style={{ marginBottom: "0.5rem" }}>Loading…</div>
-        {coldStart && (
-          <div style={{ fontSize: "0.85rem", maxWidth: "32ch", color: "var(--lfg-text-dim, #94a3b8)" }}>
-            Waking the server up — first visit after a quiet stretch can take 20–30s.
+function LoadingShell({
+  coldStart = false,
+  networkError = false,
+}: {
+  coldStart?: boolean;
+  networkError?: boolean;
+}) {
+  // Two variants share the same shell so the transition from "loading"
+  // to "error" is visually stable — only the icon, copy, and (in error
+  // mode) the reload button swap in. Styles live in styles.css so they
+  // can theme-respond and respect prefers-reduced-motion.
+  if (networkError) {
+    return (
+      <div className="lfg-loading-shell" role="alert" aria-live="assertive">
+        <div className="lfg-loading-shell-inner">
+          <div className="lfg-loading-error-icon" aria-hidden>
+            !
           </div>
+          <p className="lfg-loading-title">Couldn't reach the server</p>
+          <p className="lfg-loading-hint">
+            Something tripped on the way to PropEdge. Reload the page — most
+            outages clear in a few seconds.
+          </p>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="lp-cta-primary"
+            style={{ marginTop: "0.25rem" }}
+          >
+            Reload page
+          </button>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="lfg-loading-shell" role="status" aria-live="polite">
+      <div className="lfg-loading-shell-inner">
+        <div className="lfg-loading-spinner" aria-hidden />
+        <p className="lfg-loading-title">Loading PropEdge…</p>
+        {coldStart && (
+          <p className="lfg-loading-hint">
+            Waking the server up — first visit after a quiet stretch can
+            take 20–30 seconds.
+          </p>
         )}
       </div>
     </div>
