@@ -210,6 +210,12 @@ export interface AuthedAppUser {
   subscriptionStatus: string | null;
   trialEndsAt: Date | null;
   currentPeriodEnd: Date | null;
+  // Set on `customer.subscription.created` webhook; persists even
+  // after cancel. Used by the subscription endpoint to render
+  // "trial-ended / re-subscribe" copy and by the checkout flow to
+  // skip the 3-day trial for returning customers (Stripe doesn't
+  // enforce one-trial-per-customer; we do it here).
+  stripeSubscriptionId: string | null;
 }
 declare module "fastify" {
   interface FastifyRequest {
@@ -277,6 +283,7 @@ export function registerClerkAuth(app: FastifyInstance): void {
         subscriptionStatus: user.subscriptionStatus,
         trialEndsAt: user.trialEndsAt,
         currentPeriodEnd: user.currentPeriodEnd,
+        stripeSubscriptionId: user.stripeSubscriptionId,
       };
       req.appUser = u;
       return u;

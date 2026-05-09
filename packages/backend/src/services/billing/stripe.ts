@@ -82,45 +82,75 @@ export async function ensureStripeCustomer(
   return customer.id;
 }
 
-// Create a Checkout Session for the $7.99/mo subscription with a
-// 3-day free trial. Returns the hosted Checkout URL — frontend
-// redirects to it. On success Stripe redirects back to FRONTEND_URL/
-// onboarding/success?session_id={CHECKOUT_SESSION_ID}.
+// Create a Checkout Session for the $7.99/mo subscription.
+//
+// First-time subscribers get a 3-day free trial. **Returning customers
+// (anyone who's had a Stripe subscription before — completed trial,
+// cancelled trial, or any subscription state at all) are charged
+// immediately on day 1, no second trial offered.**
+//
+// Why: Stripe doesn't enforce "one trial per customer" itself, so
+// without this guard a user could keep cancelling + signing up to
+// stack consecutive 3-day windows. The "have they had a subscription
+// before" check is `user.stripeSubscriptionId !== null` — the webhook
+// sets this on `customer.subscription.created` and never clears it,
+// even on cancel. That's the durable signal of "ever had a sub".
+//
+// Returns the hosted Checkout URL — frontend redirects to it. On
+// success Stripe redirects back to FRONTEND_URL/onboarding/success?
+// session_id={CHECKOUT_SESSION_ID}.
 export async function createCheckoutSession(
   prisma: PrismaClient,
   userId: string,
-): Promise<{ url: string }> {
+): Promise<{ url: string; trialOffered: boolean }> {
   const customerId = await ensureStripeCustomer(prisma, userId);
   const priceId = process.env.STRIPE_PRICE_ID;
   if (!priceId) throw new Error("STRIPE_PRICE_ID is not set");
   const frontendUrl = process.env.FRONTEND_URL ?? "http://localhost:5173";
+  // Look up the user's prior-subscription history. If they've ever
+  // had a stripeSubscriptionId attached (via the webhook on
+  // customer.subscription.created), they're a returning customer
+  // and don't get another trial.
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { stripeSubscriptionId: true, subscriptionStatus: true },
+  });
+  const hasHadSubscription =
+    !!user?.stripeSubscriptionId || !!user?.subscriptionStatus;
+  const trialOffered = !hasHadSubscription;
+
+  const payload: Record<string, string | number | undefined> = {
+    customer: customerId,
+    mode: "subscription",
+    "line_items[0][price]": priceId,
+    "line_items[0][quantity]": 1,
+    // Require card on file (default) — without this the trial is
+    // unredeemable on second sign-up. Setting "if_required" lets
+    // Stripe decide based on the price's setup; "always" forces it.
+    "payment_method_collection": "always",
+    // Success / cancel return URLs. The session_id query param lets
+    // us verify the result on the success page.
+    success_url: `${frontendUrl}/onboarding/success?session_id={CHECKOUT_SESSION_ID}`,
+    cancel_url: `${frontendUrl}/onboarding/cancel`,
+    // Metadata for the webhook to correlate session → user.
+    "metadata[user_id]": userId,
+    // allow_promotion_codes in case you want to issue discounts.
+    allow_promotion_codes: "true",
+  };
+
+  if (trialOffered) {
+    // 3-day free trial. After 3 days the card is charged $7.99.
+    // User can cancel anytime during the trial via the customer
+    // portal — they won't be charged if cancelled before day 3.
+    payload["subscription_data[trial_period_days]"] = 3;
+  }
+
   const session = await stripeRequest<{ id: string; url: string }>(
     "POST",
     "/checkout/sessions",
-    {
-      customer: customerId,
-      mode: "subscription",
-      "line_items[0][price]": priceId,
-      "line_items[0][quantity]": 1,
-      // 3-day free trial. After 3 days the card is charged $7.99.
-      // User can cancel anytime during the trial via the customer
-      // portal — they won't be charged if cancelled before day 3.
-      "subscription_data[trial_period_days]": 3,
-      // Require card on file (default) — without this the trial is
-      // unredeemable on second sign-up. Setting "if_required" lets
-      // Stripe decide based on the price's setup; "always" forces it.
-      "payment_method_collection": "always",
-      // Success / cancel return URLs. The session_id query param lets
-      // us verify the result on the success page.
-      success_url: `${frontendUrl}/onboarding/success?session_id={CHECKOUT_SESSION_ID}`,
-      cancel_url: `${frontendUrl}/onboarding/cancel`,
-      // Metadata for the webhook to correlate session → user.
-      "metadata[user_id]": userId,
-      // allow_promotion_codes in case you want to issue discounts.
-      allow_promotion_codes: "true",
-    },
+    payload,
   );
-  return { url: session.url };
+  return { url: session.url, trialOffered };
 }
 
 // Create a Customer Portal session — Stripe-hosted UI for the user to
