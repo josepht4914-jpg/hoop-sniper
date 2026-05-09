@@ -9969,22 +9969,31 @@ function computeProjection(
     if (totalScoringDrop > 0) {
       notes.push(`Total reduced by ~${totalScoringDrop.toFixed(1)} points from injured scorers.`);
     }
-    // Light regression: 85% advanced-stats math, 15% league average.
-    // Advanced stats are accurate enough to deserve the heavy weight;
-    // the small league-avg pull just keeps cold-start matchups (early
-    // season, tiny samples) sane.
-    // May 2026 audit follow-up: regression 0.85 → 0.92, MAX_DEVIATION
-    // 14 → 20. Reconciled actual SD = 18.28 vs prior model SD = 5.51
-    // (3.3× compression). Two stacked clamps were the culprit:
-    //   1. 0.85 raw + 0.15 league_avg pulled raw 240 → 237.9 immediately
-    //   2. MAX_DEVIATION = 14 then clamped to 240
-    // Both pulled toward LEAGUE_AVG_TOTAL=226. Loosening the regression
-    // first (0.92 keeps ~92% of model signal, 8% pull-to-mean for
-    // genuine cold-start safety) AND raising the cap to 20 widens the
-    // predictable band to [206, 246] — covers ~95% of empirical NBA
-    // game totals while still backstopping advanced-stats blowups.
-    const blended = rawTotal * 0.92 + LEAGUE_AVG_TOTAL * 0.08 - totalScoringDrop;
-    const MAX_DEVIATION = 20;
+    // Light regression toward league average to stabilize cold-start
+    // matchups (early season, tiny samples).
+    //
+    // History (May 2026):
+    //   prior 1: 0.85 raw + 0.15 league_avg, MAX_DEVIATION = 14
+    //     Reconciled actual SD = 18.28 vs model SD = 5.51 (3.3×
+    //     compression — model couldn't reach extreme totals).
+    //   prior 2: 0.92 + 0.08, MAX_DEVIATION = 20.
+    //     Predictable band [206, 246]. Better but still binding.
+    //   now (May 2026 #2 audit): 0.96 + 0.04, MAX_DEVIATION = 28.
+    //     Predictable band [198, 254]. Reconciled actuals span
+    //     [182, 253] — this band covers all but the most extreme.
+    //     The mean-pull drops from 8% → 4%, letting shootout games
+    //     (raw 250+) and defensive grinders (raw <200) actually
+    //     surface in predictions. Pairs with the playoff-stats
+    //     regime blend (which mechanically shifts playoff raw totals
+    //     down ~10 pts) so the looser cap doesn't reintroduce the
+    //     +9 over-bias on playoffs.
+    //
+    // Why this matters for under-predictions specifically: the prior
+    // 0.92/0.08 + 20-cap combo pinned shootout predictions at 246,
+    // while reality landed at 253. Looser bounds let raw advanced-
+    // stats math express the actual scoring environment.
+    const blended = rawTotal * 0.96 + LEAGUE_AVG_TOTAL * 0.04 - totalScoringDrop;
+    const MAX_DEVIATION = 28;
     const dev = blended - LEAGUE_AVG_TOTAL;
     const clampedDev = Math.max(-MAX_DEVIATION, Math.min(MAX_DEVIATION, dev));
     impliedTotal = LEAGUE_AVG_TOTAL + clampedDev;
