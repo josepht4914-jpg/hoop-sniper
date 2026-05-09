@@ -17,6 +17,7 @@
 // The Stripe REST API is stable enough that direct fetch is fine.
 
 import type { PrismaClient } from "@prisma/client";
+import { isAdminEmail } from "../auth/admin";
 
 const STRIPE_API = "https://api.stripe.com/v1";
 
@@ -382,6 +383,7 @@ export async function confirmCheckoutSession(
   return {
     ok: true,
     hasAccess: userHasAccess({
+      email: user.email,
       subscriptionStatus: sub.status,
       trialEndsAt,
       currentPeriodEnd: cpeDate,
@@ -390,12 +392,23 @@ export async function confirmCheckoutSession(
 }
 
 // Helper used by the gate logic. Returns true if the user has access
-// to paid content (active subscription OR currently trialing).
+// to paid content. Three paths to access:
+//   1) Email is on the ADMIN_EMAILS allowlist (operator / owner).
+//   2) Active subscription (paying user).
+//   3) Currently trialing (within trial window, plus a small grace).
+//
+// Admin bypass added May 2026 — without this, the operator's own
+// account (e.g. josepht4914@gmail.com when in ADMIN_EMAILS) would hit
+// the paywall every time they tried to test the app, despite being
+// the project owner. Admin status is checked first so it short-circuits
+// even before the subscription state is read.
 export function userHasAccess(user: {
+  email?: string | null;
   subscriptionStatus: string | null;
   trialEndsAt: Date | null;
   currentPeriodEnd: Date | null;
 }): boolean {
+  if (user.email && isAdminEmail(user.email)) return true;
   const now = Date.now();
   if (user.subscriptionStatus === "active") {
     // Defensive — if currentPeriodEnd is set and in the past, the

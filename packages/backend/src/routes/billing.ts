@@ -23,6 +23,7 @@ import {
   userHasAccess,
   verifyStripeSignature,
 } from "../services/billing/stripe";
+import { isAdminEmail } from "../services/auth/admin";
 
 export async function billingRoutes(app: FastifyInstance): Promise<void> {
   // Per-route raw-body parser for the webhook. Fastify's default JSON
@@ -210,12 +211,18 @@ export async function billingRoutes(app: FastifyInstance): Promise<void> {
     // "checkout session failed" error users were hitting.
     const hadSubscription =
       !!user.stripeSubscriptionId || !!user.subscriptionStatus;
+    // `isAdmin` is true when the user's email is in ADMIN_EMAILS.
+    // Admins have full access without a subscription (userHasAccess
+    // also short-circuits on this) — the flag is exposed to the
+    // frontend purely so we can show "(admin)" UI hints if useful.
+    const isAdmin = isAdminEmail(user.email);
     return {
       hasAccess: access,
       status: user.subscriptionStatus,
       trialEndsAt: user.trialEndsAt?.toISOString() ?? null,
       currentPeriodEnd: user.currentPeriodEnd?.toISOString() ?? null,
       hadSubscription,
+      isAdmin,
     };
   });
 
