@@ -500,34 +500,100 @@ const SOURCES: ArticleSource[] = [
   // not prop picks. Claude consistently returned empty pick lists.
   // Burned token budget for zero yield. Re-add only if a CBS-specific
   // picks page is identified.
-  // CULLED MAY 2026 — four sources removed after the article-scraper
-  // audit found they were burning Claude tokens for zero (or near-zero)
-  // yield. Joining the existing oddsshark / cbssports / fantasypros
-  // cull pattern documented at lines :492-502 above.
+  // Sources kept in rotation despite recent low yield (May 2026 user
+  // request: "I still want articles like covers and other to confirm
+  // the validity of the model and show the people"). The expert-pick
+  // signal is BOTH a model-validation input AND a user-visible social
+  // proof element on Best Bets — losing it removes the "X experts
+  // agree" chip from picks. Even sources that have produced 0 picks
+  // recently are kept registered so they auto-recover when the
+  // upstream page comes back online (vs needing a code redeploy).
+  // Trade-off accepted: ~75 mostly-empty fetches per scheduler tick
+  // burns some Claude budget, but loss of social-proof on every
+  // pick costs more in user trust.
   //
-  //   - pickswise.com:    0 picks ever produced. Listing pages
-  //     either don't carry inline player names or hit anti-bot walls
-  //     (sliceForRelevance filters everything out before Claude).
-  //   - actionnetwork.com: 0 picks ever produced. Picks paywalled
-  //     behind login; preview pages don't contain enough plain prose
-  //     for the relevance slicer.
-  //   - sportsgambler.com: 0 picks ever produced. Same diagnosis —
-  //     tipping content lives behind dynamic JS or paywalls.
-  //   - vegasinsider.com:  10 picks total over 30 days, last seen
-  //     2026-05-02. Effectively dead.
-  //
-  // Net Claude-token waste before cull: ~75 fetches per scheduler tick
-  // (3 of these + multi-URL probes), nearly all returning empty.
-  // Re-adding any of these requires a working URL that produces
-  // ≥10 player-name hits in plain prose on the listing page (verify
-  // via `htmlToText(await fetchPage(url)).match(playerNameRegex)`).
-  //
-  // STILL ACTIVE in this array: bettingpros.com (the only consistent
-  // producer post-cull) plus covers.com (currently dead since 5/05
-  // pending Cloudflare investigation — kept in the source list as a
-  // placeholder; the structured-source path will produce nothing
-  // until covers.com works again, but the source-health alert will
-  // catch it next time it goes silent).
+  // Source health watchlist (last 30 days, 2026-05-09 audit):
+  //   - covers.com:        392 lifetime picks, dead since 5/05.
+  //                        VERIFIED 2026-05-10: URL still returns
+  //                        200 OK, 805KB, includes player names +
+  //                        "NBA Picks & Predictions" page title.
+  //                        NOT a Cloudflare wall. Bug is in the
+  //                        EXTRACTION pipeline — sliceForRelevance
+  //                        / Claude chain isn't finding picks despite
+  //                        them being present in the HTML. Likely a
+  //                        page-layout change requiring slice-pattern
+  //                        update (deferred to focused investigation).
+  //   - vegasinsider.com:  dead 5/02, 10 lifetime
+  //   - pickswise.com:     0 picks ever (paywall / no inline prose)
+  //   - actionnetwork.com: 0 picks ever (login wall on most picks)
+  //   - sportsgambler.com: 0 picks ever (dynamic JS hides content)
+  // Each kept registered; the scheduler health log surfaces empty
+  // returns so they can be diagnosed individually as time permits.
+  {
+    label: "vegasinsider.com",
+    tier: "high",
+    async fetch(opts) {
+      const urls = [
+        `https://www.vegasinsider.com/nba/picks/`,
+        `https://www.vegasinsider.com/nba/expert-picks/`,
+        `https://www.vegasinsider.com/nba/free-picks/`,
+      ];
+      return fetchHtmlArticles({
+        source: "vegasinsider.com",
+        urls,
+        playerNames: opts.playerNames,
+      });
+    },
+  },
+  {
+    label: "sportsgambler.com",
+    tier: "high",
+    async fetch(opts) {
+      const urls = [
+        `https://www.sportsgambler.com/basketball/nba/`,
+        `https://www.sportsgambler.com/betting-tips/basketball/`,
+        `https://www.sportsgambler.com/betting-tips/`,
+      ];
+      return fetchHtmlArticles({
+        source: "sportsgambler.com",
+        urls,
+        playerNames: opts.playerNames,
+      });
+    },
+  },
+  {
+    label: "pickswise.com",
+    tier: "high",
+    async fetch(opts) {
+      const urls = [
+        `https://www.pickswise.com/nba/picks/`,
+        `https://www.pickswise.com/nba/best-bets/`,
+        `https://www.pickswise.com/nba/prop-bets/`,
+        `https://www.pickswise.com/nba/predictions/`,
+      ];
+      return fetchHtmlArticles({
+        source: "pickswise.com",
+        urls,
+        playerNames: opts.playerNames,
+      });
+    },
+  },
+  {
+    label: "actionnetwork.com",
+    tier: "high",
+    async fetch(opts) {
+      const urls = [
+        `https://www.actionnetwork.com/nba/picks`,
+        `https://www.actionnetwork.com/nba/props`,
+        `https://www.actionnetwork.com/nba/sharp-report`,
+      ];
+      return fetchHtmlArticles({
+        source: "actionnetwork.com",
+        urls,
+        playerNames: opts.playerNames,
+      });
+    },
+  },
 ];
 
 // Structured-data sources don't need Claude extraction — they hit
