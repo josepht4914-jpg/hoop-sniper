@@ -1125,3 +1125,38 @@ model TeamScheduleContext {
   @@index([teamId])
   @@map("team_schedule_context")
 }
+
+// Reddit semi-auto post drafts. The daily cron generates a draft
+// from tonight's picks (title + body) and writes a row here with
+// status="pending". The admin tab surfaces pending drafts with an
+// edit box + "Post" buttons per subreddit. Clicking Post flips
+// status="posted" and stores the resulting Reddit submission URL.
+//
+// Why semi-auto: Reddit aggressively bans accounts that look like
+// marketing bots. One-human-click per post keeps the account in
+// good standing and lets us hand-tune copy when a megathread has
+// specific format requirements.
+model RedditDraft {
+  id          String   @id @default(cuid())
+  // YYYY-MM-DD of the slate this draft is for. Uniqueness on this
+  // + subreddit prevents the cron from creating duplicates if it
+  // double-fires.
+  slateDate   String   @db.VarChar(10) @map("slate_date")
+  subreddit   String   @db.VarChar(40)
+  title       String   @db.VarChar(300)
+  body        String   // markdown body, no length limit beyond Reddit's 40k
+  // pending | posted | discarded. Discarded = admin chose not to
+  // post tonight; we keep the row for audit.
+  status      String   @default("pending") @db.VarChar(16)
+  // Populated when status = "posted".
+  redditUrl   String?  @map("reddit_url")
+  redditId    String?  @map("reddit_id")
+  postedAt    DateTime? @map("posted_at")
+  errorMsg    String?  @db.VarChar(500) @map("error_msg")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@unique([slateDate, subreddit])
+  @@index([status, createdAt])
+  @@map("reddit_drafts")
+}

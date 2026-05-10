@@ -25,6 +25,7 @@ import { sendEmail } from "./emailClient";
 import { postTweet } from "./twitterClient";
 import { postBluesky } from "./blueskyClient";
 import { postDiscord, type DiscordEmbed } from "./discordClient";
+import { generateRedditDrafts } from "./redditDrafts";
 
 // Hardcoded inbox per spec. Pull this out of code and into env if/when
 // the destination needs to vary.
@@ -149,6 +150,20 @@ export async function fireBestBetsEmail(
         blueskyStatus = "failed";
         logger?.error({ bestBetsEmail: "bluesky-error", err: (bskErr as Error).message });
       }
+    }
+
+    // Reddit drafts — generate pending drafts (NOT auto-post) so
+    // the admin sees them in the queue tomorrow and can review +
+    // one-click publish. Silent failure mode: a draft-gen error
+    // doesn't impact email or the other social posts.
+    try {
+      const r = await generateRedditDrafts(prisma, { now, logger });
+      logger?.info({ bestBetsEmail: "reddit-drafts", ...r });
+    } catch (rdErr) {
+      logger?.error({
+        bestBetsEmail: "reddit-drafts-error",
+        err: (rdErr as Error).message,
+      });
     }
 
     // Discord — fires a rich embed per pick (team-colored, headshot
