@@ -385,6 +385,8 @@ export function AdminPage() {
 
       <LineSourceHealth token={token} />
 
+      <RedditDraftsPanel token={token} />
+
       <SubscribersPanel token={token} />
 
       <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
@@ -1589,3 +1591,362 @@ function SubscriberRow({
   );
 }
 
+// ============================================================================
+// Reddit drafts panel — semi-auto posting flow. Daily cron generates
+// drafts; this panel surfaces them for human review + one-click publish.
+// ============================================================================
+
+interface RedditDraft {
+  id: string;
+  slateDate: string;
+  subreddit: string;
+  title: string;
+  body: string;
+  status: "pending" | "posted" | "discarded";
+  redditUrl: string | null;
+  redditId: string | null;
+  postedAt: string | null;
+  errorMsg: string | null;
+  createdAt: string;
+}
+
+function RedditDraftsPanel({ token }: { token: string }) {
+  const [drafts, setDrafts] = useState<RedditDraft[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null); // draft id currently posting/saving
+
+  const load = async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/admin/reddit-drafts`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = (await res.json()) as { data: RedditDraft[] };
+      setDrafts(json.data);
+      setError(null);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
+  useEffect(() => {
+    if (!token) return;
+    void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token]);
+
+  const saveDraft = async (id: string, patch: Partial<RedditDraft>) => {
+    setBusy(id);
+    try {
+      const res = await fetch(`${API_BASE}/api/admin/reddit-drafts/${id}`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(patch),
+      });
+      if (!res.ok) throw new Error(`save failed (${res.status})`);
+      await load();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const publishDraft = async (id: string) => {
+    if (!window.confirm("Post this draft to Reddit now? This cannot be undone.")) {
+      return;
+    }
+    setBusy(id);
+    try {
+      const res = await fetch(`${API_BASE}/api/admin/reddit-drafts/${id}/post`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const json = (await res.json()) as { data?: unknown; error?: string };
+      if (!res.ok) throw new Error(json.error ?? `post failed (${res.status})`);
+      await load();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const pending = drafts.filter((d) => d.status === "pending");
+  const recent = drafts.filter((d) => d.status !== "pending").slice(0, 5);
+
+  return (
+    <section
+      style={{
+        background: "var(--surface)",
+        border: "1px solid var(--surface-border)",
+        borderRadius: 14,
+        padding: "18px 20px",
+        marginBottom: 16,
+      }}
+    >
+      <header
+        style={{
+          display: "flex",
+          alignItems: "baseline",
+          justifyContent: "space-between",
+          marginBottom: 12,
+          gap: 12,
+        }}
+      >
+        <div>
+          <h2
+            style={{
+              margin: 0,
+              fontSize: 15,
+              fontWeight: 700,
+              letterSpacing: "0.04em",
+              textTransform: "uppercase",
+              color: "var(--text-primary)",
+            }}
+          >
+            Reddit drafts
+          </h2>
+          <div style={{ color: "var(--text-muted)", fontSize: 12, marginTop: 2 }}>
+            Daily cron generates drafts; review and one-click publish.
+          </div>
+        </div>
+        <div style={{ color: "var(--text-muted)", fontSize: 12 }}>
+          {pending.length} pending · {drafts.filter((d) => d.status === "posted").length} posted
+        </div>
+      </header>
+
+      {error && (
+        <div className="lfg-error-banner" role="alert" style={{ marginBottom: 10 }}>
+          {error}
+        </div>
+      )}
+
+      {pending.length === 0 && (
+        <div className="lfg-empty" style={{ marginBottom: recent.length > 0 ? 14 : 0 }}>
+          <div className="lfg-empty-title">No pending drafts</div>
+          <div>The daily cron generates one draft per target subreddit at 14:00 CT.</div>
+        </div>
+      )}
+
+      {pending.map((d) => (
+        <DraftCard
+          key={d.id}
+          draft={d}
+          busy={busy === d.id}
+          onSave={(patch) => void saveDraft(d.id, patch)}
+          onDiscard={() => void saveDraft(d.id, { status: "discarded" })}
+          onPublish={() => void publishDraft(d.id)}
+        />
+      ))}
+
+      {recent.length > 0 && (
+        <details style={{ marginTop: 12 }}>
+          <summary
+            style={{
+              cursor: "pointer",
+              fontSize: 12,
+              color: "var(--text-muted)",
+              letterSpacing: "0.04em",
+              textTransform: "uppercase",
+              fontWeight: 600,
+            }}
+          >
+            Recent ({recent.length})
+          </summary>
+          <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 6 }}>
+            {recent.map((d) => (
+              <div
+                key={d.id}
+                style={{
+                  fontSize: 12,
+                  color: "var(--text-secondary)",
+                  display: "flex",
+                  gap: 8,
+                  alignItems: "baseline",
+                }}
+              >
+                <span style={{ fontWeight: 700 }}>
+                  {d.status === "posted" ? "✓" : "—"} r/{d.subreddit}
+                </span>
+                <span style={{ color: "var(--text-muted)" }}>{d.slateDate}</span>
+                {d.redditUrl && (
+                  <a
+                    href={d.redditUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    style={{ color: "var(--accent)" }}
+                  >
+                    View post →
+                  </a>
+                )}
+                {d.errorMsg && (
+                  <span style={{ color: "var(--danger)" }}>{d.errorMsg}</span>
+                )}
+              </div>
+            ))}
+          </div>
+        </details>
+      )}
+    </section>
+  );
+}
+
+function DraftCard({
+  draft,
+  busy,
+  onSave,
+  onDiscard,
+  onPublish,
+}: {
+  draft: RedditDraft;
+  busy: boolean;
+  onSave: (patch: Partial<RedditDraft>) => void;
+  onDiscard: () => void;
+  onPublish: () => void;
+}) {
+  const [title, setTitle] = useState(draft.title);
+  const [body, setBody] = useState(draft.body);
+  const dirty = title !== draft.title || body !== draft.body;
+
+  return (
+    <div
+      style={{
+        background: "var(--surface-alt)",
+        border: "1px solid var(--surface-border)",
+        borderRadius: 10,
+        padding: 14,
+        marginBottom: 10,
+      }}
+    >
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "baseline",
+          marginBottom: 10,
+          gap: 12,
+        }}
+      >
+        <div>
+          <span
+            style={{
+              fontWeight: 700,
+              color: "var(--accent)",
+              fontSize: 13,
+            }}
+          >
+            r/{draft.subreddit}
+          </span>
+          <span
+            style={{
+              marginLeft: 10,
+              color: "var(--text-muted)",
+              fontSize: 12,
+            }}
+          >
+            slate {draft.slateDate}
+          </span>
+          {draft.errorMsg && (
+            <span style={{ marginLeft: 10, color: "var(--danger)", fontSize: 12 }}>
+              Last error: {draft.errorMsg}
+            </span>
+          )}
+        </div>
+      </div>
+
+      <label
+        style={{
+          display: "block",
+          fontSize: 11,
+          fontWeight: 700,
+          letterSpacing: "0.06em",
+          textTransform: "uppercase",
+          color: "var(--text-muted)",
+          marginBottom: 4,
+        }}
+      >
+        Title
+      </label>
+      <input
+        type="text"
+        value={title}
+        onChange={(e) => setTitle(e.target.value)}
+        maxLength={300}
+        style={{
+          width: "100%",
+          padding: "8px 10px",
+          border: "1px solid var(--surface-border)",
+          borderRadius: 6,
+          background: "var(--surface)",
+          color: "var(--text-primary)",
+          fontSize: 13,
+          fontFamily: "inherit",
+          marginBottom: 10,
+        }}
+      />
+
+      <label
+        style={{
+          display: "block",
+          fontSize: 11,
+          fontWeight: 700,
+          letterSpacing: "0.06em",
+          textTransform: "uppercase",
+          color: "var(--text-muted)",
+          marginBottom: 4,
+        }}
+      >
+        Body (Markdown)
+      </label>
+      <textarea
+        value={body}
+        onChange={(e) => setBody(e.target.value)}
+        rows={10}
+        style={{
+          width: "100%",
+          padding: "10px",
+          border: "1px solid var(--surface-border)",
+          borderRadius: 6,
+          background: "var(--surface)",
+          color: "var(--text-primary)",
+          fontSize: 12,
+          fontFamily: "ui-monospace, monospace",
+          resize: "vertical",
+          marginBottom: 10,
+        }}
+      />
+
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <button
+          type="button"
+          onClick={() => onSave({ title, body })}
+          disabled={busy || !dirty}
+          className="lfg-btn"
+        >
+          {dirty ? "Save edits" : "Saved"}
+        </button>
+        <button
+          type="button"
+          onClick={onPublish}
+          disabled={busy || dirty}
+          className="lfg-btn lfg-btn--primary"
+          title={dirty ? "Save your edits first" : "Submit to Reddit now"}
+        >
+          {busy ? "Posting…" : `Post to r/${draft.subreddit}`}
+        </button>
+        <button
+          type="button"
+          onClick={onDiscard}
+          disabled={busy}
+          className="lfg-btn lfg-btn--ghost"
+        >
+          Discard
+        </button>
+      </div>
+    </div>
+  );
+}
