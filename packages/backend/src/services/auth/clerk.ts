@@ -121,11 +121,21 @@ export async function verifyClerkJwt(token: string): Promise<ClerkJwtPayload> {
   // We accept the configured FRONTEND_URL plus any Vercel preview
   // subdomain (audit found preview deploys are part of the trusted
   // origin set). In dev (no FRONTEND_URL) we skip the check.
+  //
+  // www-tolerance (May 2026 fix): admins were hitting "session
+  // rejected" 401s on the admin tab because Clerk's azp was
+  // `https://www.propedge.app` (default when the user typed
+  // `www.propedge.app` into the address bar) while FRONTEND_URL was
+  // set to `https://propedge.app`. We now treat the www subdomain
+  // as equivalent to the apex domain in either direction — same
+  // hostname family, same trust boundary. This is safe because
+  // Clerk's frontend application list is the same for both.
   const expectedFrontend = process.env.FRONTEND_URL?.replace(/\/$/, "");
   if (expectedFrontend && typeof payload.azp === "string") {
     const azp = payload.azp.replace(/\/$/, "");
     const allowed =
       azp === expectedFrontend ||
+      isWwwVariantOf(azp, expectedFrontend) ||
       // Vercel preview deploys: vercel.app subdomains issued by the
       // same project. Restricting to vercel.app prevents an attacker
       // from registering a lookalike domain under a different Clerk
@@ -300,6 +310,26 @@ export function registerClerkAuth(app: FastifyInstance): void {
     if (previousHandler) previousHandler(err, req, reply);
     else reply.send(err);
   });
+}
+
+// Returns true if `candidate` is the www-subdomain or apex-domain
+// variant of `expected`. Used in the azp check to accept
+// https://www.propedge.app when FRONTEND_URL is https://propedge.app,
+// and vice versa. Returns false on any parse failure so a malformed
+// URL never silently grants trust.
+function isWwwVariantOf(candidate: string, expected: string): boolean {
+  try {
+    const c = new URL(candidate);
+    const e = new URL(expected);
+    // Same scheme + port required — only the hostname's www prefix
+    // is allowed to differ.
+    if (c.protocol !== e.protocol) return false;
+    if (c.port !== e.port) return false;
+    const stripWww = (h: string): string => h.replace(/^www\./i, "");
+    return stripWww(c.hostname) === stripWww(e.hostname);
+  } catch {
+    return false;
+  }
 }
 
 class AuthError extends Error {

@@ -119,6 +119,25 @@ export function AdminPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
+  // Force-refresh path. Wraps Clerk's `getToken({ skipCache: true })`
+  // to ask Clerk for a brand-new JWT even if the cached one is still
+  // technically valid. Hooked into the error banner's "Try again"
+  // button so a stuck token can be replaced without a full page
+  // refresh. Returns the new token (also stuffs it into state so
+  // the 50s interval is reset).
+  async function forceRefreshToken(): Promise<string | null> {
+    try {
+      const t = await getToken({ skipCache: true });
+      if (t) {
+        setToken(t);
+        return t;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
   async function loadResults(authToken: string, windowDays: number) {
     setLoading(true);
     setError("");
@@ -127,15 +146,45 @@ export function AdminPage() {
         headers: { Authorization: `Bearer ${authToken}` },
       });
       if (res.status === 401 || res.status === 403) {
-        // 401 = Clerk session expired (token refresh useEffect should
-        // have caught it; if it's 401 the session is genuinely gone).
-        // 403 = signed in but email is not on ADMIN_EMAILS allowlist.
-        // Either way, surface an explicit error rather than silently
-        // emptying the page like the legacy `logout()` flow did.
+        // 401 = Clerk JWT rejected by the backend (expired, bad
+        // azp / issuer, signature mismatch — see verifyClerkJwt).
+        // 403 = signed in but email isn't on ADMIN_EMAILS allowlist.
+        // We read the response body so the admin sees the REAL
+        // cause instead of a generic "session expired" — historically
+        // we'd hide the actual error and force a page refresh, which
+        // didn't help when the underlying cause was a config issue
+        // (mismatched FRONTEND_URL, www vs apex, etc.).
+        let backendDetail = "";
+        try {
+          const body = (await res.json()) as { error?: string };
+          if (typeof body.error === "string") backendDetail = body.error;
+        } catch {
+          /* non-JSON body, fall through */
+        }
+        if (res.status === 401) {
+          // Try ONE auto-retry with a force-refreshed token before
+          // surfacing the error. Covers the common "Clerk cached an
+          // about-to-expire token" case — by the time we render the
+          // banner, getToken({ skipCache: true }) usually returns
+          // a fresh JWT and the next request just works.
+          const fresh = await forceRefreshToken();
+          if (fresh && fresh !== authToken) {
+            const retry = await fetch(
+              `${API_BASE}/api/admin/results?days=${windowDays}`,
+              { headers: { Authorization: `Bearer ${fresh}` } },
+            );
+            if (retry.ok) {
+              const json = (await retry.json()) as { data: ResultRow[] };
+              setRows(json.data);
+              return;
+            }
+            // Retry also failed — fall through to error banner.
+          }
+        }
         setError(
           res.status === 401
-            ? "Your session expired. Refresh the page to sign back in."
-            : "Your account is not on the admin allowlist.",
+            ? `Session rejected by the server${backendDetail ? ` (${backendDetail})` : ""}. Click "Try again" to fetch a fresh token.`
+            : `Your account is not on the admin allowlist${backendDetail ? ` (${backendDetail})` : ""}.`,
         );
         return;
       }
@@ -147,6 +196,21 @@ export function AdminPage() {
     } finally {
       setLoading(false);
     }
+  }
+
+  // Click handler for the "Try again" button in the error banner.
+  // Force-refreshes the Clerk token, then re-runs loadResults. If
+  // the token refresh fails outright, surfaces a clearer error.
+  async function handleTryAgain() {
+    setError("");
+    const fresh = await forceRefreshToken();
+    if (!fresh) {
+      setError(
+        "Clerk couldn't mint a new session token — your sign-in may have lapsed. Reload the page to sign back in.",
+      );
+      return;
+    }
+    void loadResults(fresh, days);
   }
 
   async function refreshActuals() {
@@ -283,8 +347,37 @@ export function AdminPage() {
         </div>
       )}
       {error && (
-        <div className="lfg-error-banner" role="alert" style={{ marginBottom: 12 }}>
-          {error}
+        <div
+          className="lfg-error-banner"
+          role="alert"
+          style={{
+            marginBottom: 12,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 12,
+            flexWrap: "wrap",
+          }}
+        >
+          <span style={{ flex: 1, minWidth: 200 }}>{error}</span>
+          <button
+            type="button"
+            onClick={handleTryAgain}
+            style={{
+              appearance: "none",
+              background: "var(--surface)",
+              color: "var(--text-primary)",
+              border: "1px solid var(--surface-border)",
+              padding: "6px 12px",
+              borderRadius: 6,
+              cursor: "pointer",
+              fontSize: "0.8rem",
+              fontWeight: 600,
+              fontFamily: "inherit",
+            }}
+          >
+            Try again
+          </button>
         </div>
       )}
 
