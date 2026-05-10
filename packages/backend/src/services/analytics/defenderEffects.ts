@@ -422,6 +422,13 @@ export interface DefenderEffectLookup {
   // fallback (n mpg)") so users can tell when the chosen defender is a
   // rotation player vs a starter.
   fallbackMpg?: number;
+  // When the #1 defender (by samples) was filtered out due to injury
+  // status, the name of that primary defender so the cite can read
+  // "vs Ausar (Duren doubtful — using #2 defender)" rather than just
+  // "vs Ausar." Without this transparency users see a confusing cite
+  // (Ausar isn't Mobley's primary defender) and lose trust in the
+  // model's reasoning. Set only when the fallback fired.
+  preferredDefenderUnavailable?: { name: string; reason: string };
   // Shooter's expected possessions tonight (mpg/48 × pace × 0.9 — the
   // shooter's TOTAL personal possessions). Used by the position-
   // fallback path which has no measured per-pair share, in conjunction
@@ -610,6 +617,23 @@ export async function loadDefenderEffectForShooter(
   // should be picked instead.
   const eligible = candidates.filter((c) => !outOpponentIds.has(c.defenderId));
 
+  // Detect "#1 defender filtered out due to injury status" — used by
+  // the Mobley/Ausar transparency fix. When the highest-samples
+  // defender (#1 by `orderBy` above) is in `outOpponentIds`, the
+  // function falls through to #2 (e.g., Ausar over Duren). Without
+  // this signal the cite reads "vs Ausar" with no context — users
+  // who know basketball ask "but Duren is the primary, why Ausar?"
+  // Capture the displaced #1's name so downstream callers can render
+  // "vs Ausar (Duren doubtful — using #2 defender)".
+  const candidateTop = candidates[0];
+  const preferredDefenderUnavailable =
+    candidateTop && outOpponentIds.has(candidateTop.defenderId)
+      ? {
+          name: `${candidateTop.defender.firstName} ${candidateTop.defender.lastName}`,
+          reason: "doubtful",
+        }
+      : undefined;
+
   // Personal possessions estimate for converting per-100 to per-game.
   // (mpg / 48) × matchupPace × 0.9 (≈ team usage share). Typical
   // starter: 30/48 × 99 × 0.9 ≈ 56 personal possessions.
@@ -685,6 +709,7 @@ export async function loadDefenderEffectForShooter(
       },
       expectedPossessions,
       avgPossessionsPerGame: topAvgPerGame + secondAvgPerGame,
+      preferredDefenderUnavailable,
     };
   }
 
@@ -700,6 +725,7 @@ export async function loadDefenderEffectForShooter(
       source: "pair",
       expectedPossessions,
       avgPossessionsPerGame: topAvgPerGame,
+      preferredDefenderUnavailable,
     };
   }
 
@@ -715,6 +741,7 @@ export async function loadDefenderEffectForShooter(
     source: "pair",
     expectedPossessions,
     avgPossessionsPerGame: topAvgPerGame,
+    preferredDefenderUnavailable,
   };
 }
 

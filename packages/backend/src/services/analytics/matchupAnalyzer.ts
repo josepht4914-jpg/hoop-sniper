@@ -1714,6 +1714,7 @@ export async function analyzeMatchup(
       homeDefenderEffect?.defenderName ?? null,
       outNamesById,
       homeOutForCorrelation,
+      homeDefenderEffect?.preferredDefenderUnavailable,
     );
     // Layered factors only fire when scenario didn't take primacy.
     // When scenario IS primary, applying these would double-count the
@@ -2018,6 +2019,7 @@ export async function analyzeMatchup(
       awayDefenderEffect?.defenderName ?? null,
       outNamesById,
       awayOutForCorrelation,
+      awayDefenderEffect?.preferredDefenderUnavailable,
     );
     if (!awayScenarioApplied) {
       // Reuse the pre-loaded ridge effects (cold-start gate above).
@@ -5423,6 +5425,12 @@ function applyScenarioBaselineToProjections(
   defenderName: string | null,
   outNamesById: Map<string, string>,
   outIds: Set<string>,
+  // When `defenderName` is the #2 defender because the team's #1
+  // defender was filtered out due to injury status, this carries the
+  // displaced #1's name + reason. Surfaces in the cite as
+  // "vs Ausar (Duren doubtful — using #2 defender)" so the user
+  // doesn't see an apparently-wrong defender name with no context.
+  preferredDefenderUnavailable?: { name: string; reason: string },
 ): boolean {
   if (!scenario) return false;
   // Returned even when sub-threshold for transparency, but we only
@@ -5507,13 +5515,26 @@ function applyScenarioBaselineToProjections(
     sp.low = round(sp.low + delta, 1);
     sp.high = round(sp.high + delta, 1);
     appliedAny = true;
+    // Defender label: if the assigned defender is the #2 because the
+    // primary was filtered out due to injury, surface that context so
+    // the cite reads "vs Ausar Thompson (Duren doubtful — using #2
+    // defender)" instead of just "vs Ausar Thompson" (which confuses
+    // anyone who knows the actual primary defender). Only fires for
+    // tiers that mention the defender in matchDesc.
+    const defenderLabel = (() => {
+      const base = defenderName ?? "defender";
+      if (preferredDefenderUnavailable && defenderName) {
+        return `${base} (${preferredDefenderUnavailable.name} ${preferredDefenderUnavailable.reason} — using #2 defender)`;
+      }
+      return base;
+    })();
     const matchDesc =
       scenario.matchType === "exact"
-        ? `vs ${defenderName ?? "defender"} with ${outNamesShort.join("/")} out`
+        ? `vs ${defenderLabel} with ${outNamesShort.join("/")} out`
         : scenario.matchType === "partial"
-          ? `vs ${defenderName ?? "defender"} with ${outNamesShort.join("/")} mostly out`
+          ? `vs ${defenderLabel} with ${outNamesShort.join("/")} mostly out`
           : scenario.matchType === "defender-only"
-            ? `vs ${defenderName ?? "defender"} historically`
+            ? `vs ${defenderLabel} historically`
             : `with ${outNamesShort.join("/")} out`;
     sp.factors.push({
       label: "Scenario-matched baseline",
@@ -5801,7 +5822,7 @@ function canonName(s: string): string {
 // e.g. "Reaves averages 15.5 over 4 games" when actual was 17.5.
 // Bumping the version here forces all cached MAs to regenerate with
 // the new prompt on next read.
-const PLAYER_PROJECTION_VERSION = "v29";
+const PLAYER_PROJECTION_VERSION = "v30";
 
 // ---------------------------------------------------------------------------
 // Team context + projection helpers
