@@ -221,8 +221,30 @@ function htmlToText(html: string): string {
     .replace(/&quot;/g, '"')
     .replace(/&#39;/g, "'")
     .replace(/&apos;/g, "'");
-  // Collapse runs of whitespace.
-  return text.replace(/\s+/g, " ").trim();
+  // Collapse runs of whitespace BUT preserve newlines so
+  // sliceForRelevance can split on paragraph boundaries downstream.
+  //
+  // Bug history (May 2026 audit): the prior `replace(/\s+/g, " ")`
+  // collapsed newlines into spaces, which destroyed every paragraph
+  // boundary that the `<\/(p|div|li|h[1-6]|br)>` line above
+  // deliberately inserted. Result: a 8302-char article became ONE
+  // giant chunk dominated by sportsbook nav-chrome (BetMGM bonuses,
+  // FanDuel promos, etc.) at the front. The recently-tightened
+  // anti-hallucination prompt (commit 314cf28) then correctly
+  // refused to extract picks from such low-signal input. Covers.com
+  // (60% of historical expert signal) went silent on 2026-05-05
+  // for this reason. The fix below preserves \n boundaries so the
+  // slicer can actually split, drop chrome, and feed clean
+  // per-paragraph chunks to Claude.
+  //
+  // Affects ALL fetchHtmlArticles sources — covers, vegasinsider,
+  // sportsgambler, pickswise, actionnetwork. They were all hitting
+  // the same broken slicing.
+  return text
+    .replace(/[ \t]+/g, " ") // collapse horizontal whitespace only
+    .replace(/\n[ \t]*/g, "\n") // strip leading-of-line whitespace
+    .replace(/\n{3,}/g, "\n\n") // cap consecutive blank lines at 2
+    .trim();
 }
 
 // Slice a long article into player-relevant paragraphs. Claude can
@@ -1332,6 +1354,81 @@ export function getSourceHealthSummary(lookbackMs = 24 * 60 * 60 * 1000): Array<
     bySource.set(e.source, cur);
   }
   return [...bySource.values()].sort((a, b) => b.fetches - a.fetches);
+}
+
+// 24h-stale source-health check. Runs at the end of each scheduler
+// tick. For every registered source (article + structured), checks
+// when it last produced a pick written to expert_picks. If >24h ago
+// for a source that's still in rotation, logs a single-line warning.
+//
+// Why: the May 2026 audit found covers.com went silent on 2026-05-05
+// and nobody noticed for 5 days because the existing in-memory ring
+// buffer resets on container restart and the per-source counts in
+// `getSourceHealthSummary` only show what fired RECENTLY, not what
+// went MISSING. This check uses the DB (persistent), compares the
+// last-seen timestamp against the registered-source list, and yells
+// loudly when a source rots silently. One log line per stale source
+// per tick — cheap to monitor in Vercel/Azure logs.
+//
+// Returns the warnings as an array so callers (e.g. /api/admin/scraper-
+// health) can surface them in a UI panel.
+export async function checkStaleSources(
+  prisma: PrismaClient,
+  staleAfterMs = 24 * 60 * 60 * 1000,
+): Promise<Array<{ source: string; lastSeenAt: Date | null; staleHours: number | null }>> {
+  // All sources currently registered for fetch attempts. Cull from
+  // SOURCES / STRUCTURED_SOURCES to remove from the watchlist.
+  const registeredSources = [
+    ...SOURCES.map((s) => s.label),
+    ...STRUCTURED_SOURCES.map((s) => s.label),
+  ];
+  // Pull the most-recent fetchedAt per source from expert_picks. Only
+  // counts fetches that PRODUCED a pick (writing rows to expert_picks);
+  // a source that fetched but extracted 0 picks for 24h is functionally
+  // dead even if the cron is still hitting it.
+  const recentBySource = await prisma.expertPick.groupBy({
+    by: ["source"],
+    _max: { fetchedAt: true },
+    where: { source: { in: registeredSources } },
+  });
+  const lastSeenMap = new Map<string, Date | null>();
+  for (const row of recentBySource) {
+    lastSeenMap.set(row.source, row._max.fetchedAt);
+  }
+  const cutoff = Date.now() - staleAfterMs;
+  const stale: Array<{
+    source: string;
+    lastSeenAt: Date | null;
+    staleHours: number | null;
+  }> = [];
+  for (const source of registeredSources) {
+    const lastSeen = lastSeenMap.get(source) ?? null;
+    if (lastSeen == null) {
+      // Source has NEVER produced a pick. Either freshly added (give
+      // it a tick or two before alerting) or fundamentally broken
+      // (paywalled, JS-hydrated, etc). Either way, it's stale.
+      stale.push({ source, lastSeenAt: null, staleHours: null });
+      continue;
+    }
+    if (lastSeen.getTime() < cutoff) {
+      const staleHours = (Date.now() - lastSeen.getTime()) / (60 * 60 * 1000);
+      stale.push({
+        source,
+        lastSeenAt: lastSeen,
+        staleHours: Math.round(staleHours * 10) / 10,
+      });
+    }
+  }
+  // Single-line warning per stale source — easy to grep / alert on.
+  for (const s of stale) {
+    const tail =
+      s.lastSeenAt == null
+        ? "NEVER produced a pick (configured but inactive)"
+        : `last seen ${s.staleHours}h ago (${s.lastSeenAt.toISOString()})`;
+    // eslint-disable-next-line no-console
+    console.warn(`[expertConsensus][stale-source] ${s.source}: ${tail}`);
+  }
+  return stale;
 }
 
 export async function fetchExpertConsensus(
