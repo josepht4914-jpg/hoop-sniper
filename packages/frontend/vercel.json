@@ -2,6 +2,14 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "rewrites": [
     {
+      "source": "/sitemap.xml",
+      "destination": "https://api.propedge.app/sitemap.xml"
+    },
+    {
+      "source": "/robots.txt",
+      "destination": "https://api.propedge.app/robots.txt"
+    },
+    {
       "source": "/((?!assets/|favicon\\.|robots\\.txt|sitemap\\.xml).*)",
       "destination": "/index.html"
     }

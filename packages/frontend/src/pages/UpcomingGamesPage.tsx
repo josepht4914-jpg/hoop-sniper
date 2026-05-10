@@ -629,6 +629,67 @@ export function GameMatchupPage() {
     ? `${data.game.awayTeam.abbreviation} @ ${data.game.homeTeam.abbreviation} matchup`
     : "Matchup";
 
+  // Programmatic SEO description — pulls in the model's projected
+  // margin/total when available so the search snippet has a real
+  // hook ("Pistons +4 favored, total 228.5") rather than generic
+  // boilerplate. Falls back gracefully to a plain teams-only line
+  // for games whose analysis hasn't been computed yet.
+  const seoDescription = (() => {
+    if (!data?.game) return undefined;
+    const { homeTeam, awayTeam, isFinal, homeScore, awayScore } = data.game;
+    if (isFinal && homeScore != null && awayScore != null) {
+      const winner =
+        homeScore > awayScore ? homeTeam.name : awayTeam.name;
+      return `${awayTeam.name} at ${homeTeam.name} final: ${awayScore}-${homeScore}. ${winner} won. Full PropEdge model breakdown — player projections, prop tendencies, and matchup grade.`;
+    }
+    const proj = data.modelProjection;
+    const projLine = proj
+      ? ` Model favors ${proj.favoriteName} (${(proj.favoriteWinProb * 100).toFixed(0)}% win prob), implied total ${proj.impliedTotal.toFixed(1)}.`
+      : "";
+    return `${awayTeam.name} at ${homeTeam.name} — PropEdge projected score, player props, and key matchups.${projLine}`;
+  })();
+
+  // Schema.org SportsEvent JSON-LD. Helps Google build a rich
+  // result for "<away> at <home> <date>" queries — same shape
+  // ESPN/Yahoo use, so we're playing in the standard pool of NBA
+  // game pages. Keyed by game id so navigating between games
+  // replaces the block.
+  const eventJsonLd: Record<string, unknown> | undefined = data?.game
+    ? {
+        "@context": "https://schema.org",
+        "@type": "SportsEvent",
+        name: `${data.game.awayTeam.name} at ${data.game.homeTeam.name}`,
+        sport: "Basketball",
+        startDate: data.game.date,
+        eventStatus: data.game.isFinal
+          ? "https://schema.org/EventCompleted"
+          : "https://schema.org/EventScheduled",
+        homeTeam: {
+          "@type": "SportsTeam",
+          name: data.game.homeTeam.name,
+        },
+        awayTeam: {
+          "@type": "SportsTeam",
+          name: data.game.awayTeam.name,
+        },
+        organizer: {
+          "@type": "Organization",
+          name: "NBA",
+        },
+        ...(data.game.isFinal &&
+        data.game.homeScore != null &&
+        data.game.awayScore != null
+          ? {
+              // Final score lives on the SportsEvent as a free-text
+              // description; Schema.org doesn't have a structured
+              // score field. Including it improves Google's
+              // "<team> vs <team> score" intent matching.
+              description: `Final: ${data.game.awayTeam.name} ${data.game.awayScore}, ${data.game.homeTeam.name} ${data.game.homeScore}`,
+            }
+          : {}),
+      }
+    : undefined;
+
   return (
     <div
       style={{
@@ -640,12 +701,10 @@ export function GameMatchupPage() {
     >
       <DocumentHead
         title={matchupTitle}
-        description={
-          data?.game
-            ? `Model analysis for ${data.game.awayTeam.name} at ${data.game.homeTeam.name} — projected score, key matchups, and prop tendencies.`
-            : undefined
-        }
+        description={seoDescription}
         canonical={id ? `/games/${id}` : undefined}
+        jsonLd={eventJsonLd}
+        jsonLdId={id ? `game-${id}` : undefined}
       />
       {/* Back to /upcoming, NOT to / (landing page).
           Audit (May 2026) found this used to=`/` which dumped

@@ -218,6 +218,82 @@ export function PlayerPage() {
   const headshotUrl = nbaHeadshotUrl(player.externalId);
   const playerName = `${player.firstName} ${player.lastName}`;
 
+  // Programmatic SEO copy — built from on-page numbers so the search
+  // result snippet is descriptive rather than generic boilerplate. We
+  // prefer season averages (totalPoints / gamesLogged) over the user-
+  // selectable windowSummary because seasonTotals is deterministic on
+  // first paint, and windowSummary depends on which pill the user
+  // last clicked. Falls back gracefully when the player has no logs.
+  const gp = player.seasonTotals.gamesLogged;
+  const seasonPpg = gp > 0 ? player.seasonTotals.totalPoints / gp : null;
+  const seasonRpg = gp > 0 ? player.seasonTotals.totalRebounds / gp : null;
+  const seasonApg = gp > 0 ? player.seasonTotals.totalAssists / gp : null;
+  const teamLine = player.team
+    ? `${player.team.name}${player.position ? ` ${player.position}` : ""}`
+    : "Free agent";
+  const statLine =
+    seasonPpg != null && seasonRpg != null && seasonApg != null
+      ? ` Season averages: ${seasonPpg.toFixed(1)} PPG, ${seasonRpg.toFixed(1)} RPG, ${seasonApg.toFixed(1)} APG over ${gp} games.`
+      : "";
+  const seoDescription = `${playerName} — ${teamLine}.${statLine} PropEdge tracks shooting splits, shot chart, recent game logs, and on-off impact for every NBA player.`;
+
+  // Schema.org Person JSON-LD. Lets Google build a rich knowledge-
+  // panel-style result for "<player name> stats" queries — pulling
+  // the headshot, team, position, and season averages straight from
+  // our DB. Keyed by player.id so navigating between players replaces
+  // the block instead of stacking.
+  const personJsonLd: Record<string, unknown> = {
+    "@context": "https://schema.org",
+    "@type": "Person",
+    name: playerName,
+    jobTitle: "Basketball Player",
+    description: seoDescription,
+    ...(headshotUrl ? { image: headshotUrl } : {}),
+    ...(player.team
+      ? {
+          affiliation: {
+            "@type": "SportsTeam",
+            name: player.team.name,
+            sport: "Basketball",
+          },
+        }
+      : {}),
+    ...(seasonPpg != null
+      ? {
+          additionalProperty: [
+            {
+              "@type": "PropertyValue",
+              name: "Points Per Game",
+              value: Number(seasonPpg.toFixed(1)),
+            },
+            ...(seasonRpg != null
+              ? [
+                  {
+                    "@type": "PropertyValue",
+                    name: "Rebounds Per Game",
+                    value: Number(seasonRpg.toFixed(1)),
+                  },
+                ]
+              : []),
+            ...(seasonApg != null
+              ? [
+                  {
+                    "@type": "PropertyValue",
+                    name: "Assists Per Game",
+                    value: Number(seasonApg.toFixed(1)),
+                  },
+                ]
+              : []),
+            {
+              "@type": "PropertyValue",
+              name: "Games Logged",
+              value: gp,
+            },
+          ],
+        }
+      : {}),
+  };
+
   return (
     <div
       style={
@@ -228,7 +304,11 @@ export function PlayerPage() {
     >
       <DocumentHead
         title={`${playerName} — Stats, Shot Chart & Splits`}
-        description={`${playerName} (${player.team?.abbreviation ?? "FA"})${player.position ? ` · ${player.position}` : ""}. Recent games, shooting splits, hex/zone shot chart, and on-off impact.`}
+        description={seoDescription}
+        canonical={`/players/${player.id}`}
+        ogImage={headshotUrl ?? undefined}
+        jsonLd={personJsonLd}
+        jsonLdId={`player-${player.id}`}
       />
       <Link
         to="/players"
