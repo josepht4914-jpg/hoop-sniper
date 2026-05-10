@@ -18,6 +18,7 @@ import { billingRoutes } from "./routes/billing";
 import { feedbackRoutes } from "./routes/feedback";
 import { sitemapRoutes } from "./routes/sitemap";
 import { feedRoutes } from "./routes/feed";
+import { reelHostingRoutes } from "./routes/reels";
 import prisma, { withRetry } from "./db";
 import { registerClerkAuth } from "./services/auth/clerk";
 import {
@@ -341,6 +342,12 @@ export function buildServer(): FastifyInstance {
   // Atom syndication feed at /feed.xml — same root-mount pattern as
   // the sitemap. Public-by-design so RSS readers can subscribe.
   app.register(feedRoutes);
+
+  // Reel mp4 hosting at /reels/:filename. Meta's transcode pipeline
+  // pulls reels from this URL when we hand them a video_url in the
+  // create-container call. Public by construction — same root-mount
+  // pattern as sitemap and feed so the paywall hook can't see it.
+  app.register(reelHostingRoutes);
 
   // Protected routes
   app.register(ingestRoutes, { prefix: "/api/ingest" });
