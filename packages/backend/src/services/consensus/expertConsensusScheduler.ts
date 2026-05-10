@@ -24,7 +24,7 @@
 //     than re-extracting unchanged Reddit comments).
 
 import type { PrismaClient } from "@prisma/client";
-import { fetchExpertConsensus } from "./expertConsensus";
+import { checkStaleSources, fetchExpertConsensus } from "./expertConsensus";
 import { reconcileExpertPicks } from "./expertSourceAccuracy";
 
 // How often a tick fires. Each tick refreshes EVERY upcoming game — we
@@ -124,6 +124,22 @@ export async function runRefreshTick(prisma: PrismaClient): Promise<RefreshTickR
       }
     } catch (e) {
       result.errors.push(`reconcile: ${(e as Error).message}`);
+    }
+    // Stale-source watchdog (May 2026 audit follow-up). Logs a warning
+    // line per registered source that hasn't produced a pick in 24h.
+    // Catches silent rot like the covers.com 2026-05-05 outage — that
+    // bug went unnoticed for 5 days because the in-memory ring resets
+    // on container restart and existing summaries only show what fired
+    // recently, not what went missing. The DB-backed check is
+    // persistent and surfaces the absence directly. Cheap: one
+    // groupBy query, runs once per 20-min tick.
+    try {
+      await checkStaleSources(prisma);
+    } catch (e) {
+      // Don't add to result.errors — health-check failure shouldn't
+      // mask the actual refresh+reconcile work above. Just log.
+      // eslint-disable-next-line no-console
+      console.warn("[expertConsensus] stale-source check failed:", (e as Error).message);
     }
     // We no longer track skipped because every game gets refreshed.
     void now;

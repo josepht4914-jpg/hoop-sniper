@@ -3131,15 +3131,33 @@ function attachBookLines(
         // a separate pregame multi-book set captured, just clear.
         sp.bookLines = [];
       } else {
-        // No PPP snapshot exists for this (player, stat). Keep the
-        // SAVED bookLine on the projection (captured pregame at
-        // MA-gen time, valid as a reference) but strip the multi-book
-        // array — post-tipoff drift can't be trusted across books.
-        // Prior logic nulled the saved bookLine too, which dropped
-        // ~80% of live-game picks from Best Bets (most props don't
-        // have PPP snapshots because Underdog is often the only book
-        // up at MA-gen). See refreshSavedBookLines below for the
-        // matching fix.
+        // No PPP snapshot exists for this (player, stat). Fall back
+        // to the `fallback` index — the previously-saved bookLines
+        // from the last analyze pass, which IS the pregame value
+        // captured at first MA-gen and valid as a reference target
+        // for the user's bet. Mirrors the non-tipped path below
+        // (line 3157-3163) which uses the same fallback. Strip the
+        // multi-book array since post-tipoff drift can't be trusted
+        // across books.
+        //
+        // Bug history: the v1 fix (commit 2520c80) only patched
+        // `refreshSavedBookLines` (which mutates an existing cached
+        // analysis in place). It did NOT patch THIS path
+        // (`attachBookLines`), which builds StatProjection[] from
+        // scratch on FRESH regen. With the freeze-bypass bug also
+        // shipped in the same wave (version-bump triggered regens
+        // for tipped games), every regen on a tipped game wiped
+        // bookLines for ~80% of stats here. Both bugs are now
+        // fixed: the freeze covers regen-on-tipped, this fall-
+        // through covers the case where regen happens anyway
+        // (admin ?refresh=1 with a tipped game).
+        const fbEntry = fb?.get(sp.stat);
+        if (fbEntry) {
+          sp.bookLine = {
+            ...fbEntry.best,
+            isPregame: true,
+          };
+        }
         sp.bookLines = [];
       }
       continue;

@@ -345,18 +345,37 @@ export async function gamesRoutes(app: FastifyInstance): Promise<void> {
       const cachedProjectionList = Array.isArray(cached?.playerProjections)
         ? (cached?.playerProjections as Array<Record<string, unknown>>)
         : [];
+      // POST-TIPOFF FREEZE (May 2026 audit fix v2): the tipped check
+      // is hoisted ABOVE the version-mismatch detector so a version
+      // bump cannot retroactively regenerate predictions for in-
+      // progress or finished games. The original v1 fix only blocked
+      // source-data invalidation (the `if (... && !tipped)` block
+      // below), not version-bump invalidation — every projection-
+      // version bump (today: 6 of them, v25→v31) was silently
+      // rewriting cached predictions for tipped games on next read.
+      // The bettor's pregame snapshot must stay frozen regardless of
+      // what new data lands or what code we ship later. Admin can
+      // still force-regenerate via `?refresh=1` — that path bypasses
+      // this entire block (gated by `if (!refresh)` above).
+      const tipped =
+        game != null &&
+        (game.homeScore != null ||
+          game.awayScore != null ||
+          game.date.getTime() <= Date.now());
       // Bump the version constant in matchupAnalyzer.ts when prose/prompt/
       // template wording changes. Any cached row whose projectionVersion
-      // doesn't match the current one auto-refreshes on next view.
+      // doesn't match the current one auto-refreshes on next view —
+      // EXCEPT when the game has tipped (frozen by the guard above).
       const CURRENT_PROJECTION_VERSION = "v31";
       let needsRefresh =
-        !cached ||
-        cachedProjectionList.some(
-          (entry) =>
-            entry.projectionVersion !== CURRENT_PROJECTION_VERSION ||
-            typeof entry.baselinePpg !== "number" ||
-            typeof entry.ppgLast10 !== "number",
-        );
+        !tipped &&
+        (!cached ||
+          cachedProjectionList.some(
+            (entry) =>
+              entry.projectionVersion !== CURRENT_PROJECTION_VERSION ||
+              typeof entry.baselinePpg !== "number" ||
+              typeof entry.ppgLast10 !== "number",
+          ));
       // Cache invalidation by source-data freshness. The most common
       // "why is the page showing stale numbers after I re-ingested" scenario
       // is: player game logs / season stats / ELO / injury reports got new
@@ -365,23 +384,10 @@ export async function gamesRoutes(app: FastifyInstance): Promise<void> {
       // Each check is one indexed lookup — if ANY of the four source tables
       // has a row with a newer timestamp than the cached analysis, we
       // regenerate. Time-based TTL alone wouldn't catch this fast enough.
-      // POST-TIPOFF FREEZE (May 2026 audit fix): once a game has
-      // started or finished, the cached analysis represents the
-      // prediction at last pregame generation — what a bettor wagered
-      // against. New playerGameLog / ELO / injury rows that arrive
-      // post-tip MUST NOT regenerate the numbers; doing so retroactively
-      // rewrites the prediction with information that wasn't available
-      // at bet time. (Endemic before this fix: 33 finished games in
-      // the last 14 days had MatchupAnalysis.generatedAt > game.date.)
-      // The matching guard already exists in sportsbookLines.ts:1408
-      // for line-locking; just never propagated to the matchup-analysis
-      // path. Admin can still force a regen via ?refresh=1 — that
-      // branch is above this block (`if (!refresh)`).
-      const tipped =
-        game != null &&
-        (game.homeScore != null ||
-          game.awayScore != null ||
-          game.date.getTime() <= Date.now());
+      // (Endemic before the freeze fix: 33 finished games in the last 14
+      // days had MatchupAnalysis.generatedAt > game.date.) The matching
+      // guard already exists in sportsbookLines.ts:1408 for line-locking;
+      // just never propagated to the matchup-analysis path.
       if (cached && !needsRefresh && game && !tipped) {
         const cutoff = cached.generatedAt;
         const teamIds = [game.homeTeam.id, game.awayTeam.id];
