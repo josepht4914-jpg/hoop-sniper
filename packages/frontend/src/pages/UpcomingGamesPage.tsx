@@ -16,6 +16,7 @@ import {
   fetchUpcomingGames,
 } from "../api";
 import { DocumentHead } from "../components/DocumentHead";
+import { ShareButton } from "../components/ShareButton";
 import { PlayerStatChartModal } from "../components/PlayerStatChartModal";
 import { useTheme } from "../hooks/useTheme";
 import { useIsAdmin } from "../hooks/useIsAdmin";
@@ -713,20 +714,36 @@ export function GameMatchupPage() {
           for signed-out visitors only — once a user is inside
           the app shell, all in-app navigation should stay there.
           /upcoming is the canonical "games list" route. */}
-      <Link
-        to="/upcoming"
+      <div
         style={{
-          display: "inline-flex",
+          display: "flex",
           alignItems: "center",
-          gap: 6,
-          color: "var(--text-muted)",
-          textDecoration: "none",
-          fontSize: 13,
+          justifyContent: "space-between",
+          gap: 12,
           marginBottom: 16,
         }}
       >
-        ← All games
-      </Link>
+        <Link
+          to="/upcoming"
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 6,
+            color: "var(--text-muted)",
+            textDecoration: "none",
+            fontSize: 13,
+          }}
+        >
+          ← All games
+        </Link>
+        {data?.game && (
+          <ShareButton
+            text={seoDescription ?? `${data.game.awayTeam.name} at ${data.game.homeTeam.name} — PropEdge`}
+            url={`https://propedge.app/games/${id}`}
+            title={matchupTitle}
+          />
+        )}
+      </div>
 
       {loading && !data && (
         <>
