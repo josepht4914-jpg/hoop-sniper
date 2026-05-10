@@ -500,94 +500,34 @@ const SOURCES: ArticleSource[] = [
   // not prop picks. Claude consistently returned empty pick lists.
   // Burned token budget for zero yield. Re-add only if a CBS-specific
   // picks page is identified.
-  {
-    label: "vegasinsider.com",
-    tier: "high",
-    async fetch(opts) {
-      // Vegas Insider's NBA picks pages. Multiple URLs probed to find
-      // working ones — `/nba/picks/` is the main hub and has article
-      // links the drill-into step follows. Other paths (free-picks,
-      // expert-picks/today) returned 404 in May 2026.
-      const urls = [
-        `https://www.vegasinsider.com/nba/picks/`,
-        `https://www.vegasinsider.com/nba/expert-picks/`,
-        `https://www.vegasinsider.com/nba/free-picks/`,
-      ];
-      return fetchHtmlArticles({
-        source: "vegasinsider.com",
-        urls,
-        playerNames: opts.playerNames,
-      });
-    },
-  },
-  // fantasypros.com REMOVED from picks SOURCES — health probe showed
-  // the projections page IS healthy (18 player hits) but is a STATS
-  // PROJECTION TABLE not a picks article. Claude can't extract
-  // over/under "picks" from numbers alone, so this source consistently
-  // returned 0 picks while burning tokens. The data IS valuable —
-  // it's getting ingested separately as a stats-projection signal
-  // (see services/ingest/statsProjections.ts).
-  {
-    label: "sportsgambler.com",
-    tier: "high",
-    async fetch(opts) {
-      // Multiple paths probed — basketball-specific page often has
-      // more pick density than the generic /betting-tips/ landing.
-      const urls = [
-        `https://www.sportsgambler.com/basketball/nba/`,
-        `https://www.sportsgambler.com/betting-tips/basketball/`,
-        `https://www.sportsgambler.com/betting-tips/`,
-      ];
-      return fetchHtmlArticles({
-        source: "sportsgambler.com",
-        urls,
-        playerNames: opts.playerNames,
-      });
-    },
-  },
-  {
-    label: "pickswise.com",
-    tier: "high",
-    async fetch(opts) {
-      // Pickswise — dedicated handicapper site, free editorial picks.
-      // Multiple URLs to maximize per-game article coverage:
-      //   /nba/best-bets/    — daily best-bets articles
-      //   /nba/prop-bets/    — player prop articles (highest yield)
-      //   /nba/predictions/  — game-by-game preview articles
-      const urls = [
-        `https://www.pickswise.com/nba/picks/`,
-        `https://www.pickswise.com/nba/best-bets/`,
-        `https://www.pickswise.com/nba/prop-bets/`,
-        `https://www.pickswise.com/nba/predictions/`,
-      ];
-      return fetchHtmlArticles({
-        source: "pickswise.com",
-        urls,
-        playerNames: opts.playerNames,
-      });
-    },
-  },
-  {
-    label: "actionnetwork.com",
-    tier: "high",
-    async fetch(opts) {
-      // Action Network — pro handicapper analysis (FanDuel-owned).
-      // /nba/picks links to per-game picks pages like
-      // /nba-game/timberwolves-spurs-score-odds-may-4-2026/290432
-      // which contain detailed pick reasoning. Some content paywalled
-      // but free articles + previews still extract usefully.
-      const urls = [
-        `https://www.actionnetwork.com/nba/picks`,
-        `https://www.actionnetwork.com/nba/props`,
-        `https://www.actionnetwork.com/nba/sharp-report`,
-      ];
-      return fetchHtmlArticles({
-        source: "actionnetwork.com",
-        urls,
-        playerNames: opts.playerNames,
-      });
-    },
-  },
+  // CULLED MAY 2026 — four sources removed after the article-scraper
+  // audit found they were burning Claude tokens for zero (or near-zero)
+  // yield. Joining the existing oddsshark / cbssports / fantasypros
+  // cull pattern documented at lines :492-502 above.
+  //
+  //   - pickswise.com:    0 picks ever produced. Listing pages
+  //     either don't carry inline player names or hit anti-bot walls
+  //     (sliceForRelevance filters everything out before Claude).
+  //   - actionnetwork.com: 0 picks ever produced. Picks paywalled
+  //     behind login; preview pages don't contain enough plain prose
+  //     for the relevance slicer.
+  //   - sportsgambler.com: 0 picks ever produced. Same diagnosis —
+  //     tipping content lives behind dynamic JS or paywalls.
+  //   - vegasinsider.com:  10 picks total over 30 days, last seen
+  //     2026-05-02. Effectively dead.
+  //
+  // Net Claude-token waste before cull: ~75 fetches per scheduler tick
+  // (3 of these + multi-URL probes), nearly all returning empty.
+  // Re-adding any of these requires a working URL that produces
+  // ≥10 player-name hits in plain prose on the listing page (verify
+  // via `htmlToText(await fetchPage(url)).match(playerNameRegex)`).
+  //
+  // STILL ACTIVE in this array: bettingpros.com (the only consistent
+  // producer post-cull) plus covers.com (currently dead since 5/05
+  // pending Cloudflare investigation — kept in the source list as a
+  // placeholder; the structured-source path will produce nothing
+  // until covers.com works again, but the source-health alert will
+  // catch it next time it goes silent).
 ];
 
 // Structured-data sources don't need Claude extraction — they hit

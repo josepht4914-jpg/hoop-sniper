@@ -187,23 +187,18 @@ export async function computeBestBets(prisma: PrismaClient): Promise<BestBetsRes
   // The `homeScore: null` filter is dropped for the same reason —
   // a finished game's picks are still informationally relevant for
   // the rest of the day.
-  // v3.1 (May 2026 user feedback): hide IN-PROGRESS games from Best
-  // Bets while keeping pre-tip and finished games visible. Rationale:
-  //   - Pre-tip games: bettable, the whole point.
-  //   - Finished games: settled-pick transparency for the daily recap;
-  //     keeps the picks the user tracked all day visible until midnight.
-  //   - In-progress games: WORST UX — book lines have moved or locked,
-  //     the model's pre-tip projection is stale, and the user can no
-  //     longer place the underlying bet. Hide.
-  // The `NOT/AND` clause matches "started but not finished" (date in
-  // the past AND homeScore still null). Game.status doesn't exist;
-  // homeScore null = pre-game OR live, non-null = final.
-  const now = new Date();
-  const { dayStart, dayEnd } = easternDayWindow(now);
+  // v3.2 (May 2026, REVERTED 4339333's hide-in-progress filter):
+  // Per user clarification, the issue wasn't that started games
+  // SHOULD be hidden — it was that the picks DISAPPEARED for those
+  // games when they went live (likely because sportsbooks pull props
+  // at tipoff and the line-driven pick gate drops them without book
+  // lines to compare against). Real fix is in the picks pipeline,
+  // not the games filter. Show all games on the day's slate
+  // regardless of state — pre-tip, in-progress, and final.
+  const { dayStart, dayEnd } = easternDayWindow(new Date());
   const rawUpcoming = await prisma.game.findMany({
     where: {
       date: { gte: dayStart, lt: dayEnd },
-      NOT: { AND: [{ date: { lt: now } }, { homeScore: null }] },
     },
     include: {
       homeTeam: true,

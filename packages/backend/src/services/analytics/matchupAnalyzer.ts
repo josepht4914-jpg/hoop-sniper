@@ -3114,10 +3114,15 @@ function attachBookLines(
         // a separate pregame multi-book set captured, just clear.
         sp.bookLines = [];
       } else {
-        // No pregame snapshot exists for this (player, stat). Strip
-        // bookLine + bookLines entirely so the UI doesn't render a
-        // misleading post-tip number.
-        sp.bookLine = null;
+        // No PPP snapshot exists for this (player, stat). Keep the
+        // SAVED bookLine on the projection (captured pregame at
+        // MA-gen time, valid as a reference) but strip the multi-book
+        // array — post-tipoff drift can't be trusted across books.
+        // Prior logic nulled the saved bookLine too, which dropped
+        // ~80% of live-game picks from Best Bets (most props don't
+        // have PPP snapshots because Underdog is often the only book
+        // up at MA-gen). See refreshSavedBookLines below for the
+        // matching fix.
         sp.bookLines = [];
       }
       continue;
@@ -3244,12 +3249,25 @@ export async function refreshSavedBookLines(
               mutated = true;
             }
           } else {
-            // Case (b): no pregame snapshot — null out everything so
-            // the UI doesn't render a stale/live value.
-            if (sp.bookLine != null) {
-              sp.bookLine = null;
-              mutated = true;
-            }
+            // Case (b): no PPP snapshot for this (player, stat) — but
+            // we still have a SAVED bookLine on the projection itself
+            // (captured at MA generation, which is pregame). The prior
+            // logic NULLED that saved bookLine out post-tipoff, on the
+            // theory that without a PPP snapshot the value couldn't be
+            // trusted. But that's overcorrected: only ~20% of the
+            // typical 69-prop slate gets PPP snapshots (depends on
+            // which books were up at MA-gen — Underdog often the only
+            // one). Nulling the rest dropped 80% of live-game picks
+            // from Best Bets — exactly the user-reported "no picks
+            // when games are playing" symptom.
+            //
+            // Fix (May 2026): keep the saved bookLine (it's the
+            // pregame value that was captured for this player at
+            // MA-gen time and a valid reference for the user's bet),
+            // just strip the multi-book array `sp.bookLines` since
+            // post-tipoff drift can't be trusted across books. Picks
+            // gate in computeBestBets.ts:342 then sees a valid
+            // bookLine.value and the live-game picks survive.
             if (Array.isArray(sp.bookLines) && sp.bookLines.length > 0) {
               sp.bookLines = [];
               mutated = true;
@@ -5411,25 +5429,33 @@ function applyScenarioBaselineToProjections(
   // apply when useAsPrimary OR samples ≥ 3 (minimal Bayesian blend).
   if (!scenario.useAsPrimary && scenario.samples < 3) return false;
 
-  // Defender-only tier: skip REBOUNDS adjustment.
+  // Skip REBOUNDS adjustment on ANY defender-bearing tier.
   //
   // Background: applyDefenderEffectToProjections at ~line 3978 already
   // skips rebounds with the comment "who guards a shooter doesn't
-  // meaningfully change rebound output." But the scenario-baseline
-  // path was inheriting the defender label from `defender-only`-tier
-  // matches and applying the resulting rebPg adjustment to rebounds
-  // anyway, producing the misattribution the user reported on Evan
-  // Mobley (rebound projection cited Ausar Thompson — a guard-forward
-  // who plays ~2-4 min of actual matchup time per game vs Mobley but
-  // logged ≥3 partial possessions in some shared games, enough to
-  // clear the scenarioBaseline.ts:157 filter). Mirror the precedent:
-  // defender identity has weak causal link to rebound output, so the
-  // rebounds entry in this tier reads as noise.
-  const skipReboundsTier = scenario.matchType === "defender-only";
+  // meaningfully change rebound output." Mirror that precedent here:
+  // any scenario tier whose match key includes a defender (`exact`,
+  // `partial`, `defender-only`) shouldn't produce rebound deltas.
+  // Only `out-only` (purely teammate-rotation/usage shift) has a
+  // real causal link to rebound output — when teammates are out, the
+  // rotation reshuffles and rebound opportunities redistribute.
+  //
+  // Mobley/Ausar regression (May 2026): user reported scenario citing
+  // Ausar Thompson (G-F, 6.42 RPG) on Mobley's rebound projection
+  // when DET's actual primary rebounder is Duren (9.96 RPG, 30.5 MPG).
+  // Agent investigation confirmed: no rebounder-pair table exists,
+  // schema only tracks defender pairs. So citation IS the defender
+  // pair, mislabeled as relevant-for-rebounds. Prior fix (commit
+  // 4339333) carved out `defender-only` tier; widening to all
+  // defender-bearing tiers per Agent B's deeper-fix recommendation.
+  // The deeper share-of-total-possessions defender gate (filtering
+  // switch-defenders like Ausar from EVER being selected as primary)
+  // is still deferred — needs a separate query rework.
+  const tierUsesDefender = scenario.matchType !== "out-only";
 
   const statValueByKind: Record<string, number> = {
     points: scenario.ppg,
-    rebounds: skipReboundsTier ? Number.NaN : scenario.rebPg,
+    rebounds: tierUsesDefender ? Number.NaN : scenario.rebPg,
     assists: scenario.astPg,
     threes: scenario.threesPg,
   };
@@ -5775,7 +5801,7 @@ function canonName(s: string): string {
 // e.g. "Reaves averages 15.5 over 4 games" when actual was 17.5.
 // Bumping the version here forces all cached MAs to regenerate with
 // the new prompt on next read.
-const PLAYER_PROJECTION_VERSION = "v28";
+const PLAYER_PROJECTION_VERSION = "v29";
 
 // ---------------------------------------------------------------------------
 // Team context + projection helpers
