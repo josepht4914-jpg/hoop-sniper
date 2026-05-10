@@ -26,6 +26,7 @@ import { postTweet } from "./twitterClient";
 import { postBluesky } from "./blueskyClient";
 import { postDiscord, type DiscordEmbed } from "./discordClient";
 import { generateRedditDrafts } from "./redditDrafts";
+import { runDailyReelPipeline } from "./dailyReel";
 
 // Hardcoded inbox per spec. Pull this out of code and into env if/when
 // the destination needs to vary.
@@ -163,6 +164,22 @@ export async function fireBestBetsEmail(
       logger?.error({
         bestBetsEmail: "reddit-drafts-error",
         err: (rdErr as Error).message,
+      });
+    }
+
+    // Video pipeline — gated behind ENABLE_VIDEO_PIPELINE=true so
+    // ffmpeg-static + resvg native bindings are only exercised when
+    // explicitly opted in. Returns "skipped" when the flag isn't
+    // set, "sent" when YouTube/IG/Threads at least one succeeded,
+    // "failed" on render/encode error. The email path is never
+    // affected by any video-pipeline failure mode.
+    try {
+      const r = await runDailyReelPipeline(prisma, { now, logger });
+      logger?.info({ bestBetsEmail: "video-pipeline", ...r });
+    } catch (vpErr) {
+      logger?.error({
+        bestBetsEmail: "video-pipeline-error",
+        err: (vpErr as Error).message,
       });
     }
 
