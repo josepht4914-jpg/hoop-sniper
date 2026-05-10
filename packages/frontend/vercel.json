@@ -10,7 +10,11 @@
       "destination": "https://api.propedge.app/robots.txt"
     },
     {
-      "source": "/((?!assets/|favicon\\.|robots\\.txt|sitemap\\.xml).*)",
+      "source": "/feed.xml",
+      "destination": "https://api.propedge.app/feed.xml"
+    },
+    {
+      "source": "/((?!assets/|favicon\\.|robots\\.txt|sitemap\\.xml|feed\\.xml).*)",
       "destination": "/index.html"
     }
   ],

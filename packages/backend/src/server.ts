@@ -17,6 +17,7 @@ import { subscriberRoutes } from "./routes/subscribers";
 import { billingRoutes } from "./routes/billing";
 import { feedbackRoutes } from "./routes/feedback";
 import { sitemapRoutes } from "./routes/sitemap";
+import { feedRoutes } from "./routes/feed";
 import prisma, { withRetry } from "./db";
 import { registerClerkAuth } from "./services/auth/clerk";
 import {
@@ -336,6 +337,10 @@ export function buildServer(): FastifyInstance {
   // start with one of PAID_PREFIXES (all `/api/...`), so these
   // routes pass through unauthenticated by construction.
   app.register(sitemapRoutes);
+
+  // Atom syndication feed at /feed.xml — same root-mount pattern as
+  // the sitemap. Public-by-design so RSS readers can subscribe.
+  app.register(feedRoutes);
 
   // Protected routes
   app.register(ingestRoutes, { prefix: "/api/ingest" });

@@ -22,6 +22,7 @@ import {
 import { TEAM_COLOR } from "./UpcomingGamesPage";
 import { DocumentHead } from "../components/DocumentHead";
 import { PlayerStatChartModal } from "../components/PlayerStatChartModal";
+import { ShareButton } from "../components/ShareButton";
 
 const STAT_UNIT: Record<BestBet["stat"], string> = {
   points: "pts",
@@ -66,14 +67,35 @@ export function BestBetsPage(): JSX.Element {
         canonical="/best-bets"
       />
 
-      <header>
-        <div className="lfg-page-eyebrow">Curated picks</div>
-        <h1 className="lfg-page-title">Today&apos;s Best Bets</h1>
-        <p className="lfg-page-lead">
-          Curated to picks where the model has a strong edge AND at least one
-          independent source — sharp line movement or expert articles — agrees.
-          Books at +EV alone don&apos;t make the list. Quality over quantity.
-        </p>
+      <header
+        style={{
+          display: "flex",
+          alignItems: "flex-start",
+          justifyContent: "space-between",
+          gap: 16,
+          flexWrap: "wrap",
+        }}
+      >
+        <div style={{ flex: 1, minWidth: 280 }}>
+          <div className="lfg-page-eyebrow">Curated picks</div>
+          <h1 className="lfg-page-title">Today&apos;s Best Bets</h1>
+          <p className="lfg-page-lead">
+            Curated to picks where the model has a strong edge AND at least one
+            independent source — sharp line movement or expert articles — agrees.
+            Books at +EV alone don&apos;t make the list. Quality over quantity.
+          </p>
+        </div>
+        {bets && bets.length > 0 && (
+          <ShareButton
+            text={(() => {
+              const top = bets[0];
+              const unit = STAT_UNIT[top.stat] ?? top.stat;
+              return `Tonight's top PropEdge pick: ${top.playerName} ${top.side.toUpperCase()} ${top.bookLine.toFixed(1)} ${unit} (model ${top.modelMid.toFixed(1)}, ${top.strengthTier} edge).`;
+            })()}
+            url="https://propedge.app/best-bets"
+            title="PropEdge — Today's Best Bets"
+          />
+        )}
       </header>
 
       {err && (

@@ -19,6 +19,7 @@ import { ShotChart } from "../components/ShotChart";
 import { PlayerAvatar, nbaHeadshotUrl } from "../components/PlayerAvatar";
 import { teamColor } from "./UpcomingGamesPage";
 import { DocumentHead } from "../components/DocumentHead";
+import { ShareButton } from "../components/ShareButton";
 
 // Available averaging windows for the rich-stats panel. Player page
 // fetches recent-games with the chosen limit; backend returns the
@@ -310,18 +311,32 @@ export function PlayerPage() {
         jsonLd={personJsonLd}
         jsonLdId={`player-${player.id}`}
       />
-      <Link
-        to="/players"
+      <div
         style={{
-          fontSize: "0.8rem",
-          color: "var(--text-muted)",
-          textDecoration: "none",
-          display: "inline-block",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 12,
           marginBottom: "0.85rem",
         }}
       >
-        ← All players
-      </Link>
+        <Link
+          to="/players"
+          style={{
+            fontSize: "0.8rem",
+            color: "var(--text-muted)",
+            textDecoration: "none",
+          }}
+        >
+          ← All players
+        </Link>
+        <ShareButton
+          text={seoDescription}
+          url={`https://propedge.app/players/${player.id}`}
+          title={`${playerName} — PropEdge`}
+          tColor={tColor}
+        />
+      </div>
 
       {/* Single outer container so everything below reads as one card
           rather than three separate boxes. The team color streaks the

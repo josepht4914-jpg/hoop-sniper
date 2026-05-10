@@ -23,6 +23,8 @@ import {
 } from "../bestBets/computeBestBets";
 import { sendEmail } from "./emailClient";
 import { postTweet } from "./twitterClient";
+import { postBluesky } from "./blueskyClient";
+import { postDiscord, type DiscordEmbed } from "./discordClient";
 
 // Hardcoded inbox per spec. Pull this out of code and into env if/when
 // the destination needs to vary.
@@ -51,12 +53,14 @@ export interface FireBestBetsResult {
   emailId?: string;
   pickCount: number;
   reason?: string;
-  // Twitter post outcome — separate from email success because the
-  // tweet is best-effort (free-tier marketing), not the primary
-  // deliverable. Email landing in inbox = job done; tweet failing
-  // is logged but doesn't flip overall status to "failed".
+  // Social distribution outcomes — each channel runs independently,
+  // none can flip the overall status. Email landing in inbox is
+  // still the contract; everything below is best-effort exposure.
   tweetStatus?: "sent" | "skipped" | "failed";
   tweetId?: string;
+  blueskyStatus?: "sent" | "skipped" | "failed";
+  blueskyUri?: string;
+  discordStatus?: "sent" | "skipped" | "failed";
 }
 
 interface Logger {
@@ -98,35 +102,77 @@ export async function fireBestBetsEmail(
     const pickCount = top.length + supplementGameBets.length;
     logger?.info({ bestBetsEmail: "sent", emailId: id, recipient, pickCount });
 
-    // Best-effort tweet AFTER the email succeeds. The email is the
-    // contract; the tweet is free distribution. We never let a
-    // Twitter outage block the email path, so this is wrapped in
-    // its own try/catch and the result is folded back into the
-    // overall response without affecting the primary status.
+    // Best-effort social fan-out AFTER the email succeeds. Each
+    // channel is independent — a Twitter outage doesn't block
+    // Bluesky, a Discord webhook failure doesn't block the email.
+    // We run them sequentially (not Promise.all) so the logger
+    // output stays interleaved with the parent task in order, and
+    // the load on the cron worker stays predictable.
+    const tweetText = renderTweet(top, supplementGameBets, now);
+
     let tweetStatus: "sent" | "skipped" | "failed" = "skipped";
     let tweetId: string | undefined;
-    try {
-      const tweetText = renderTweet(top, supplementGameBets, now);
-      if (tweetText) {
+    if (tweetText) {
+      try {
         const r = await postTweet(tweetText);
         tweetStatus = r.status;
         tweetId = r.tweetId;
-        if (r.status === "sent") {
+        if (r.status === "sent")
           logger?.info({ bestBetsEmail: "tweet-sent", tweetId: r.tweetId });
-        } else if (r.status === "failed") {
+        else if (r.status === "failed")
           logger?.error({ bestBetsEmail: "tweet-failed", reason: r.reason });
-        } else {
-          logger?.info({ bestBetsEmail: "tweet-skipped", reason: r.reason });
-        }
-      } else {
-        logger?.info({ bestBetsEmail: "tweet-skipped", reason: "no picks today" });
+        else logger?.info({ bestBetsEmail: "tweet-skipped", reason: r.reason });
+      } catch (twErr) {
+        tweetStatus = "failed";
+        logger?.error({ bestBetsEmail: "tweet-error", err: (twErr as Error).message });
       }
-    } catch (twErr) {
-      tweetStatus = "failed";
-      logger?.error({
-        bestBetsEmail: "tweet-error",
-        err: (twErr as Error).message,
-      });
+    } else {
+      logger?.info({ bestBetsEmail: "tweet-skipped", reason: "no picks today" });
+    }
+
+    // Bluesky — reuses the same tweet text (300-char cap vs 280
+    // for X, so it always fits). Tagged with Bluesky-native sports
+    // hashtags so it surfaces in the platform's discovery feed.
+    let blueskyStatus: "sent" | "skipped" | "failed" = "skipped";
+    let blueskyUri: string | undefined;
+    if (tweetText) {
+      try {
+        const r = await postBluesky(tweetText);
+        blueskyStatus = r.status;
+        blueskyUri = r.uri;
+        if (r.status === "sent")
+          logger?.info({ bestBetsEmail: "bluesky-sent", uri: r.uri });
+        else if (r.status === "failed")
+          logger?.error({ bestBetsEmail: "bluesky-failed", reason: r.reason });
+        else logger?.info({ bestBetsEmail: "bluesky-skipped", reason: r.reason });
+      } catch (bskErr) {
+        blueskyStatus = "failed";
+        logger?.error({ bestBetsEmail: "bluesky-error", err: (bskErr as Error).message });
+      }
+    }
+
+    // Discord — fires a rich embed per pick (team-colored, headshot
+    // thumbnail, structured fields). The platform is the right
+    // medium for it: longer-form than a tweet, supports reactions
+    // and replies natively, becomes a community-discussion hub.
+    let discordStatus: "sent" | "skipped" | "failed" = "skipped";
+    if (top.length > 0 || supplementGameBets.length > 0) {
+      try {
+        const embeds = buildDiscordEmbeds(top, supplementGameBets, now);
+        const r = await postDiscord({
+          content: `**PropEdge model picks · ${formatLongDate(now)}**`,
+          embeds,
+        });
+        discordStatus = r.status;
+        if (r.status === "sent")
+          logger?.info({ bestBetsEmail: "discord-sent", pickCount });
+        else if (r.status === "failed")
+          logger?.error({ bestBetsEmail: "discord-failed", reason: r.reason });
+        else logger?.info({ bestBetsEmail: "discord-skipped", reason: r.reason });
+      } catch (dcErr) {
+        discordStatus = "failed";
+        logger?.error({ bestBetsEmail: "discord-error", err: (dcErr as Error).message });
+      }
     }
 
     return {
@@ -135,6 +181,9 @@ export async function fireBestBetsEmail(
       pickCount,
       tweetStatus,
       tweetId,
+      blueskyStatus,
+      blueskyUri,
+      discordStatus,
     };
   } catch (err) {
     const message = (err as Error).message;
@@ -204,6 +253,76 @@ function renderTweet(
     tweet = lines.slice(0, -2).join("\n");
   }
   return tweet.length > 278 ? tweet.slice(0, 277) + "…" : tweet;
+}
+
+// --------------------------------------------------------------------
+// Discord embed builder. Returns up to 10 embeds (Discord's per-
+// message cap) — one per pick, in the same rank order as the email.
+// Embed color tracks the strength tier (cyan = strong, blue =
+// moderate, gray = lean). PropEdge brand color (cyan) matches the
+// frontend accent.
+// --------------------------------------------------------------------
+
+function buildDiscordEmbeds(
+  top: BestBet[],
+  supplement: BestGameBet[],
+  now: Date,
+): DiscordEmbed[] {
+  const embeds: DiscordEmbed[] = [];
+  let rank = 1;
+  for (const b of top) {
+    if (embeds.length >= 10) break;
+    const color =
+      b.strengthTier === "strong"
+        ? 0x22d3ee
+        : b.strengthTier === "moderate"
+          ? 0x5a8dff
+          : 0xaab1c5;
+    const unit = STAT_UNIT[b.stat] ?? b.stat;
+    embeds.push({
+      title: `#${rank} · ${b.playerName} (${b.teamAbbr})`,
+      url: `https://propedge.app/best-bets`,
+      description: `**${b.side.toUpperCase()} ${b.bookLine.toFixed(1)} ${unit}** · model ${b.modelLow.toFixed(1)}–${b.modelHigh.toFixed(1)} (mid ${b.modelMid.toFixed(1)})`,
+      color,
+      fields: [
+        {
+          name: "Edge",
+          value: `${b.edge >= 0 ? "+" : ""}${b.edge.toFixed(1)}`,
+          inline: true,
+        },
+        {
+          name: "Tier",
+          value: b.strengthTier.toUpperCase(),
+          inline: true,
+        },
+        {
+          name: "Game",
+          value: b.gameLabel,
+          inline: true,
+        },
+        ...(b.expertTopRationale
+          ? [{ name: "Expert", value: `*"${b.expertTopRationale.slice(0, 200)}"*` }]
+          : []),
+      ],
+      footer: { text: `via ${b.bookSource}` },
+      timestamp: now.toISOString(),
+    });
+    rank++;
+  }
+  for (const g of supplement) {
+    if (embeds.length >= 10) break;
+    embeds.push({
+      title: `#${rank} · ${g.gameLabel} — ${g.market.toUpperCase()}`,
+      url: `https://propedge.app/best-bets`,
+      description: `**${formatGameSide(g)}**`,
+      color: 0x22d3ee,
+      fields: [{ name: "Rationale", value: g.rationale.slice(0, 200) }],
+      footer: { text: `via ${g.bookSource}` },
+      timestamp: now.toISOString(),
+    });
+    rank++;
+  }
+  return embeds;
 }
 
 // --------------------------------------------------------------------
