@@ -22,6 +22,7 @@ import {
   type BestGameBet,
 } from "../bestBets/computeBestBets";
 import { sendEmail } from "./emailClient";
+import { postTweet } from "./twitterClient";
 
 // Hardcoded inbox per spec. Pull this out of code and into env if/when
 // the destination needs to vary.
@@ -50,6 +51,12 @@ export interface FireBestBetsResult {
   emailId?: string;
   pickCount: number;
   reason?: string;
+  // Twitter post outcome — separate from email success because the
+  // tweet is best-effort (free-tier marketing), not the primary
+  // deliverable. Email landing in inbox = job done; tweet failing
+  // is logged but doesn't flip overall status to "failed".
+  tweetStatus?: "sent" | "skipped" | "failed";
+  tweetId?: string;
 }
 
 interface Logger {
@@ -90,12 +97,113 @@ export async function fireBestBetsEmail(
     const { id } = await sendEmail({ to: recipient, subject, html, text });
     const pickCount = top.length + supplementGameBets.length;
     logger?.info({ bestBetsEmail: "sent", emailId: id, recipient, pickCount });
-    return { status: "sent", emailId: id, pickCount };
+
+    // Best-effort tweet AFTER the email succeeds. The email is the
+    // contract; the tweet is free distribution. We never let a
+    // Twitter outage block the email path, so this is wrapped in
+    // its own try/catch and the result is folded back into the
+    // overall response without affecting the primary status.
+    let tweetStatus: "sent" | "skipped" | "failed" = "skipped";
+    let tweetId: string | undefined;
+    try {
+      const tweetText = renderTweet(top, supplementGameBets, now);
+      if (tweetText) {
+        const r = await postTweet(tweetText);
+        tweetStatus = r.status;
+        tweetId = r.tweetId;
+        if (r.status === "sent") {
+          logger?.info({ bestBetsEmail: "tweet-sent", tweetId: r.tweetId });
+        } else if (r.status === "failed") {
+          logger?.error({ bestBetsEmail: "tweet-failed", reason: r.reason });
+        } else {
+          logger?.info({ bestBetsEmail: "tweet-skipped", reason: r.reason });
+        }
+      } else {
+        logger?.info({ bestBetsEmail: "tweet-skipped", reason: "no picks today" });
+      }
+    } catch (twErr) {
+      tweetStatus = "failed";
+      logger?.error({
+        bestBetsEmail: "tweet-error",
+        err: (twErr as Error).message,
+      });
+    }
+
+    return {
+      status: "sent",
+      emailId: id,
+      pickCount,
+      tweetStatus,
+      tweetId,
+    };
   } catch (err) {
     const message = (err as Error).message;
     logger?.error({ bestBetsEmail: "send-failed", err: message });
     return { status: "failed", reason: message, pickCount: 0 };
   }
+}
+
+// --------------------------------------------------------------------
+// Tweet rendering — terse 280-char digest of the top picks. Tone is
+// data-forward (no "🔒 LOCK", no "free money") to align with X's
+// stricter gambling-promotion policy. Returns null when there are
+// no picks to share — we'd rather skip the tweet entirely than fire
+// a "no picks today" tweet that just adds noise to the timeline.
+// --------------------------------------------------------------------
+
+function renderTweet(
+  top: BestBet[],
+  supplement: BestGameBet[],
+  now: Date,
+): string | null {
+  if (top.length === 0 && supplement.length === 0) return null;
+
+  const dateLabel = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Chicago",
+    month: "short",
+    day: "numeric",
+  }).format(now);
+
+  const lines: string[] = [`PropEdge model picks · ${dateLabel}`, ""];
+
+  // Lead with player props (most differentiated content), backfill
+  // with game lines if we have fewer than 2 player picks. Cap at 3
+  // total lines so we stay safely under 280 chars.
+  const slots: string[] = [];
+  for (const b of top) {
+    if (slots.length >= 3) break;
+    const unit = STAT_UNIT[b.stat] ?? b.stat;
+    slots.push(
+      `${b.playerName} ${b.side.toUpperCase()} ${b.bookLine.toFixed(1)} ${unit} (model ${b.modelMid.toFixed(1)})`,
+    );
+  }
+  for (const g of supplement) {
+    if (slots.length >= 3) break;
+    if (g.market === "total") {
+      slots.push(`${g.gameLabel} ${g.side.toUpperCase()} ${g.bookLine.toFixed(1)}`);
+    } else if (g.market === "spread") {
+      const sign = g.bookLine >= 0 ? "+" : "";
+      slots.push(`${g.gameLabel} ${g.side.toUpperCase()} ${sign}${g.bookLine.toFixed(1)}`);
+    } else {
+      slots.push(`${g.gameLabel} ${g.side.toUpperCase()} ML`);
+    }
+  }
+  lines.push(...slots);
+  lines.push("");
+  lines.push("Full breakdown: propedge.app/best-bets");
+  lines.push("#NBAPicks #NBAProps");
+
+  let tweet = lines.join("\n");
+
+  // Belt-and-suspenders truncation — drop the hashtag line first if
+  // we're over budget, then the URL line, never the picks.
+  if (tweet.length > 278) {
+    tweet = lines.slice(0, -1).join("\n");
+  }
+  if (tweet.length > 278) {
+    tweet = lines.slice(0, -2).join("\n");
+  }
+  return tweet.length > 278 ? tweet.slice(0, 277) + "…" : tweet;
 }
 
 // --------------------------------------------------------------------

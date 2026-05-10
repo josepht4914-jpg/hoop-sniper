@@ -16,6 +16,7 @@ import { picksRoutes } from "./routes/picks";
 import { subscriberRoutes } from "./routes/subscribers";
 import { billingRoutes } from "./routes/billing";
 import { feedbackRoutes } from "./routes/feedback";
+import { sitemapRoutes } from "./routes/sitemap";
 import prisma, { withRetry } from "./db";
 import { registerClerkAuth } from "./services/auth/clerk";
 import {
@@ -326,6 +327,15 @@ export function buildServer(): FastifyInstance {
   app.register(billingRoutes, { prefix: "/api/billing" });
   // Feedback — public submit + auth-gated admin list/resolve.
   app.register(feedbackRoutes, { prefix: "/api/feedback" });
+
+  // Sitemap + robots.txt. Registered at ROOT (no prefix) so the
+  // canonical paths /sitemap.xml and /robots.txt resolve directly.
+  // Vercel's frontend rewrites these two paths to api.propedge.app
+  // — Googlebot fetches https://propedge.app/sitemap.xml and ends
+  // up here. The paywall preHandler above only gates paths that
+  // start with one of PAID_PREFIXES (all `/api/...`), so these
+  // routes pass through unauthenticated by construction.
+  app.register(sitemapRoutes);
 
   // Protected routes
   app.register(ingestRoutes, { prefix: "/api/ingest" });
