@@ -370,7 +370,19 @@ export async function computeBestBets(prisma: PrismaClient): Promise<BestBetsRes
 
         if (editorialOther >= 2 && editorialOther > editorialSame) continue;
 
-        const expertConfirms = expertAgree >= 1 && expertAgree > expertDisagree;
+        // expertConfirms tightened May 2026: was `expertAgree >= 1` —
+        // single source posting their take qualified as "expert
+        // confirmation," but the frontend at UpcomingGamesPage.tsx:4660
+        // already calls 1 source "noise" and requires `>= 2`. Backend
+        // was less strict than the user-visible threshold. Validation
+        // pass on 9 days of DB history (n=65 moderate-edge picks):
+        // tightening to `>= 2` drops only 11.1% of qualifiers (2 of
+        // 18 confirmed picks) — inside the safe-to-tighten zone
+        // (<20%). The crossConfirms editorial path (editorialSame >= 1)
+        // remains the slate-coverage fallback so the change doesn't
+        // starve the picks list when expert-stat-specific data is
+        // thin (covers.com regression, etc.).
+        const expertConfirms = expertAgree >= 2 && expertAgree > expertDisagree;
         const crossConfirms = editorialSame >= 1 && editorialSame > editorialOther;
         // Tier thresholds — calibrated to realistic NBA edge ranges.
         // Most "strong" historical picks were at 1.6×–1.8× the base
