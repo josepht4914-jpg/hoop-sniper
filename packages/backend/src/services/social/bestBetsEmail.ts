@@ -24,7 +24,6 @@ import {
 import { sendEmail } from "./emailClient";
 import { postTweet } from "./twitterClient";
 import { postBluesky } from "./blueskyClient";
-import { postDiscord, type DiscordEmbed } from "./discordClient";
 import { generateRedditDrafts } from "./redditDrafts";
 import { runDailyReelPipeline } from "./dailyReel";
 
@@ -62,7 +61,6 @@ export interface FireBestBetsResult {
   tweetId?: string;
   blueskyStatus?: "sent" | "skipped" | "failed";
   blueskyUri?: string;
-  discordStatus?: "sent" | "skipped" | "failed";
 }
 
 interface Logger {
@@ -183,30 +181,6 @@ export async function fireBestBetsEmail(
       });
     }
 
-    // Discord — fires a rich embed per pick (team-colored, headshot
-    // thumbnail, structured fields). The platform is the right
-    // medium for it: longer-form than a tweet, supports reactions
-    // and replies natively, becomes a community-discussion hub.
-    let discordStatus: "sent" | "skipped" | "failed" = "skipped";
-    if (top.length > 0 || supplementGameBets.length > 0) {
-      try {
-        const embeds = buildDiscordEmbeds(top, supplementGameBets, now);
-        const r = await postDiscord({
-          content: `**PropEdge model picks · ${formatLongDate(now)}**`,
-          embeds,
-        });
-        discordStatus = r.status;
-        if (r.status === "sent")
-          logger?.info({ bestBetsEmail: "discord-sent", pickCount });
-        else if (r.status === "failed")
-          logger?.error({ bestBetsEmail: "discord-failed", reason: r.reason });
-        else logger?.info({ bestBetsEmail: "discord-skipped", reason: r.reason });
-      } catch (dcErr) {
-        discordStatus = "failed";
-        logger?.error({ bestBetsEmail: "discord-error", err: (dcErr as Error).message });
-      }
-    }
-
     return {
       status: "sent",
       emailId: id,
@@ -215,7 +189,6 @@ export async function fireBestBetsEmail(
       tweetId,
       blueskyStatus,
       blueskyUri,
-      discordStatus,
     };
   } catch (err) {
     const message = (err as Error).message;
@@ -285,76 +258,6 @@ function renderTweet(
     tweet = lines.slice(0, -2).join("\n");
   }
   return tweet.length > 278 ? tweet.slice(0, 277) + "…" : tweet;
-}
-
-// --------------------------------------------------------------------
-// Discord embed builder. Returns up to 10 embeds (Discord's per-
-// message cap) — one per pick, in the same rank order as the email.
-// Embed color tracks the strength tier (cyan = strong, blue =
-// moderate, gray = lean). PropEdge brand color (cyan) matches the
-// frontend accent.
-// --------------------------------------------------------------------
-
-function buildDiscordEmbeds(
-  top: BestBet[],
-  supplement: BestGameBet[],
-  now: Date,
-): DiscordEmbed[] {
-  const embeds: DiscordEmbed[] = [];
-  let rank = 1;
-  for (const b of top) {
-    if (embeds.length >= 10) break;
-    const color =
-      b.strengthTier === "strong"
-        ? 0x22d3ee
-        : b.strengthTier === "moderate"
-          ? 0x5a8dff
-          : 0xaab1c5;
-    const unit = STAT_UNIT[b.stat] ?? b.stat;
-    embeds.push({
-      title: `#${rank} · ${b.playerName} (${b.teamAbbr})`,
-      url: `https://propedge.app/best-bets`,
-      description: `**${b.side.toUpperCase()} ${b.bookLine.toFixed(1)} ${unit}** · model ${b.modelLow.toFixed(1)}–${b.modelHigh.toFixed(1)} (mid ${b.modelMid.toFixed(1)})`,
-      color,
-      fields: [
-        {
-          name: "Edge",
-          value: `${b.edge >= 0 ? "+" : ""}${b.edge.toFixed(1)}`,
-          inline: true,
-        },
-        {
-          name: "Tier",
-          value: b.strengthTier.toUpperCase(),
-          inline: true,
-        },
-        {
-          name: "Game",
-          value: b.gameLabel,
-          inline: true,
-        },
-        ...(b.expertTopRationale
-          ? [{ name: "Expert", value: `*"${b.expertTopRationale.slice(0, 200)}"*` }]
-          : []),
-      ],
-      footer: { text: `via ${b.bookSource}` },
-      timestamp: now.toISOString(),
-    });
-    rank++;
-  }
-  for (const g of supplement) {
-    if (embeds.length >= 10) break;
-    embeds.push({
-      title: `#${rank} · ${g.gameLabel} — ${g.market.toUpperCase()}`,
-      url: `https://propedge.app/best-bets`,
-      description: `**${formatGameSide(g)}**`,
-      color: 0x22d3ee,
-      fields: [{ name: "Rationale", value: g.rationale.slice(0, 200) }],
-      footer: { text: `via ${g.bookSource}` },
-      timestamp: now.toISOString(),
-    });
-    rank++;
-  }
-  return embeds;
 }
 
 // --------------------------------------------------------------------
