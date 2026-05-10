@@ -48,7 +48,7 @@ const PREWARM_CONCURRENCY = 2;
 // Same projectionVersion check the cached-read path uses. When the
 // version constant bumps in matchupAnalyzer.ts, all cached rows
 // auto-prewarm to the new version on next slate load.
-const CURRENT_PROJECTION_VERSION = "v30";
+const CURRENT_PROJECTION_VERSION = "v31";
 
 // Fire-and-forget prewarm: for each upcoming game without a fresh
 // cached analysis, run analyzeMatchup in the background so when the
@@ -348,7 +348,7 @@ export async function gamesRoutes(app: FastifyInstance): Promise<void> {
       // Bump the version constant in matchupAnalyzer.ts when prose/prompt/
       // template wording changes. Any cached row whose projectionVersion
       // doesn't match the current one auto-refreshes on next view.
-      const CURRENT_PROJECTION_VERSION = "v30";
+      const CURRENT_PROJECTION_VERSION = "v31";
       let needsRefresh =
         !cached ||
         cachedProjectionList.some(

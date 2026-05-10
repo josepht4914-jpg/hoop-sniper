@@ -1635,6 +1635,13 @@ export async function analyzeMatchup(
       () => new Map() as Awaited<ReturnType<typeof loadEffectsForBeneficiary>>,
     );
     const homeColdStart = homeRidgeEffects.size === 0;
+    // Pick the opposing (away) team's primary rebounder for tonight.
+    // Drives the big-on-big "Competing rebounder" factor on the
+    // home player's rebound projection.
+    const awayPrimaryRebounder = pickPrimaryRebounder(
+      awayContext.topContributors,
+      awayOutForCorrelation,
+    );
     const allStats = projectAllStats(c, awayContext.defenseByZone, usage, matchupPaceVsLeague, {
       selfAdvanced: {
         astPct: homeContext.advanced?.last15?.astPct ?? homeContext.advanced?.season?.astPct,
@@ -1645,6 +1652,7 @@ export async function analyzeMatchup(
         efgPct: awayContext.advanced?.last15?.efgPct ?? awayContext.advanced?.season?.efgPct,
         tovPct: awayContext.advanced?.last15?.tovPct ?? awayContext.advanced?.season?.tovPct,
       },
+      opponentPrimaryRebounder: awayPrimaryRebounder ?? undefined,
       opponentAllowed: awayContext.allowedRates,
       isHome: true,
       rest: homeContext.rest,
@@ -1957,6 +1965,12 @@ export async function analyzeMatchup(
       () => new Map() as Awaited<ReturnType<typeof loadEffectsForBeneficiary>>,
     );
     const awayColdStart = awayRidgeEffects.size === 0;
+    // Pick the opposing (home) team's primary rebounder for tonight.
+    // Symmetric to the home-loop above.
+    const homePrimaryRebounder = pickPrimaryRebounder(
+      homeContext.topContributors,
+      homeOutForCorrelation,
+    );
     const allStats = projectAllStats(c, homeContext.defenseByZone, usage, matchupPaceVsLeague, {
       selfAdvanced: {
         astPct: awayContext.advanced?.last15?.astPct ?? awayContext.advanced?.season?.astPct,
@@ -1967,6 +1981,7 @@ export async function analyzeMatchup(
         efgPct: homeContext.advanced?.last15?.efgPct ?? homeContext.advanced?.season?.efgPct,
         tovPct: homeContext.advanced?.last15?.tovPct ?? homeContext.advanced?.season?.tovPct,
       },
+      opponentPrimaryRebounder: homePrimaryRebounder ?? undefined,
       opponentAllowed: homeContext.allowedRates,
       isHome: false,
       rest: awayContext.rest,
@@ -5822,7 +5837,7 @@ function canonName(s: string): string {
 // e.g. "Reaves averages 15.5 over 4 games" when actual was 17.5.
 // Bumping the version here forces all cached MAs to regenerate with
 // the new prompt on next read.
-const PLAYER_PROJECTION_VERSION = "v30";
+const PLAYER_PROJECTION_VERSION = "v31";
 
 // ---------------------------------------------------------------------------
 // Team context + projection helpers
@@ -8852,6 +8867,25 @@ function projectGenericStat(
     // measures THEIR rebounding %): missed shots they DON'T grab end
     // up on our glass.
     opponentEfgPct?: number;
+    // Tier-2 (May 2026 audit): opposing team's primary rebounder
+    // for tonight's matchup. Empirically the player's rebound output
+    // drops -1 to -1.5 reb/36 in big-on-big matchups when the
+    // opposing primary rebounder is on the floor (Wemby vs KAT,
+    // Duren vs Mobley, etc.). Effect is position-gated — wings/
+    // guards see only -0.18 reb (noise floor). Tested on 207 players
+    // x 60 days, t=-3.27 for bigs subset, monotonic dose-response
+    // by opp_rebounder.rpg. See `competing rebounder` factor logic
+    // in projectGenericStat below.
+    opponentPrimaryRebounder?: {
+      name: string;
+      rpg: number;
+      isBig: boolean;
+      expectedMinutes: number;
+    };
+    // Whether THIS player is positionally a big (C / PF / F-C / C-F).
+    // Used to gate the competing-rebounder factor — empirical effect
+    // is concentrated in big-on-big matchups.
+    playerIsBig?: boolean;
     // Player's primary shot zone — used to scale the opponent-3PT factor for
     // a player whose shots aren't mostly from deep.
     threesShareOfDiet?: number; // 0..1 share of FGA that are 3PA
@@ -9012,6 +9046,39 @@ function projectGenericStat(
         label: adj > 0 ? "Opponent leaks boards" : "Opponent owns the glass",
         delta: adj,
         detail: `Opponent ${oppDescriptor} (OREB% ${(options.opponentReb.orebPct * 100).toFixed(0)}, DREB% ${(options.opponentReb.drebPct * 100).toFixed(0)}; league ${(LEAGUE_OREB * 100).toFixed(0)}/${(LEAGUE_DREB * 100).toFixed(0)}).`,
+      });
+    }
+  }
+
+  // Competing rebounder factor (May 2026 audit, big-on-big only).
+  //
+  // Empirical investigation: when the opposing team's primary rebounder
+  // is on the floor, this player's rebound output drops in big-on-big
+  // matchups. Sample: 207 players × 60 days, t=-3.27, monotonic dose-
+  // response by opp_rebounder.rpg. Effect is concentrated in PF/C
+  // matchups (Δ=-1.245 reb) and disappears for wings/guards
+  // (Δ=-0.18 reb, noise). Position-gated to avoid over-firing.
+  //
+  // Coefficient: -0.10 reb per RPG above 8 (the league-average bench
+  // big), capped at -1.5 reb (the empirical max gap). Gated on
+  // `expectedMinutes >= 15` because the dose-response shows ≤5 min
+  // is effectively "out".
+  if (
+    stat === "rebounds" &&
+    options.opponentPrimaryRebounder &&
+    options.playerIsBig &&
+    options.opponentPrimaryRebounder.isBig &&
+    options.opponentPrimaryRebounder.expectedMinutes >= 15 &&
+    options.opponentPrimaryRebounder.rpg > 8
+  ) {
+    const opp = options.opponentPrimaryRebounder;
+    const rawDelta = -0.10 * (opp.rpg - 8);
+    const adj = Math.max(-1.5, rawDelta);
+    if (adj <= -0.25) {
+      factors.push({
+        label: "Competing rebounder",
+        delta: adj,
+        detail: `${opp.name} (${opp.rpg.toFixed(1)} RPG, projected ${opp.expectedMinutes.toFixed(0)} min) competes for the same boards. Big-on-big matchups empirically lose ~0.1 reb per RPG above 8 (capped at -1.5).`,
       });
     }
   }
@@ -9586,6 +9653,46 @@ function applyFactorCorrectionsToProjection(
   };
 }
 
+// Position helpers for the competing-rebounder factor (May 2026 audit).
+// NBA Stats position strings are hyphenated combos: "C", "F-C", "C-F",
+// "F", "G-F", "G", etc. We want to identify "bigs" (centers + center-
+// adjacent forwards) where the empirical big-on-big rebound-suppression
+// effect concentrates. Plain "F" is excluded — too ambiguous (could
+// be SF stretching the floor or a stretch-4 boxing out). Anything
+// containing "C" qualifies as a big.
+function positionIsBig(pos: string | null | undefined): boolean {
+  if (!pos) return false;
+  return pos.toUpperCase().includes("C");
+}
+
+// Pick the opposing team's primary rebounder for tonight: the BIG
+// with highest RPG who's projected to play ≥15 min and isn't on the
+// out-list. Returns null when no qualifying candidate exists (small
+// team, all bigs out, etc.). Drives the "Competing rebounder" factor
+// in projectGenericStat above.
+function pickPrimaryRebounder(
+  oppTopContributors: TeamContext["topContributors"],
+  outOpponentIds: Set<string>,
+): { name: string; rpg: number; isBig: boolean; expectedMinutes: number } | null {
+  const candidates = oppTopContributors.filter(
+    (c) =>
+      !outOpponentIds.has(c.playerId) &&
+      positionIsBig(c.position) &&
+      c.minutesPerGame >= 15 &&
+      c.reboundsPerGame > 0,
+  );
+  if (candidates.length === 0) return null;
+  // Sort by RPG descending; pick the top.
+  candidates.sort((a, b) => b.reboundsPerGame - a.reboundsPerGame);
+  const top = candidates[0];
+  return {
+    name: top.name,
+    rpg: top.reboundsPerGame,
+    isBig: true,
+    expectedMinutes: top.minutesPerGame,
+  };
+}
+
 // Project all five stats for a single player. Reuses projectPlayerScoring
 // for points (which has full matchup-zone logic) and projectGenericStat
 // for the simpler stats. The `selfTeamAdvanced` and `opponentAdvanced`
@@ -9607,6 +9714,16 @@ export function projectAllStats(
       // Tier-2 (May 2026): opponent tovPct drives the "loose-handle /
       // ball-secure opponent" factor on assists. League avg ~0.13.
       tovPct?: number | null;
+    };
+    // Tier-2 (May 2026 audit): opposing team's primary rebounder for
+    // tonight. Drives the big-on-big "Competing rebounder" factor.
+    // Computed via pickPrimaryRebounder() at the call site from the
+    // opposing team's topContributors.
+    opponentPrimaryRebounder?: {
+      name: string;
+      rpg: number;
+      isBig: boolean;
+      expectedMinutes: number;
     };
     // Per-game stats this opponent typically allows (anchors the
     // "matchup is leaky / stingy on this stat" factor in projectGenericStat).
@@ -9746,6 +9863,11 @@ export function projectAllStats(
             : undefined,
         // Tier-1: opp eFG% for missed-shot rebound factor.
         opponentEfgPct: oppEfgPct,
+        // Tier-2 (May 2026 audit): competing rebounder. Empirically
+        // big-on-big rebound-suppression effect of -1 to -1.5 reb
+        // when opp primary rebounder is on the floor. Position-gated.
+        opponentPrimaryRebounder: ctx?.opponentPrimaryRebounder,
+        playerIsBig: positionIsBig(contributor.position),
         opponentAllowed: oppAllowedFor("rebounds"),
         splits: contributor.splits,
         isHome: ctx?.isHome,
