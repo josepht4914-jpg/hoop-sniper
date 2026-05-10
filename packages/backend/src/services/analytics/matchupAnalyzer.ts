@@ -5411,9 +5411,25 @@ function applyScenarioBaselineToProjections(
   // apply when useAsPrimary OR samples ≥ 3 (minimal Bayesian blend).
   if (!scenario.useAsPrimary && scenario.samples < 3) return false;
 
+  // Defender-only tier: skip REBOUNDS adjustment.
+  //
+  // Background: applyDefenderEffectToProjections at ~line 3978 already
+  // skips rebounds with the comment "who guards a shooter doesn't
+  // meaningfully change rebound output." But the scenario-baseline
+  // path was inheriting the defender label from `defender-only`-tier
+  // matches and applying the resulting rebPg adjustment to rebounds
+  // anyway, producing the misattribution the user reported on Evan
+  // Mobley (rebound projection cited Ausar Thompson — a guard-forward
+  // who plays ~2-4 min of actual matchup time per game vs Mobley but
+  // logged ≥3 partial possessions in some shared games, enough to
+  // clear the scenarioBaseline.ts:157 filter). Mirror the precedent:
+  // defender identity has weak causal link to rebound output, so the
+  // rebounds entry in this tier reads as noise.
+  const skipReboundsTier = scenario.matchType === "defender-only";
+
   const statValueByKind: Record<string, number> = {
     points: scenario.ppg,
-    rebounds: scenario.rebPg,
+    rebounds: skipReboundsTier ? Number.NaN : scenario.rebPg,
     assists: scenario.astPg,
     threes: scenario.threesPg,
   };
@@ -5432,7 +5448,9 @@ function applyScenarioBaselineToProjections(
   for (const sp of projections) {
     if (sp.stat === "pra") continue;
     const scenarioMean = statValueByKind[sp.stat];
-    if (scenarioMean === undefined) continue;
+    // Skip both undefined (stat not in dict) and NaN (intentional skip
+    // marker — see defender-only-tier rebounds carve-out above).
+    if (scenarioMean === undefined || !Number.isFinite(scenarioMean)) continue;
     const midBeforeBlend = sp.mid;
     // Fix 1.3 (May 2026 audit): pass weightedSamples so the
     // shrinkage denominator matches the recency-weighted mean. Old
@@ -5757,7 +5775,7 @@ function canonName(s: string): string {
 // e.g. "Reaves averages 15.5 over 4 games" when actual was 17.5.
 // Bumping the version here forces all cached MAs to regenerate with
 // the new prompt on next read.
-const PLAYER_PROJECTION_VERSION = "v27";
+const PLAYER_PROJECTION_VERSION = "v28";
 
 // ---------------------------------------------------------------------------
 // Team context + projection helpers

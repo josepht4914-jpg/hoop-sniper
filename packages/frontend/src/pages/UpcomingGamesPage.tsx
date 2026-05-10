@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import { Link, useParams } from "react-router-dom";
 import {
   BookLine,
@@ -7,7 +6,6 @@ import {
   GameLines,
   LineMarket,
   MatchupFullResponse,
-  PlayerRecentGame,
   PlayerScoringProjection,
   StatKind,
   StatProjection,
@@ -15,10 +13,10 @@ import {
   fetchCalibration,
   fetchGameLines,
   fetchGameMatchup,
-  fetchPlayerRecentGames,
   fetchUpcomingGames,
 } from "../api";
 import { DocumentHead } from "../components/DocumentHead";
+import { PlayerStatChartModal } from "../components/PlayerStatChartModal";
 import { useTheme } from "../hooks/useTheme";
 import { useIsAdmin } from "../hooks/useIsAdmin";
 import { track } from "../lib/analytics";
@@ -3732,379 +3730,18 @@ function SportsbookCompare({
   );
 }
 
-// Modal: shows the player's last 5 games for the requested stat as a
-// vertical bar chart, with a horizontal reference line at the prop value.
-// Bars above the line are green (would have hit OVER); below are red.
-// Clicking the backdrop or the close button dismisses.
-function PlayerStatChartModal({
-  target,
-  onClose,
-}: {
-  target: {
-    playerId: string;
-    playerName: string;
-    stat: StatKind;
-    line: number;
-    side: "over" | "under";
-  };
-  onClose: () => void;
-}) {
-  const [games, setGames] = useState<PlayerRecentGame[] | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [err, setErr] = useState<string | null>(null);
-  const [windowSize, setWindowSize] = useState<5 | 10 | 20>(5);
-
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    setErr(null);
-    fetchPlayerRecentGames(target.playerId, windowSize)
-      .then((r) => {
-        if (!cancelled) setGames(r.data.games);
-      })
-      .catch((e) => {
-        if (!cancelled) setErr((e as Error).message);
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [target.playerId, windowSize]);
-
-  // Close on Escape key.
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, [onClose]);
-
-  const statValue = (g: PlayerRecentGame): number => {
-    switch (target.stat) {
-      case "points": return g.points;
-      case "rebounds": return g.rebounds;
-      case "assists": return g.assists;
-      case "threes": return g.threes;
-      case "pra": return g.pra;
-    }
-  };
-
-  // Hit/miss summary: how many of the last 5 games would have covered the
-  // model's recommended side at the displayed line. Useful gut-check that
-  // the lean isn't being driven by a single outlier.
-  let hits = 0;
-  if (games) {
-    for (const g of games) {
-      const v = statValue(g);
-      if (target.side === "over" && v > target.line) hits++;
-      if (target.side === "under" && v < target.line) hits++;
-    }
-  }
-
-  // Render via portal so the modal escapes any ancestor that creates a
-  // new containing block (e.g. an animated parent with `transform`, which
-  // would otherwise position:fixed inside that ancestor's box instead of
-  // the viewport — and look like "the page dims but the dialog is missing").
-  return createPortal(
-    <div
-      onClick={onClose}
-      style={{
-        position: "fixed",
-        inset: 0,
-        background: "rgba(2, 6, 23, 0.72)",
-        backdropFilter: "blur(8px)",
-        WebkitBackdropFilter: "blur(8px)",
-        zIndex: 1000,
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        padding: 16,
-      }}
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        style={{
-          background: "var(--bg-elevated)",
-          color: "var(--text-primary)",
-          border: "1px solid var(--border-strong)",
-          borderRadius: 16,
-          padding: "22px 24px",
-          maxWidth: 540,
-          width: "100%",
-          boxShadow:
-            "0 1px 2px rgba(0,0,0,0.25), 0 24px 60px -12px rgba(0,0,0,0.55), 0 0 0 1px var(--border-subtle)",
-          backdropFilter: "blur(20px)",
-          WebkitBackdropFilter: "blur(20px)",
-        }}
-      >
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 12, gap: 12 }}>
-          <div>
-            <div style={{ fontSize: 18, fontWeight: 700, color: "var(--text-primary)", letterSpacing: "-0.01em" }}>
-              {target.playerName}
-            </div>
-            <div style={{ fontSize: 12, color: "var(--text-secondary)", marginTop: 4 }}>
-              {STAT_LABEL[target.stat]} · pick:{" "}
-              <strong style={{ color: target.side === "over" ? "var(--success)" : "var(--danger)" }}>
-                {target.side === "over" ? "Over" : "Under"} {target.line.toFixed(1)}
-              </strong>
-            </div>
-          </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <div
-              role="tablist"
-              aria-label="Game window"
-              style={{
-                display: "inline-flex",
-                padding: 3,
-                background: "color-mix(in srgb, var(--text-primary) 8%, transparent)",
-                border: "1px solid var(--border-subtle)",
-                borderRadius: 999,
-              }}
-            >
-              {([5, 10, 20] as const).map((n) => {
-                const active = windowSize === n;
-                return (
-                  <button
-                    key={n}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => setWindowSize(n)}
-                    style={{
-                      appearance: "none",
-                      border: "none",
-                      cursor: "pointer",
-                      padding: "5px 12px",
-                      borderRadius: 999,
-                      fontSize: 11.5,
-                      fontWeight: 700,
-                      letterSpacing: 0.3,
-                      color: active ? "var(--bg-base)" : "var(--text-secondary)",
-                      background: active ? "var(--accent)" : "transparent",
-                      boxShadow: active ? "0 0 12px var(--accent-glow)" : "none",
-                      transition: "background 150ms ease, color 150ms ease",
-                    }}
-                  >
-                    {n}
-                  </button>
-                );
-              })}
-            </div>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close"
-              style={{
-                background: "transparent",
-                border: "1px solid var(--border-strong)",
-                borderRadius: 8,
-                padding: "6px 10px",
-                fontSize: 14,
-                fontWeight: 600,
-                color: "var(--text-secondary)",
-                cursor: "pointer",
-              }}
-            >
-              ✕
-            </button>
-          </div>
-        </div>
-
-        {loading && (
-          <div style={{ color: "var(--text-secondary)", fontSize: 13, padding: "20px 0" }}>
-            Loading recent games…
-          </div>
-        )}
-        {err && (
-          <div className="lfg-error-banner" role="alert" style={{ marginTop: 8 }}>
-            Couldn't load recent games: {err}
-          </div>
-        )}
-        {games && games.length === 0 && !loading && (
-          <div style={{ color: "var(--text-secondary)", fontSize: 13, padding: "20px 0" }}>
-            No recent games on file for this player. The game log ingest may
-            not have run yet for the current playoff window.
-          </div>
-        )}
-        {games && games.length > 0 && (
-          <>
-            <RecentGamesChart
-              games={games}
-              line={target.line}
-              side={target.side}
-              statValue={statValue}
-              statLabel={STAT_LABEL[target.stat]}
-            />
-            <div style={{ marginTop: 12, fontSize: 12, color: "var(--text-secondary)" }}>
-              <strong style={{ color: "var(--text-primary)" }}>{hits}</strong> of {games.length}{" "}
-              recent games would have hit{" "}
-              <strong>{target.side === "over" ? "Over" : "Under"} {target.line.toFixed(1)}</strong>.
-            </div>
-          </>
-        )}
-      </div>
-    </div>,
-    document.body,
-  );
-}
-
-function RecentGamesChart({
-  games,
-  line,
-  side,
-  statValue,
-  statLabel,
-}: {
-  games: PlayerRecentGame[];
-  line: number;
-  side: "over" | "under";
-  statValue: (g: PlayerRecentGame) => number;
-  statLabel: string;
-}) {
-  const W = 460;
-  const H = 200;
-  const PAD_L = 32;
-  // Right padding leaves room for the prop-line label OUTSIDE the plot
-  // area, so the label never sits over a bar.
-  const PAD_R = 56;
-  const PAD_T = 12;
-  const PAD_B = 36;
-  const innerW = W - PAD_L - PAD_R;
-  const innerH = H - PAD_T - PAD_B;
-  // The API returns games newest-first. Render oldest→newest left to
-  // right so time reads naturally in the chart (most recent game sits
-  // on the right edge, next to "the prop line for tonight"). Hit
-  // counters above this chart still use the original `games` array,
-  // so the order flip is purely visual.
-  const orderedGames = [...games].reverse();
-  const values = orderedGames.map(statValue);
-  const maxVal = Math.max(line, ...values, 1) * 1.1;
-  const yFor = (v: number): number => PAD_T + innerH * (1 - v / maxVal);
-  const barWidth = (innerW / orderedGames.length) * 0.7;
-  const barGap = (innerW / orderedGames.length) * 0.3;
-  const lineY = yFor(line);
-  // Soft amber for the prop reference — readable against bars without the
-  // neon-cyan accent dominating. Universally legible on both themes.
-  const propLineColor = "var(--warn)";
-  return (
-    <svg width="100%" viewBox={`0 0 ${W} ${H}`} style={{ marginTop: 12 }}>
-      {/* y-axis grid: 0, line, max. Theme via currentColor / opacity so the
-          same SVG reads on light and dark shells. */}
-      {[0, line / 2, line, (line + maxVal) / 2].filter((v) => v > 0 && v < maxVal).map((v, i) => (
-        <line
-          key={i}
-          x1={PAD_L}
-          x2={W - PAD_R}
-          y1={yFor(v)}
-          y2={yFor(v)}
-          stroke="currentColor"
-          strokeOpacity={0.08}
-          strokeWidth={1}
-        />
-      ))}
-      {/* y-axis label (max) */}
-      <text x={4} y={yFor(maxVal) + 4} fontSize={9} fill="currentColor" opacity={0.55}>
-        {maxVal.toFixed(0)}
-      </text>
-      <text x={4} y={yFor(0) + 4} fontSize={9} fill="currentColor" opacity={0.55}>
-        0
-      </text>
-      {/* Reference line (the prop) — drawn BEFORE bars so it sits behind
-          them. Where a bar exceeds the line, the bar covers the line; where
-          a bar falls short, the line stays visible above the bar top. The
-          label is parked in the right margin so it never overlaps a bar. */}
-      <line
-        x1={PAD_L}
-        x2={W - PAD_R}
-        y1={lineY}
-        y2={lineY}
-        stroke={propLineColor}
-        strokeOpacity={0.65}
-        strokeWidth={1.5}
-        strokeDasharray="5 4"
-      />
-      <text
-        x={W - PAD_R + 4}
-        y={lineY + 3}
-        fontSize={10}
-        fontWeight={700}
-        fill={propLineColor}
-        textAnchor="start"
-      >
-        {line.toFixed(1)}
-      </text>
-      <text
-        x={W - PAD_R + 4}
-        y={lineY + 14}
-        fontSize={8}
-        fill="currentColor"
-        opacity={0.5}
-        textAnchor="start"
-      >
-        line
-      </text>
-      {/* Bars. When the window is wide (10/20 games) the per-bar slot
-          shrinks, so we thin out x-axis labels to avoid overlap — show
-          every other label on 20 games, every label otherwise. The bar
-          value (above the bar) is always shown. */}
-      {orderedGames.map((g, i) => {
-        const v = statValue(g);
-        const x = PAD_L + i * (barWidth + barGap) + barGap / 2;
-        const y = yFor(v);
-        const h = innerH - (y - PAD_T);
-        const covers = side === "over" ? v > line : v < line;
-        const fill = covers ? "var(--success)" : "var(--danger)";
-        const showXLabel = orderedGames.length <= 10 || i % 2 === 0;
-        return (
-          <g key={g.gameId}>
-            <rect x={x} y={y} width={barWidth} height={h} fill={fill} rx={3} />
-            <text
-              x={x + barWidth / 2}
-              y={y - 4}
-              fontSize={games.length > 10 ? 9 : 11}
-              fontWeight={700}
-              fill={covers ? "var(--success)" : "var(--danger)"}
-              textAnchor="middle"
-            >
-              {v}
-            </text>
-            {showXLabel && (
-              <>
-                <text
-                  x={x + barWidth / 2}
-                  y={H - PAD_B + 14}
-                  fontSize={10}
-                  fill="currentColor"
-                  opacity={0.85}
-                  textAnchor="middle"
-                >
-                  {g.isHome ? "vs" : "@"} {g.opponent}
-                </text>
-                <text
-                  x={x + barWidth / 2}
-                  y={H - PAD_B + 26}
-                  fontSize={9}
-                  fill="currentColor"
-                  opacity={0.55}
-                  textAnchor="middle"
-                >
-                  {new Date(g.date).toLocaleDateString("en-US", { month: "short", day: "numeric" })}
-                </text>
-              </>
-            )}
-          </g>
-        );
-      })}
-      {/* statLabel kept for accessibility / future hover tooltips, not
-          rendered to avoid clutter — the modal subtitle already names the
-          stat right above the chart. */}
-      <title>{statLabel} prop line {line.toFixed(1)}</title>
-    </svg>
-  );
-}
+// PlayerStatChartModal + RecentGamesChart USED TO live here as duplicates
+// of the shared components in `components/PlayerStatChartModal.tsx`. The
+// duplicate version had a stale every-other-label filter (`i % 2 === 0`)
+// that rendered only 10 of 20 opponent labels on the "Last 20 games"
+// view — users complained "the 20-game chart only shows 10 teams." The
+// shared version (used by BestBetsPage since May 2026) rotates labels
+// 45° at high density.
+//
+// Both function bodies were deleted (~370 lines) and replaced with the
+// import at the top of this file: `import { PlayerStatChartModal }
+// from "../components/PlayerStatChartModal";`. The TSX usage at the
+// modal call-site is unchanged — same prop signature.
 
 // Compact chips that render to the right of "Model X · best edge Y" to
 // summarize the consensus signals — multi-book agreement, sharp line
@@ -4267,6 +3904,36 @@ function BookLineList({
       : overallLean.strength === "medium"
       ? "moderate"
       : "lean");
+  // Bubble color derivation (May 2026 audit fix).
+  //
+  // Bug: the bubble's color/bg used `overallLean` from leanFor() with
+  // hardcoded thresholds (1.5 / 4 pts). The strength TEXT used
+  // strengthFromEdge() with stat-aware bands (threes.strong=0.9,
+  // rebounds.strong=1.6, etc.). So a Duncan Robinson 3PM pick with
+  // edge≈1.0 read as "STRONG" in the strength label but rendered with
+  // the GREY (PASS) bubble color — internally inconsistent. Now: when
+  // the caller provides pickLabel.strength, derive bubble color from
+  // THAT (strong → full intensity, moderate → soft, lean → muted)
+  // instead of the universal leanFor thresholds. Fallback to leanFor
+  // only when pickLabel is omitted (admin/diag panels).
+  const bubbleColor: { bg: string; color: string } = usingPickLabel
+    ? (() => {
+        if (pickLabel!.strength === "lean") {
+          return { bg: "var(--surface-2)", color: "var(--text-muted)" };
+        }
+        const isOver = side === "over";
+        const fullColor = isOver ? "var(--success)" : "var(--danger)";
+        const softColor = isOver ? "var(--success-soft)" : "var(--danger-soft)";
+        if (pickLabel!.strength === "strong") {
+          return { bg: softColor, color: fullColor };
+        }
+        // moderate: same color, lower-intensity background
+        return {
+          bg: `color-mix(in srgb, ${softColor} 55%, transparent)`,
+          color: fullColor,
+        };
+      })()
+    : { bg: overallLean.bg, color: overallLean.color };
   return (
     <div style={{ marginTop: 10 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 8 }}>
@@ -4298,8 +3965,8 @@ function BookLineList({
             </>
           );
           const badgeStyle: React.CSSProperties = {
-            background: overallLean.bg,
-            color: overallLean.color,
+            background: bubbleColor.bg,
+            color: bubbleColor.color,
             fontWeight: 800,
             letterSpacing: 0.8,
             fontSize: 12,
