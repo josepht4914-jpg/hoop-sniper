@@ -612,6 +612,79 @@ function editorialBarVariant(): string {
   return editorialBase(`<rect x="350" y="358" width="220" height="24" fill="${EDITORIAL_FG}"/>`);
 }
 
+// Stats-related inner details. The skill emphasized "match implementation
+// complexity to vision" and avoiding decoration that doesn't earn its place.
+// Each variant below uses ONE math/stats symbol that:
+//   (a) Carries semantic weight for sports analytics
+//   (b) Doesn't read as any other platform's icon
+//   (c) Maintains the brutalist geometric aesthetic
+
+function editorialDeltaVariant(): string {
+  // Δ (capital delta) — the Greek letter math uses for "change between two
+  // values" / differential. In finance and sports analytics, delta IS edge:
+  // options-trading delta, plus/minus delta, net-rating delta. Triangle
+  // points UP (not RIGHT) so it doesn't collide with the play-button
+  // pattern. Reads as math symbol, not arrow.
+  const cx = 460;
+  const top = 318;
+  const bottomY = 420;
+  const halfBase = 64;
+  return editorialBase(
+    `<path d="M ${cx},${top} L ${cx + halfBase},${bottomY} L ${cx - halfBase},${bottomY} Z" fill="${EDITORIAL_FG}"/>`,
+  );
+}
+
+function editorialSigmaVariant(): string {
+  // Σ (capital sigma) — the math symbol for "sum." Sports betting models
+  // fundamentally sum probability distributions; PropEdge picks are sums
+  // of edge signals. The capital sigma has a strong angular zigzag that
+  // pairs visually with the brutalist square P. Rendered as a serif-style
+  // Σ via SVG path so it doesn't depend on a Greek-character font being
+  // installed.
+  //
+  // Sigma geometry: top bar, top-right inward slope, middle pinch,
+  // bottom-right inward slope, bottom bar. Stroked, not filled — gives
+  // the lattice/skeleton look that contrasts the solid P.
+  const sigmaPath = `
+    M 360,310
+    L 560,310
+    L 560,330
+    L 410,330
+    L 480,375
+    L 410,420
+    L 560,420
+    L 560,440
+    L 360,440
+    L 440,375
+    Z
+  `;
+  return editorialBase(`<path d="${sigmaPath}" fill="${EDITORIAL_FG}"/>`);
+}
+
+function editorialTickVariant(): string {
+  // Tick marks down the stem — converts the vertical stroke into a ruler /
+  // measurement instrument. Says "data / measurement" without any chart or
+  // graph cliché. The ticks are CUT OUT of the stem (matching the bowl
+  // hole's near-black color) so they read as deliberate negative space
+  // rather than added decoration.
+  //
+  // Five evenly-spaced horizontal marks along the right edge of the stem,
+  // from just-below the bowl to just-above the bottom of the stem.
+  const tickLeft = 320; // inset from stem's right edge (380)
+  const tickRight = 380; // right edge of stem
+  const tickStartY = 620;
+  const tickGap = 50;
+  const tickHeight = 8;
+  const ticks: string[] = [];
+  for (let i = 0; i < 5; i++) {
+    const y = tickStartY + i * tickGap;
+    ticks.push(
+      `<rect x="${tickLeft}" y="${y}" width="${tickRight - tickLeft}" height="${tickHeight}" fill="${EDITORIAL_BG}"/>`,
+    );
+  }
+  return editorialBase(ticks.join(""));
+}
+
 function editorialBase(innerDetail: string): string {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="${SIZE}" height="${SIZE}" viewBox="0 0 ${SIZE} ${SIZE}">
@@ -711,6 +784,10 @@ async function main(): Promise<void> {
   await renderAndSave(editorialEmptyVariant(), "propedge-logo-editorial-empty.png");
   await renderAndSave(editorialDotVariant(), "propedge-logo-editorial-dot.png");
   await renderAndSave(editorialBarVariant(), "propedge-logo-editorial-bar.png");
+  // Stats-related (math symbols + measurement)
+  await renderAndSave(editorialDeltaVariant(), "propedge-logo-editorial-delta.png");
+  await renderAndSave(editorialSigmaVariant(), "propedge-logo-editorial-sigma.png");
+  await renderAndSave(editorialTickVariant(), "propedge-logo-editorial-tick.png");
 
   // ANTI-SLOP family (run first so they appear at top of dir listing)
   await renderAndSave(forwardEdgeVariant(), "propedge-logo-forward-edge.png");
