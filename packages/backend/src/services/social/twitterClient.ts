@@ -204,6 +204,138 @@ export async function postTweetWithImages(
   }
 }
 
+// Post a Twitter thread — N tweets chained via reply.in_reply_to_tweet_id.
+// Each tweet can optionally carry up to 4 images.
+//
+// Why threads: single dense tweets get reduced reach on X (algorithmic
+// preference for engagement-per-tweet). Threading one pick per tweet
+// gets every pick its own card in the timeline + every pick eligible
+// for individual replies/quotes/retweets. Standard sports-betting
+// Twitter pattern.
+//
+// Returns the first (lead) tweet's id + URL, plus the full array of
+// all posted tweet ids so the caller can verify each one or roll back
+// by deleting them if any failed mid-thread.
+export interface ThreadTweet {
+  text: string;
+  images?: Buffer[];
+}
+export interface PostThreadResult {
+  status: "sent" | "skipped" | "failed";
+  leadTweetId?: string;
+  leadUrl?: string;
+  tweetIds?: string[]; // every tweet in the thread, in order
+  reason?: string;
+  // partial means SOME tweets posted before failure — caller may want
+  // to delete them to avoid orphaned half-threads. We return them
+  // so caller can decide.
+  partial?: boolean;
+}
+
+export async function postTweetThread(
+  tweets: ThreadTweet[],
+): Promise<PostThreadResult> {
+  const config = loadTwitterConfig();
+  if (!config) return { status: "skipped", reason: "twitter not configured" };
+  if (tweets.length === 0) return { status: "skipped", reason: "no tweets" };
+  if (tweets.length === 1) {
+    // Fall through to existing single-tweet path for the degenerate case.
+    if (tweets[0].images && tweets[0].images.length > 0) {
+      const r = await postTweetWithImages(tweets[0].text, tweets[0].images);
+      return {
+        status: r.status,
+        leadTweetId: r.tweetId,
+        leadUrl: r.tweetId ? `https://x.com/i/web/status/${r.tweetId}` : undefined,
+        tweetIds: r.tweetId ? [r.tweetId] : [],
+        reason: r.reason,
+      };
+    }
+    const r = await postTweet(tweets[0].text);
+    return {
+      status: r.status,
+      leadTweetId: r.tweetId,
+      leadUrl: r.tweetId ? `https://x.com/i/web/status/${r.tweetId}` : undefined,
+      tweetIds: r.tweetId ? [r.tweetId] : [],
+      reason: r.reason,
+    };
+  }
+
+  const postedIds: string[] = [];
+  let prevId: string | undefined = undefined;
+
+  try {
+    for (let i = 0; i < tweets.length; i++) {
+      const t = tweets[i];
+      const body =
+        t.text.length > MAX_TWEET_LEN ? t.text.slice(0, MAX_TWEET_LEN - 1) + "…" : t.text;
+
+      // Upload images for this tweet (if any).
+      const mediaIds: string[] = [];
+      if (t.images && t.images.length > 0) {
+        for (const img of t.images.slice(0, 4)) {
+          const { mediaId } = await uploadTwitterImage(img, config);
+          mediaIds.push(mediaId);
+        }
+      }
+
+      const auth = buildOAuth1Header({
+        method: "POST",
+        url: TWEETS_ENDPOINT,
+        params: {},
+        config,
+      });
+
+      const payload: Record<string, unknown> = { text: body };
+      if (mediaIds.length > 0) payload.media = { media_ids: mediaIds };
+      // Chain to previous tweet — this is what makes it a thread.
+      if (prevId) payload.reply = { in_reply_to_tweet_id: prevId };
+
+      const res = await fetchWithTimeout(TWEETS_ENDPOINT, {
+        method: "POST",
+        headers: {
+          Authorization: auth,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        const errText = await res.text().catch(() => "");
+        return {
+          status: "failed",
+          reason: `twitter ${res.status} on tweet ${i + 1}/${tweets.length}: ${errText.slice(0, 200)}`,
+          tweetIds: postedIds,
+          partial: postedIds.length > 0,
+        };
+      }
+      const json = (await res.json()) as { data?: { id?: string } };
+      const id = json.data?.id;
+      if (!id) {
+        return {
+          status: "failed",
+          reason: `twitter: no id returned for tweet ${i + 1}/${tweets.length}`,
+          tweetIds: postedIds,
+          partial: postedIds.length > 0,
+        };
+      }
+      postedIds.push(id);
+      prevId = id;
+    }
+    return {
+      status: "sent",
+      leadTweetId: postedIds[0],
+      leadUrl: `https://x.com/i/web/status/${postedIds[0]}`,
+      tweetIds: postedIds,
+    };
+  } catch (err) {
+    return {
+      status: "failed",
+      reason: (err as Error).message,
+      tweetIds: postedIds,
+      partial: postedIds.length > 0,
+    };
+  }
+}
+
 // --------------------------------------------------------------------
 // OAuth 1.0a signature helpers (RFC 5849).
 // --------------------------------------------------------------------

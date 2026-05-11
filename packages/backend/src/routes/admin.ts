@@ -1091,28 +1091,88 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
   });
 
   // Test-fire the entire daily social pipeline NOW (don't wait for
-  // 14:00 CT). Calls fireBestBetsEmail with `force: true` on the
-  // video sub-pipeline so the reel + carousel are generated even if
-  // ENABLE_VIDEO_PIPELINE isn't set. Returns the SocialPost rows +
-  // platform statuses so you can immediately see what went where.
+  // 14:00 CT). Two parallel paths:
+  //   1. Video pipeline (renders reel + carousel, posts to YouTube /
+  //      IG Reels / IG Carousel / Threads, returns slide PNG buffers)
+  //   2. X thread (3-5 chained tweets — lead with date+pick #1, then
+  //      one tweet per supporting pick, then a closer with link).
+  //      Each tweet attaches the matching carousel slide PNG.
+  //
+  // Returns every platform's status + the deep-link URL for the lead
+  // tweet (the user clicks "open thread" from there to see all replies)
+  // and the YouTube Short URL. The carousel slides are also served
+  // back so the admin can verify the rendered assets.
   app.post("/social-fire-now", async (request, reply) => {
     await request.requireAuth();
     const { runDailyReelPipeline } = await import(
       "../services/social/dailyReel"
     );
+    const { computeBestBets } = await import(
+      "../services/bestBets/computeBestBets"
+    );
+    const { renderTweetThread } = await import(
+      "../services/social/variants"
+    );
+    const { postTweetThread } = await import(
+      "../services/social/twitterClient"
+    );
+    const { postBlueskyWithImages, postBluesky } = await import(
+      "../services/social/blueskyClient"
+    );
 
-    // Run JUST the video/carousel pipeline (the cron's first step
-    // for visual content). We avoid running the email path here
-    // because re-sending the daily email on demand isn't desired —
-    // the admin tab already has a separate /social-preview/send
-    // endpoint for the email preview specifically.
     try {
+      // Fire the video pipeline first — it produces the slide PNG
+      // buffers we need to attach to the tweet thread + Bluesky post.
       const result = await runDailyReelPipeline(prisma, { force: true });
+
+      // Compute picks (cheap, already cached) for the thread renderer.
+      const picksResult = await computeBestBets(prisma);
+      const now = new Date();
+      const thread = renderTweetThread({
+        top: picksResult.data.slice(0, 3),
+        supplement: picksResult.gameBets.slice(0, 3),
+        now,
+      });
+
+      // Attach the matching slide PNG to each tweet. If no slides
+      // (video pipeline skipped/failed), tweets go text-only.
+      const slides = result.squareImageBuffers ?? [];
+      const tweetsWithImages = thread.tweets.map((t) => ({
+        text: t.text,
+        images: slides[t.imageIndex] ? [slides[t.imageIndex]] : [],
+      }));
+
+      // Post the thread.
+      const twitterResult = await postTweetThread(tweetsWithImages);
+
+      // Bluesky — single rich post with up to 4 images attached.
+      // BSky doesn't have native threading the way Twitter does
+      // (and the lead post + image embeds is usually higher-engagement
+      // on BSky than a thread anyway).
+      const bskyText = thread.tweets[0].text;
+      const bskyImages = slides.slice(0, 4);
+      const bskyResult =
+        bskyImages.length > 0
+          ? await postBlueskyWithImages(bskyText, bskyImages)
+          : await postBluesky(bskyText);
+
       return {
         data: {
           status: result.status,
-          reelFilename: result.reelFilename,
-          carouselSlides: result.carouselFilenames?.length ?? 0,
+          // X thread results — array of every tweet's id
+          twitter: {
+            status: twitterResult.status,
+            leadUrl: twitterResult.leadUrl,
+            tweetIds: twitterResult.tweetIds,
+            count: twitterResult.tweetIds?.length ?? 0,
+            partial: twitterResult.partial,
+            reason: twitterResult.reason,
+          },
+          bluesky: {
+            status: bskyResult.status,
+            uri: bskyResult.uri,
+            reason: bskyResult.reason,
+          },
           youtube: {
             status: result.youtubeStatus,
             url: result.youtubeUrl,
@@ -1128,9 +1188,9 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
           threads: {
             status: result.threadsStatus,
           },
+          reelFilename: result.reelFilename,
+          carouselSlides: result.carouselFilenames?.length ?? 0,
           reason: result.reason,
-          // Direct URLs for previewing the generated assets BEFORE
-          // they're auto-deleted (1h TTL).
           previewUrls: result.reelFilename
             ? {
                 reelMp4: `${publicApiBaseLocal()}/reels/${result.reelFilename}`,
