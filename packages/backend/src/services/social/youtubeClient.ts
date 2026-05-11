@@ -2,20 +2,32 @@
 // upload costs ~1600 units = ~6 uploads/day) and NO developer
 // review needed for uploading to your own channel.
 //
-// Required env (all four):
+// Required env (three):
 //   YOUTUBE_CLIENT_ID       — from Google Cloud Console → APIs &
 //                              Services → Credentials → OAuth 2.0 client
 //   YOUTUBE_CLIENT_SECRET   — same panel
 //   YOUTUBE_REFRESH_TOKEN   — generate ONCE via the OAuth playground:
-//                              1. console.cloud.google.com → enable YouTube
-//                                 Data API v3 on your project
-//                              2. Create OAuth 2.0 client ID (Desktop type)
-//                              3. https://developers.google.com/oauthplayground/
-//                                 → ⚙ → use your own creds → scope
-//                                 https://www.googleapis.com/auth/youtube.upload
-//                              4. Authorize → exchange auth code for tokens
-//                              5. Copy the refresh_token
-//   YOUTUBE_CHANNEL_ID      — optional; defaults to the authed channel
+//
+// One-time OAuth setup (10 min):
+//   1. console.cloud.google.com → APIs & Services → Library → enable
+//      "YouTube Data API v3" on your project
+//   2. APIs & Services → Credentials → + Create Credentials → OAuth
+//      client ID. Application type: **Web application** (NOT Desktop
+//      — Desktop apps reject the OAuth Playground's redirect URI and
+//      you'll get Error 400: redirect_uri_mismatch).
+//      Under "Authorized redirect URIs" → add EXACTLY:
+//         https://developers.google.com/oauthplayground
+//      Save. Copy Client ID + Client Secret.
+//   3. https://developers.google.com/oauthplayground → ⚙ (top-right)
+//      → check "Use your own OAuth credentials" → paste Client ID +
+//      Client Secret. Close the settings panel.
+//   4. In the left panel, find "YouTube Data API v3" → check the box
+//      for https://www.googleapis.com/auth/youtube.upload
+//   5. Click "Authorize APIs" → sign in with the Google account that
+//      owns your YouTube channel → Allow.
+//   6. Back on the playground: click "Exchange authorization code for
+//      tokens". Copy the refresh_token (starts with "1//..."). This
+//      goes in YOUTUBE_REFRESH_TOKEN. Never expires until revoked.
 
 import { promises as fs } from "node:fs";
 import { fetchWithTimeout } from "./httpUtils";
