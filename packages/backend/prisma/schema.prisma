@@ -1126,6 +1126,61 @@ model TeamScheduleContext {
   @@map("team_schedule_context")
 }
 
+// Social post log + variant tracking. Every post we fire (Twitter,
+// Bluesky, YouTube, IG, Threads, preview) writes a row here so the
+// admin tab can see what went out, which variant was used, and once
+// engagement polling lands, which variant actually pulled traffic.
+//
+// Why a single table instead of per-platform: querying "which variant
+// drives the most click-throughs" across all platforms is a single
+// GROUP BY here. Per-platform tables would force a union or 5x
+// queries. The platform field discriminates.
+//
+// `utmCampaign` is the canonical UTM tag attached to the outbound
+// URL (e.g. "2026-05-10-v-a"). Cross-referenceable against any
+// analytics provider's UTM-source breakdowns.
+model SocialPost {
+  id            String   @id @default(cuid())
+  // twitter | bluesky | youtube | instagram | threads | reddit
+  platform      String   @db.VarChar(16)
+  // The variant identifier (e.g. "v-a", "v-b", "v-c") so we can
+  // group engagement by variant. Null for platforms that don't
+  // run variants (the video pipeline currently has one layout).
+  variant       String?  @db.VarChar(20)
+  // YYYY-MM-DD of the slate this post was for, so we group by day
+  // when computing per-variant performance.
+  slateDate     String   @db.VarChar(10) @map("slate_date")
+  // The actual text or caption that was sent. Useful for debugging
+  // "why didn't this fire" and for building a corpus we can hand to
+  // an LLM later for "tell me which copy patterns worked".
+  body          String
+  // utmCampaign tag baked into the post's outbound URL. Match it
+  // against analytics/UTM filters to attribute clicks.
+  utmCampaign   String   @db.VarChar(60) @map("utm_campaign")
+  // sent | failed | skipped. Matches the shape of every social
+  // client's return value so the same enum applies uniformly.
+  status        String   @db.VarChar(16)
+  // Platform-native id of the post (tweet id, bsky uri, etc.) when
+  // status=sent. Lets us deep-link from the admin panel + poll
+  // engagement later.
+  externalId    String?  @map("external_id")
+  externalUrl   String?  @map("external_url")
+  errorMsg      String?  @db.VarChar(500) @map("error_msg")
+  // Engagement metrics polled 24h after the post (filled in by a
+  // future job). All nullable so today's posts can write a row
+  // immediately, get metrics retro-filled later.
+  impressions   Int?
+  clicks        Int?
+  likes         Int?
+  reposts       Int?
+  polledAt      DateTime? @map("polled_at")
+  createdAt     DateTime  @default(now()) @map("created_at")
+
+  @@index([slateDate, platform])
+  @@index([variant, platform])
+  @@map("social_posts")
+}
+
 // Reddit semi-auto post drafts. The daily cron generates a draft
 // from tonight's picks (title + body) and writes a row here with
 // status="pending". The admin tab surfaces pending drafts with an

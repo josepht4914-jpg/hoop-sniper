@@ -945,6 +945,141 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     return { data: updated };
   });
 
+  // ----------------------------------------------------------------------------
+  // Social preview email + variant tracking. Lets the admin trigger a
+  // one-click preview email showing exactly what the daily 14:00 CT
+  // cron will send — all 3 variants side-by-side, plus the reel PNG
+  // attached so they can vet the visual before it goes live.
+  // ----------------------------------------------------------------------------
+
+  app.get("/social-posts", async () => {
+    // Latest 50 — enough to scan variant performance across the
+    // last ~2 weeks of posts (3 platforms × daily ≈ 21 rows / week).
+    const posts = await prisma.socialPost.findMany({
+      orderBy: { createdAt: "desc" },
+      take: 50,
+    });
+    return { data: posts };
+  });
+
+  app.get("/social-posts/variant-summary", async () => {
+    // Per-variant aggregate: count of posts, count by status, total
+    // impressions / clicks / likes once engagement polling lands.
+    // Returned as a flat array indexed by variant for easy rendering.
+    const summary = await prisma.socialPost.groupBy({
+      by: ["variant", "platform"],
+      _count: { id: true },
+      _sum: {
+        impressions: true,
+        clicks: true,
+        likes: true,
+        reposts: true,
+      },
+    });
+    return { data: summary };
+  });
+
+  app.post("/social-preview/send", async (request, reply) => {
+    // Build the SAME three variants the cron would generate, plus
+    // a freshly-rendered reel PNG (still, not mp4 — avoids ffmpeg
+    // dependency on preview path). Sends one email with all three
+    // variants laid out + the reel attached.
+    const user = await request.requireAuth();
+    const { renderVariant, pickVariantForDate } = await import(
+      "../services/social/variants"
+    );
+    const { computeBestBets } = await import(
+      "../services/bestBets/computeBestBets"
+    );
+    const { renderReelFrame, renderGameReelFrame } = await import(
+      "../services/social/reelRenderer"
+    );
+    const { sendEmail } = await import("../services/social/emailClient");
+
+    const now = new Date();
+    const result = await computeBestBets(prisma);
+    const top = result.data.slice(0, 3);
+    const supplement = result.gameBets.slice(0, Math.max(0, 3 - top.length));
+
+    if (top.length === 0 && supplement.length === 0) {
+      reply.code(409);
+      return { error: "no qualifying picks today — try again later" };
+    }
+
+    const variants = (["v-a", "v-b", "v-c"] as const).map((v) =>
+      renderVariant({ top, supplement, now, variant: v }),
+    );
+    const todaysVariant = pickVariantForDate(now);
+
+    const dateLabel = new Intl.DateTimeFormat("en-US", {
+      timeZone: "America/Chicago",
+      weekday: "short",
+      month: "short",
+      day: "numeric",
+    })
+      .format(now)
+      .toUpperCase();
+
+    let reelPng: Buffer | null = null;
+    try {
+      reelPng =
+        top.length > 0
+          ? await renderReelFrame({
+              hero: top[0],
+              supporting: top.slice(1, 3),
+              dateLabel,
+            })
+          : await renderGameReelFrame({
+              hero: supplement[0],
+              supporting: supplement.slice(1, 3),
+              dateLabel,
+            });
+    } catch (err) {
+      // Reel render is best-effort for the preview — if resvg's
+      // native binding isn't installed on this host, we still send
+      // the tweet-variants email so the admin gets the copy review.
+      request.log.warn(
+        { reelPreviewError: (err as Error).message },
+        "preview reel render failed",
+      );
+    }
+
+    const subject = `PropEdge social preview · ${dateLabel}`;
+    const html = renderPreviewHtml(variants, todaysVariant, reelPng !== null);
+    const text = renderPreviewText(variants, todaysVariant);
+
+    const attachments = reelPng
+      ? [
+          {
+            filename: "propedge-reel-preview.png",
+            contentBase64: reelPng.toString("base64"),
+            contentType: "image/png",
+          },
+        ]
+      : undefined;
+
+    try {
+      const sent = await sendEmail({
+        to: user.email,
+        subject,
+        html,
+        text,
+        attachments,
+      });
+      return {
+        data: {
+          sentTo: user.email,
+          emailId: sent.id,
+          variantsRendered: variants.length,
+          reelAttached: reelPng !== null,
+        },
+      };
+    } catch (err) {
+      reply.code(502);
+      return { error: `email send failed: ${(err as Error).message}` };
+    }
+  });
+
   app.post<{ Params: { id: string } }>(
     "/reddit-drafts/:id/post",
     async (request, reply) => {
@@ -1114,4 +1249,117 @@ function buildMoneylineRow(
 
 function round1(n: number): number {
   return Math.round(n * 10) / 10;
+}
+
+// ----------------------------------------------------------------------------
+// Preview email rendering. Three tweet variants side-by-side with the
+// reel PNG attachment description. Plain HTML — works in every mail
+// client (Gmail, Outlook, Apple Mail) without needing fancy CSS.
+// ----------------------------------------------------------------------------
+
+interface RenderedVariantBrief {
+  variant: string;
+  utmCampaign: string;
+  text: string;
+}
+
+function renderPreviewHtml(
+  variants: RenderedVariantBrief[],
+  todaysVariant: string,
+  reelAttached: boolean,
+): string {
+  const cards = variants
+    .map((v) => {
+      const isToday = v.variant === todaysVariant;
+      const label = labelForVariant(v.variant);
+      return `
+        <div style="background:#161b29;border:1px solid ${isToday ? "#22d3ee" : "#2a2f44"};border-radius:10px;padding:18px 20px;margin-bottom:14px;">
+          <div style="display:flex;align-items:baseline;justify-content:space-between;margin-bottom:10px;">
+            <div style="font-size:12px;color:#aab1c5;letter-spacing:1.5px;font-weight:700;">
+              ${escapeHtmlPreview(v.variant.toUpperCase())} · ${escapeHtmlPreview(label)}
+              ${isToday ? '<span style="color:#22d3ee;margin-left:8px;">↓ FIRING TODAY</span>' : ""}
+            </div>
+            <div style="font-size:11px;color:#6c7691;font-family:ui-monospace,monospace;">
+              utm=${escapeHtmlPreview(v.utmCampaign)}
+            </div>
+          </div>
+          <pre style="background:#0b0e16;color:#f4f6fb;padding:14px 16px;border-radius:8px;font-family:ui-monospace,Menlo,monospace;font-size:13px;line-height:1.5;white-space:pre-wrap;margin:0;">${escapeHtmlPreview(v.text)}</pre>
+        </div>
+      `;
+    })
+    .join("");
+
+  return `<!DOCTYPE html>
+<html><head><meta charset="utf-8"></head>
+<body style="margin:0;padding:0;background:#0b0e16;color:#f4f6fb;font-family:-apple-system,Segoe UI,Roboto,sans-serif;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#0b0e16;">
+    <tr><td align="center" style="padding:32px 16px;">
+      <table role="presentation" width="680" cellspacing="0" cellpadding="0" style="max-width:680px;">
+        <tr><td style="padding-bottom:18px;border-bottom:1px solid #2a2f44;">
+          <h1 style="font-size:24px;color:#22d3ee;margin:0;letter-spacing:3px;font-weight:800;">PROPEDGE · SOCIAL PREVIEW</h1>
+          <p style="font-size:14px;color:#aab1c5;margin:6px 0 0 0;line-height:1.5;">
+            Three tweet/Bluesky variants from tonight's slate. The variant marked
+            <strong style="color:#22d3ee;">FIRING TODAY</strong> is what the 14:00 CT cron will actually send.
+            UTM tags are baked into each variant's outbound URL so traffic
+            attribution lines up in analytics.
+          </p>
+        </td></tr>
+        <tr><td style="padding-top:20px;">
+          ${cards}
+        </td></tr>
+        <tr><td style="padding-top:18px;border-top:1px solid #2a2f44;">
+          <h2 style="font-size:14px;color:#22d3ee;letter-spacing:2px;font-weight:700;margin:0 0 6px 0;">REEL PREVIEW</h2>
+          <p style="font-size:13px;color:#aab1c5;margin:0;line-height:1.5;">
+            ${reelAttached
+              ? "Attached: <strong>propedge-reel-preview.png</strong> — the 1080×1920 keyframe the video pipeline will render. The actual mp4 adds a slow 1.0→1.14× Ken Burns zoom over 6 seconds for motion."
+              : "Reel render failed on the host (likely a missing @resvg/resvg-js native binding). Image-text variants above are still accurate; the visual will land once the binding is installed."}
+          </p>
+        </td></tr>
+        <tr><td style="padding-top:18px;">
+          <p style="font-size:11px;color:#6c7691;line-height:1.6;margin:0;">
+            A/B testing: variant rotates daily by date (day mod 3). After 2 weeks
+            of data, the Admin tab's "Variant performance" section shows clicks
+            and engagement per variant. Best performer becomes the new default.
+          </p>
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+</body></html>`;
+}
+
+function renderPreviewText(
+  variants: RenderedVariantBrief[],
+  todaysVariant: string,
+): string {
+  const lines: string[] = [
+    "PropEdge — Social preview",
+    "",
+  ];
+  for (const v of variants) {
+    const isToday = v.variant === todaysVariant ? " ← FIRING TODAY" : "";
+    lines.push(`── ${v.variant.toUpperCase()} · ${labelForVariant(v.variant)}${isToday} ──`);
+    lines.push(`utm=${v.utmCampaign}`);
+    lines.push("");
+    lines.push(v.text);
+    lines.push("");
+  }
+  lines.push("Reel preview attached (when the render path succeeds).");
+  return lines.join("\n");
+}
+
+function labelForVariant(v: string): string {
+  if (v === "v-a") return "MODEL CALL (data-forward)";
+  if (v === "v-b") return "EDGE STORY (narrative)";
+  if (v === "v-c") return "CONFIDENCE TIER (strength-led)";
+  return v;
+}
+
+function escapeHtmlPreview(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }

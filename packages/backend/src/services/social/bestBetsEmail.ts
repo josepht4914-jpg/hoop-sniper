@@ -26,6 +26,7 @@ import { postTweet } from "./twitterClient";
 import { postBluesky } from "./blueskyClient";
 import { generateRedditDrafts } from "./redditDrafts";
 import { runDailyReelPipeline } from "./dailyReel";
+import { renderVariant, type VariantId } from "./variants";
 
 // Hardcoded inbox per spec. Pull this out of code and into env if/when
 // the destination needs to vary.
@@ -61,6 +62,10 @@ export interface FireBestBetsResult {
   tweetId?: string;
   blueskyStatus?: "sent" | "skipped" | "failed";
   blueskyUri?: string;
+  // Which copy variant fired tonight (v-a / v-b / v-c). Stamped on
+  // both the SocialPost rows AND returned here so the cron-result
+  // log line records what shipped.
+  variant?: VariantId;
 }
 
 interface Logger {
@@ -104,21 +109,40 @@ export async function fireBestBetsEmail(
 
     // Best-effort social fan-out AFTER the email succeeds. Each
     // channel is independent — a Twitter outage doesn't block
-    // Bluesky, a Discord webhook failure doesn't block the email.
-    // We run them sequentially (not Promise.all) so the logger
-    // output stays interleaved with the parent task in order, and
-    // the load on the cron worker stays predictable.
-    const tweetText = renderTweet(top, supplementGameBets, now);
+    // Bluesky. We run them sequentially (not Promise.all) so the
+    // logger output stays interleaved with the parent task in
+    // order, and the load on the cron worker stays predictable.
+    //
+    // Variant selection: the same variant fires on both X and
+    // Bluesky in a given day (apples-to-apples — comparing v-a
+    // on X to v-b on Bluesky tells us nothing about copy). The
+    // variant rotates by date so we cycle through all three over
+    // each 3-day window.
+    const slateDate = ymdInCentral(now);
+    const rendered =
+      top.length === 0 && supplementGameBets.length === 0
+        ? null
+        : renderVariant({ top, supplement: supplementGameBets, now });
 
     let tweetStatus: "sent" | "skipped" | "failed" = "skipped";
     let tweetId: string | undefined;
-    if (tweetText) {
+    if (rendered) {
       try {
-        const r = await postTweet(tweetText);
+        const r = await postTweet(rendered.text);
         tweetStatus = r.status;
         tweetId = r.tweetId;
+        await recordSocialPost(prisma, {
+          platform: "twitter",
+          variant: rendered.variant,
+          slateDate,
+          body: rendered.text,
+          utmCampaign: rendered.utmCampaign,
+          status: r.status,
+          externalId: r.tweetId,
+          errorMsg: r.reason,
+        });
         if (r.status === "sent")
-          logger?.info({ bestBetsEmail: "tweet-sent", tweetId: r.tweetId });
+          logger?.info({ bestBetsEmail: "tweet-sent", tweetId: r.tweetId, variant: rendered.variant });
         else if (r.status === "failed")
           logger?.error({ bestBetsEmail: "tweet-failed", reason: r.reason });
         else logger?.info({ bestBetsEmail: "tweet-skipped", reason: r.reason });
@@ -130,18 +154,27 @@ export async function fireBestBetsEmail(
       logger?.info({ bestBetsEmail: "tweet-skipped", reason: "no picks today" });
     }
 
-    // Bluesky — reuses the same tweet text (300-char cap vs 280
-    // for X, so it always fits). Tagged with Bluesky-native sports
-    // hashtags so it surfaces in the platform's discovery feed.
+    // Bluesky — same variant body as X for clean A/B attribution.
     let blueskyStatus: "sent" | "skipped" | "failed" = "skipped";
     let blueskyUri: string | undefined;
-    if (tweetText) {
+    if (rendered) {
       try {
-        const r = await postBluesky(tweetText);
+        const r = await postBluesky(rendered.text);
         blueskyStatus = r.status;
         blueskyUri = r.uri;
+        await recordSocialPost(prisma, {
+          platform: "bluesky",
+          variant: rendered.variant,
+          slateDate,
+          body: rendered.text,
+          utmCampaign: rendered.utmCampaign,
+          status: r.status,
+          externalId: r.uri,
+          externalUrl: r.uri,
+          errorMsg: r.reason,
+        });
         if (r.status === "sent")
-          logger?.info({ bestBetsEmail: "bluesky-sent", uri: r.uri });
+          logger?.info({ bestBetsEmail: "bluesky-sent", uri: r.uri, variant: rendered.variant });
         else if (r.status === "failed")
           logger?.error({ bestBetsEmail: "bluesky-failed", reason: r.reason });
         else logger?.info({ bestBetsEmail: "bluesky-skipped", reason: r.reason });
@@ -189,6 +222,7 @@ export async function fireBestBetsEmail(
       tweetId,
       blueskyStatus,
       blueskyUri,
+      variant: rendered?.variant,
     };
   } catch (err) {
     const message = (err as Error).message;
@@ -198,66 +232,45 @@ export async function fireBestBetsEmail(
 }
 
 // --------------------------------------------------------------------
-// Tweet rendering — terse 280-char digest of the top picks. Tone is
-// data-forward (no "🔒 LOCK", no "free money") to align with X's
-// stricter gambling-promotion policy. Returns null when there are
-// no picks to share — we'd rather skip the tweet entirely than fire
-// a "no picks today" tweet that just adds noise to the timeline.
+// SocialPost recorder. Every outbound post (success, fail, skip)
+// writes a row keyed by (platform, slateDate, variant) so the admin
+// tab can render a "what shipped today" + "which variants pulled
+// the most click-throughs" view. Best-effort: a DB write failure
+// here doesn't bubble — the post itself already happened, the log
+// is purely for attribution.
 // --------------------------------------------------------------------
 
-function renderTweet(
-  top: BestBet[],
-  supplement: BestGameBet[],
-  now: Date,
-): string | null {
-  if (top.length === 0 && supplement.length === 0) return null;
-
-  const dateLabel = new Intl.DateTimeFormat("en-US", {
-    timeZone: "America/Chicago",
-    month: "short",
-    day: "numeric",
-  }).format(now);
-
-  const lines: string[] = [`PropEdge model picks · ${dateLabel}`, ""];
-
-  // Lead with player props (most differentiated content), backfill
-  // with game lines if we have fewer than 2 player picks. Cap at 3
-  // total lines so we stay safely under 280 chars.
-  const slots: string[] = [];
-  for (const b of top) {
-    if (slots.length >= 3) break;
-    const unit = STAT_UNIT[b.stat] ?? b.stat;
-    slots.push(
-      `${b.playerName} ${b.side.toUpperCase()} ${b.bookLine.toFixed(1)} ${unit} (model ${b.modelMid.toFixed(1)})`,
-    );
+async function recordSocialPost(
+  prisma: PrismaClient,
+  row: {
+    platform: string;
+    variant: VariantId | null;
+    slateDate: string;
+    body: string;
+    utmCampaign: string;
+    status: "sent" | "skipped" | "failed";
+    externalId?: string | null;
+    externalUrl?: string | null;
+    errorMsg?: string | null;
+  },
+): Promise<void> {
+  try {
+    await prisma.socialPost.create({
+      data: {
+        platform: row.platform,
+        variant: row.variant ?? null,
+        slateDate: row.slateDate,
+        body: row.body,
+        utmCampaign: row.utmCampaign,
+        status: row.status,
+        externalId: row.externalId ?? null,
+        externalUrl: row.externalUrl ?? null,
+        errorMsg: row.errorMsg ?? null,
+      },
+    });
+  } catch {
+    /* swallowed — see comment above */
   }
-  for (const g of supplement) {
-    if (slots.length >= 3) break;
-    if (g.market === "total") {
-      slots.push(`${g.gameLabel} ${g.side.toUpperCase()} ${g.bookLine.toFixed(1)}`);
-    } else if (g.market === "spread") {
-      const sign = g.bookLine >= 0 ? "+" : "";
-      slots.push(`${g.gameLabel} ${g.side.toUpperCase()} ${sign}${g.bookLine.toFixed(1)}`);
-    } else {
-      slots.push(`${g.gameLabel} ${g.side.toUpperCase()} ML`);
-    }
-  }
-  lines.push(...slots);
-  lines.push("");
-  lines.push("Full breakdown: propedge.app/best-bets");
-  lines.push("#NBAPicks #NBAProps");
-
-  let tweet = lines.join("\n");
-
-  // Belt-and-suspenders truncation — drop the hashtag line first if
-  // we're over budget, then the URL line, never the picks.
-  if (tweet.length > 278) {
-    tweet = lines.slice(0, -1).join("\n");
-  }
-  if (tweet.length > 278) {
-    tweet = lines.slice(0, -2).join("\n");
-  }
-  return tweet.length > 278 ? tweet.slice(0, 277) + "…" : tweet;
 }
 
 // --------------------------------------------------------------------
