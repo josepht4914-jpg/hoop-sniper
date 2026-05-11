@@ -13,6 +13,29 @@
     />
     <link rel="canonical" href="https://propedge.app/" />
     <link rel="alternate" type="application/atom+xml" title="PropEdge — Tonight's Best Bets" href="https://propedge.app/feed.xml" />
+    <!-- Schema.org Organization markup — tells Google "this is the
+         brand, this is its logo". Powers Knowledge-Panel-style
+         results for "PropEdge" queries and the brand-mark sitelink
+         logo on search results pages. Same JSON-LD pattern as the
+         Person/SportsEvent blocks injected per-page by DocumentHead;
+         this one is GLOBAL (every page gets it via index.html). -->
+    <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "Organization",
+      "name": "PropEdge",
+      "alternateName": "PropEdge NBA Picks",
+      "url": "https://propedge.app",
+      "logo": "https://propedge.app/propedge-logo.png",
+      "description": "PropEdge models tonight's NBA slate — ELO ratings, projected player props, and best-bet picks confirmed by sharp money and expert consensus.",
+      "sameAs": [
+        "https://x.com/propedge",
+        "https://bsky.app/profile/propedge.bsky.social",
+        "https://www.youtube.com/@propedge",
+        "https://www.instagram.com/propedge"
+      ]
+    }
+    </script>
     <!-- Brand mark — single P with gradient + wavy chart line on
          rounded-square dark background. Used as favicon, apple-
          touch-icon, and default og:image fallback. Lives at

@@ -230,11 +230,216 @@ function fullWordmarkVariant(): string {
 </svg>`;
 }
 
-async function renderAndSave(svg: string, filename: string): Promise<void> {
+// =============================================================================
+// SEO-optimized family extensions. All share the gradient-P + chart-line DNA
+// the user approved, but each is tuned for a different surface:
+//   - circle:   round-mask platforms (Discord, X round avatars) — guarantees
+//               the full mark is visible after round-cropping
+//   - hex:      sportier feel (hexagon evokes basketball-court geometry)
+//   - lockup:   horizontal P + PROPEDGE wordmark — for site headers, YouTube
+//               banners, Twitter headers (wide-aspect surfaces)
+//   - light:    white background variant — for emails / docs / press kits
+//               that render against light themes
+//   - inverted: cyan filled background, white P — max contrast at very small
+//               sizes (favicons, browser-tab visibility)
+//   - court:    basketball-court line pattern under the P — leans into the
+//               sport vertical for NBA-specific audiences
+//   - minimal:  transparent background, just P + chart — for use as a
+//               watermark on imagery / video / merch
+// =============================================================================
+
+// Shared SVG defs block. The brand gradient + chart-line path are the
+// "brand DNA"; every variant pulls from this to stay consistent.
+function brandDefs(idSuffix = ""): string {
+  const id = (name: string) => `${name}${idSuffix}`;
+  return `
+    <linearGradient id="${id("brandGrad")}" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="${ACCENT}"/>
+      <stop offset="50%" stop-color="#5eb6f6"/>
+      <stop offset="100%" stop-color="${ACCENT_SOFT}"/>
+    </linearGradient>
+  `;
+}
+
+// Standard wavy chart line path, parameterized by position + width.
+// Three peaks/troughs evoke a stock or stat-line chart.
+function chartLinePath(
+  startX: number,
+  endX: number,
+  centerY: number,
+  amplitude: number,
+): string {
+  const w = endX - startX;
+  return `M ${startX} ${centerY + amplitude * 0.5}
+    Q ${startX + w * 0.2} ${centerY - amplitude * 0.5}, ${startX + w * 0.33} ${centerY}
+    T ${startX + w * 0.67} ${centerY - amplitude * 0.3}
+    T ${endX} ${centerY + amplitude * 0.5}`;
+}
+
+// 2: Circular badge — round bg, gradient P centered, chart underneath.
+// Best for platforms that round-mask avatars (Discord, modern X, etc).
+function circleVariant(): string {
+  const cx = SIZE / 2;
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="${SIZE}" height="${SIZE}" viewBox="0 0 ${SIZE} ${SIZE}">
+  <defs>
+    ${brandDefs("Circ")}
+    <radialGradient id="circBg" cx="40%" cy="30%" r="80%">
+      <stop offset="0%" stop-color="${BG_GRAD_END}"/>
+      <stop offset="100%" stop-color="${BG}"/>
+    </radialGradient>
+  </defs>
+  <circle cx="${cx}" cy="${cx}" r="${SIZE * 0.49}" fill="url(#circBg)"/>
+  <circle cx="${cx}" cy="${cx}" r="${SIZE * 0.46}" fill="none" stroke="${ACCENT}" stroke-width="3" stroke-opacity="0.3"/>
+  <text x="${cx}" y="${SIZE * 0.62}" fill="url(#brandGradCirc)" font-size="${SIZE * 0.72}" font-weight="900" letter-spacing="-20" text-anchor="middle" font-family="Inter, system-ui, sans-serif">P</text>
+  <path d="${chartLinePath(SIZE * 0.25, SIZE * 0.75, SIZE * 0.78, 30)}" stroke="url(#brandGradCirc)" stroke-width="${SIZE * 0.022}" stroke-linecap="round" fill="none"/>
+</svg>`;
+}
+
+// 3: Hexagon — sportier, evokes athletic / data geometry.
+function hexVariant(): string {
+  const cx = SIZE / 2;
+  const r = SIZE * 0.46;
+  // Hexagon points (flat-top orientation)
+  const pts: string[] = [];
+  for (let i = 0; i < 6; i++) {
+    const angle = (Math.PI / 3) * i + Math.PI / 6;
+    pts.push(`${cx + r * Math.cos(angle)},${cx + r * Math.sin(angle)}`);
+  }
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="${SIZE}" height="${SIZE}" viewBox="0 0 ${SIZE} ${SIZE}">
+  <defs>
+    ${brandDefs("Hex")}
+    <radialGradient id="hexBg" cx="50%" cy="30%" r="70%">
+      <stop offset="0%" stop-color="${BG_GRAD_END}"/>
+      <stop offset="100%" stop-color="${BG}"/>
+    </radialGradient>
+  </defs>
+  <polygon points="${pts.join(" ")}" fill="url(#hexBg)" stroke="${ACCENT}" stroke-width="6" stroke-opacity="0.45"/>
+  <text x="${cx}" y="${SIZE * 0.6}" fill="url(#brandGradHex)" font-size="${SIZE * 0.62}" font-weight="900" letter-spacing="-18" text-anchor="middle" font-family="Inter, system-ui, sans-serif">P</text>
+  <path d="${chartLinePath(SIZE * 0.30, SIZE * 0.70, SIZE * 0.76, 25)}" stroke="url(#brandGradHex)" stroke-width="${SIZE * 0.020}" stroke-linecap="round" fill="none"/>
+</svg>`;
+}
+
+// 4: Horizontal lockup — P icon on the left, "PROPEDGE" wordmark on
+// the right. Aspect ratio 2.5:1 (1080×432) so headers/banners look
+// right. NOT a profile picture — use for site headers, YT banners,
+// Twitter cover photo.
+function lockupVariant(): string {
+  const W = 1080;
+  const H = 432;
+  const padX = 40;
+  const iconR = (H - padX * 2) / 2;
+  const iconCx = padX + iconR;
+  const iconCy = H / 2;
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
+  <defs>
+    ${brandDefs("Lock")}
+    <linearGradient id="lockBg" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="${BG}"/>
+      <stop offset="100%" stop-color="${BG_GRAD_END}"/>
+    </linearGradient>
+  </defs>
+  <rect width="${W}" height="${H}" fill="url(#lockBg)" rx="${H * 0.18}"/>
+
+  <!-- P mark on left, inside a circle -->
+  <circle cx="${iconCx}" cy="${iconCy}" r="${iconR}" fill="none" stroke="${ACCENT}" stroke-width="3" stroke-opacity="0.35"/>
+  <text x="${iconCx}" y="${iconCy + iconR * 0.32}" fill="url(#brandGradLock)" font-size="${iconR * 1.45}" font-weight="900" letter-spacing="-12" text-anchor="middle" font-family="Inter, system-ui, sans-serif">P</text>
+  <path d="${chartLinePath(iconCx - iconR * 0.55, iconCx + iconR * 0.55, iconCy + iconR * 0.7, 12)}" stroke="url(#brandGradLock)" stroke-width="6" stroke-linecap="round" fill="none"/>
+
+  <!-- Wordmark right -->
+  <text x="${iconCx + iconR + 50}" y="${H * 0.55}" fill="url(#brandGradLock)" font-size="120" font-weight="900" letter-spacing="6" font-family="Inter, system-ui, sans-serif">
+    PROPEDGE
+  </text>
+  <text x="${iconCx + iconR + 52}" y="${H * 0.75}" fill="${TEXT_DIM}" font-size="36" font-weight="700" letter-spacing="10" font-family="Inter, system-ui, sans-serif">
+    NBA MODEL PICKS
+  </text>
+</svg>`;
+}
+
+// 5: Light-mode variant — white bg, dark P with gradient. For emails,
+// press kits, light-themed embeds. Same content as the app-icon
+// variant but inverted contrast.
+function lightVariant(): string {
+  const cx = SIZE / 2;
+  const cornerRadius = SIZE * 0.22;
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="${SIZE}" height="${SIZE}" viewBox="0 0 ${SIZE} ${SIZE}">
+  <defs>
+    ${brandDefs("Light")}
+    <radialGradient id="lightBg" cx="50%" cy="30%" r="80%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#e2e8f0"/>
+    </radialGradient>
+  </defs>
+  <rect width="${SIZE}" height="${SIZE}" rx="${cornerRadius}" fill="url(#lightBg)"/>
+  <text x="${cx}" y="${SIZE * 0.65}" fill="url(#brandGradLight)" font-size="${SIZE * 0.78}" font-weight="900" letter-spacing="-20" text-anchor="middle" font-family="Inter, system-ui, sans-serif">P</text>
+  <path d="${chartLinePath(SIZE * 0.18, SIZE * 0.82, SIZE * 0.78, 30)}" stroke="url(#brandGradLight)" stroke-width="${SIZE * 0.022}" stroke-linecap="round" fill="none"/>
+</svg>`;
+}
+
+// 6: Inverted — solid cyan background, white P. Maximum legibility
+// at small sizes (16×16, 32×32 favicons, mobile push notifications).
+function invertedVariant(): string {
+  const cx = SIZE / 2;
+  const cornerRadius = SIZE * 0.22;
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="${SIZE}" height="${SIZE}" viewBox="0 0 ${SIZE} ${SIZE}">
+  <defs>
+    <linearGradient id="invBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="${ACCENT}"/>
+      <stop offset="100%" stop-color="${ACCENT_DEEP}"/>
+    </linearGradient>
+  </defs>
+  <rect width="${SIZE}" height="${SIZE}" rx="${cornerRadius}" fill="url(#invBg)"/>
+  <text x="${cx}" y="${SIZE * 0.65}" fill="${TEXT_WHITE}" font-size="${SIZE * 0.78}" font-weight="900" letter-spacing="-20" text-anchor="middle" font-family="Inter, system-ui, sans-serif">P</text>
+  <path d="${chartLinePath(SIZE * 0.18, SIZE * 0.82, SIZE * 0.78, 30)}" stroke="${TEXT_WHITE}" stroke-width="${SIZE * 0.022}" stroke-linecap="round" stroke-opacity="0.85" fill="none"/>
+</svg>`;
+}
+
+// 7: Court — basketball-court line pattern in the background, P + chart on top.
+// Leans into the sport vertical. Subtle enough to remain a recognizable
+// brand mark, sport-themed enough to telegraph "NBA picks" at a glance.
+function courtVariant(): string {
+  const cx = SIZE / 2;
+  const cornerRadius = SIZE * 0.22;
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="${SIZE}" height="${SIZE}" viewBox="0 0 ${SIZE} ${SIZE}">
+  <defs>
+    ${brandDefs("Court")}
+    <radialGradient id="courtBg" cx="50%" cy="30%" r="80%">
+      <stop offset="0%" stop-color="${BG_GRAD_END}"/>
+      <stop offset="100%" stop-color="${BG}"/>
+    </radialGradient>
+  </defs>
+  <rect width="${SIZE}" height="${SIZE}" rx="${cornerRadius}" fill="url(#courtBg)"/>
+
+  <!-- Faint basketball-court lines: center circle + free-throw arc.
+       Drawn at low opacity so they're texture, not foreground. -->
+  <g stroke="${ACCENT}" stroke-width="3" stroke-opacity="0.12" fill="none">
+    <circle cx="${cx}" cy="${cx}" r="${SIZE * 0.22}"/>
+    <circle cx="${cx}" cy="${cx}" r="${SIZE * 0.08}"/>
+    <line x1="0" y1="${cx}" x2="${SIZE}" y2="${cx}"/>
+    <path d="M ${SIZE * 0.25} ${SIZE * 0.92} Q ${cx} ${SIZE * 0.78}, ${SIZE * 0.75} ${SIZE * 0.92}"/>
+  </g>
+
+  <!-- Foreground P + chart -->
+  <text x="${cx}" y="${SIZE * 0.65}" fill="url(#brandGradCourt)" font-size="${SIZE * 0.78}" font-weight="900" letter-spacing="-20" text-anchor="middle" font-family="Inter, system-ui, sans-serif">P</text>
+  <path d="${chartLinePath(SIZE * 0.18, SIZE * 0.82, SIZE * 0.78, 30)}" stroke="url(#brandGradCourt)" stroke-width="${SIZE * 0.022}" stroke-linecap="round" fill="none"/>
+</svg>`;
+}
+
+async function renderAndSave(
+  svg: string,
+  filename: string,
+  width: number = SIZE,
+): Promise<void> {
   const { Resvg } = await import("@resvg/resvg-js");
   const resvg = new Resvg(svg, {
-    fitTo: { mode: "width", value: SIZE },
-    background: BG,
+    fitTo: { mode: "width", value: width },
+    // No bg color — the SVG controls its own background. This lets
+    // the transparent variant actually be transparent.
     font: { loadSystemFonts: true },
   });
   const png = resvg.render().asPng();
@@ -247,18 +452,35 @@ async function main(): Promise<void> {
   await fs.mkdir(OUT_DIR, { recursive: true });
   console.log("Generating PropEdge logo variants...");
   console.log("");
+  // Family v2 — primary brand mark + 6 derivatives in the same DNA
   await renderAndSave(appIconVariant(), "propedge-logo-app-icon.png");
-  await renderAndSave(markVariant(), "propedge-logo-mark.png");
-  await renderAndSave(cyanVariant(), "propedge-logo-cyan.png");
-  await renderAndSave(fullWordmarkVariant(), "propedge-logo-full.png");
+  await renderAndSave(circleVariant(), "propedge-logo-circle.png");
+  await renderAndSave(hexVariant(), "propedge-logo-hex.png");
+  await renderAndSave(lightVariant(), "propedge-logo-light.png");
+  await renderAndSave(invertedVariant(), "propedge-logo-inverted.png");
+  await renderAndSave(courtVariant(), "propedge-logo-court.png");
+  // Lockup is wide aspect (1080×432) for banners
+  await renderAndSave(lockupVariant(), "propedge-logo-lockup.png", 1080);
+
+  // Legacy PE/wordmark variants kept for completeness
+  await renderAndSave(markVariant(), "propedge-logo-pe-mark.png");
+  await renderAndSave(cyanVariant(), "propedge-logo-pe-cyan.png");
+  await renderAndSave(fullWordmarkVariant(), "propedge-logo-wordmark.png");
   console.log("");
   console.log(`✓ Done. Open the folder: ${OUT_DIR}`);
   console.log("");
-  console.log("Variants:");
-  console.log("  app-icon — iOS-style rounded square, gradient P + wavy chart (matches reference)");
-  console.log("  mark     — dark bg, cyan PE monogram with bar-chart accent");
-  console.log("  cyan     — cyan bg, white PE (best for tiny avatars/favicons)");
-  console.log("  full     — dark bg, full PROPEDGE wordmark (best for headers/banners)");
+  console.log("Primary family (gradient P + chart):");
+  console.log("  app-icon   — iOS-style rounded square (current default)");
+  console.log("  circle     — round badge (for Discord, round-mask avatars)");
+  console.log("  hex        — hexagon (sportier feel)");
+  console.log("  light      — white background (emails, press kits)");
+  console.log("  inverted   — solid cyan bg, white P (favicons, tiny sizes)");
+  console.log("  court      — basketball-court lines in bg (NBA-themed)");
+  console.log("  lockup     — wide aspect P + PROPEDGE wordmark (banners)");
+  console.log("Legacy (PE monogram + full wordmark):");
+  console.log("  pe-mark    — dark bg, cyan PE with bar chart");
+  console.log("  pe-cyan    — cyan bg, white PE");
+  console.log("  wordmark   — full PROPEDGE wordmark");
 }
 
 main().catch((err) => {
