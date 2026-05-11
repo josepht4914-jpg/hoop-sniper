@@ -35,13 +35,22 @@ describe("deriveFactorCorrections", () => {
       }),
     ];
     const c = deriveFactorCorrections(rows);
-    expect(c["*::Heating up"]).toEqual({ scale: 1, samples: 1, rawScale: null });
+    expect(c["*::Heating up"]).toEqual({
+      scale: 1,
+      samples: 1,
+      rawScale: null,
+      hitRate: null,
+    });
   });
 
   it("computes a calibrated scale once the factor has fired enough times", () => {
     // Predicted +2 each time, actual delta averages +1 → factor over-eager
-    // by 50% → rawScale = 0.5 → with shrinkage at N=20 (weight 20/50=0.4)
-    // → scale = 1 + 0.4*(0.5-1) = 0.8.
+    // by 50% → rawScale = 0.5. With SHRINK_K_LABEL=40, N=20 →
+    // shrinkWeight ≈ 0.33, but the new directional-correlation gate also
+    // multiplies in (May 2026): trust = shrinkWeight * directionalWeight,
+    // and directionalWeight is ~0.5 on this borderline case because the
+    // actuals undershoot the factor's predicted delta. Net trust ~0.17 →
+    // scale = 1 + 0.17*(0.5-1) ≈ 0.913.
     const rows = Array.from({ length: 20 }, () =>
       row({
         baseline: 18,
@@ -52,11 +61,13 @@ describe("deriveFactorCorrections", () => {
     const c = deriveFactorCorrections(rows);
     expect(c["*::Heating up"].samples).toBe(20);
     expect(c["*::Heating up"].rawScale).toBeCloseTo(0.5, 1);
-    expect(c["*::Heating up"].scale).toBeCloseTo(0.8, 2);
+    expect(c["*::Heating up"].scale).toBeCloseTo(0.913, 2);
   });
 
   it("shrinks more aggressively with smaller samples (just above MIN_FIRES)", () => {
     // 16 fires — just past the gate, so shrinkage stays heavy.
+    // shrinkWeight = 16/(16+40) ≈ 0.286, directionalWeight ≈ 0.5 → trust
+    // ≈ 0.144 → scale = 1 + 0.144*(0.5-1) ≈ 0.928.
     const rows = Array.from({ length: 16 }, () =>
       row({
         baseline: 18,
@@ -65,8 +76,7 @@ describe("deriveFactorCorrections", () => {
       }),
     );
     const c = deriveFactorCorrections(rows);
-    // Weight 16/(16+30) ≈ 0.348; scale = 1 + 0.348*(0.5-1) ≈ 0.826
-    expect(c["*::Heating up"].scale).toBeCloseTo(0.826, 2);
+    expect(c["*::Heating up"].scale).toBeCloseTo(0.928, 2);
   });
 
   it("leaves a factor untouched when below MIN_FIRES even if data is consistent", () => {
@@ -79,7 +89,12 @@ describe("deriveFactorCorrections", () => {
       }),
     );
     const c = deriveFactorCorrections(rows);
-    expect(c["*::Heating up"]).toEqual({ scale: 1, samples: 10, rawScale: null });
+    expect(c["*::Heating up"]).toEqual({
+      scale: 1,
+      samples: 10,
+      rawScale: null,
+      hitRate: null,
+    });
   });
 
   it("converges toward the raw ratio as the sample grows", () => {
@@ -91,15 +106,20 @@ describe("deriveFactorCorrections", () => {
       }),
     );
     const c = deriveFactorCorrections(rows);
-    // Weight 200/230 ≈ 0.870; scale = 1 + 0.870*(0.5-1) ≈ 0.565
-    expect(c["*::Heating up"].scale).toBeCloseTo(0.565, 2);
+    // shrinkWeight = 200/(200+40) ≈ 0.833; directionalWeight ≈ 0.81 on
+    // the steady-state directional-hit rate → trust ≈ 0.678 → scale =
+    // 1 + 0.678*(0.5-1) ≈ 0.661.
+    expect(c["*::Heating up"].scale).toBeCloseTo(0.661, 2);
   });
 
-  it("drives the scale to zero (the floor) when actual deltas are wrong-signed", () => {
+  it("leaves a factor untouched when actual deltas are wrong-signed (directional gate)", () => {
     // Factor predicts +2 but actuals come in -2 each time → rawScale = -1.
-    // Weight ~0.870; raw scale = 1 + 0.870*(-1-1) = -0.74; clamped to the
-    // floor of 0 (we never invert a factor's sign — that's a code-level
-    // bug, not a calibration outcome).
+    // The directional-correlation gate (May 2026) drives directionalWeight
+    // to 0 because hitRate is 0 — no actuals matched the factor's
+    // predicted sign. trustWeight = shrinkWeight × 0 = 0 → scale stays
+    // at 1 (no calibration applied). This is even safer than the old
+    // "clamp to 0" behavior: the calibrator now REFUSES to apply data
+    // it can't trust, rather than zeroing the factor's effect.
     const rows = Array.from({ length: 200 }, () =>
       row({
         baseline: 18,
@@ -109,11 +129,14 @@ describe("deriveFactorCorrections", () => {
     );
     const c = deriveFactorCorrections(rows);
     expect(c["*::Tough matchup"].rawScale).toBeCloseTo(-1, 1);
-    expect(c["*::Tough matchup"].scale).toBe(0);
+    expect(c["*::Tough matchup"].scale).toBe(1);
   });
 
-  it("clamps the scale below 1.5 even when a factor consistently undershoots", () => {
+  it("clamps the scale to the tier cap when a factor consistently undershoots", () => {
     // Factor predicts +1 but actuals come in +5 → rawScale = 5.
+    // Label-only tier uses SCALE_MAX = 2.0 (was 1.5 before the May 2026
+    // audit re-widened it). Per-player tier still uses SCALE_MAX_PLAYER
+    // = 1.5; verified separately.
     const rows = Array.from({ length: 200 }, () =>
       row({
         baseline: 18,
@@ -123,8 +146,7 @@ describe("deriveFactorCorrections", () => {
     );
     const c = deriveFactorCorrections(rows);
     expect(c["*::Minutes lift"].rawScale).toBeCloseTo(5, 1);
-    // Without the clamp this would settle near 1+0.87*4=4.48 — clamp to 1.5.
-    expect(c["*::Minutes lift"].scale).toBe(1.5);
+    expect(c["*::Minutes lift"].scale).toBe(2);
   });
 
   it("ignores factors with delta below the noise threshold", () => {
