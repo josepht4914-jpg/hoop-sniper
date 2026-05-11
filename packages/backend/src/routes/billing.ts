@@ -77,6 +77,11 @@ export async function billingRoutes(app: FastifyInstance): Promise<void> {
       reply.code(401);
       return { error: "authentication required" };
     }
+    // Read the billing cycle from the request. Default to "monthly"
+    // so any old clients that don't send a cycle still work.
+    const body = (req.body ?? {}) as { cycle?: string };
+    const cycle: "monthly" | "yearly" =
+      body.cycle === "yearly" ? "yearly" : "monthly";
     // If user already has access (active or trialing), no need to
     // checkout again. Send them to the portal instead so they can
     // manage their existing subscription.
@@ -95,8 +100,8 @@ export async function billingRoutes(app: FastifyInstance): Promise<void> {
       }
     }
     try {
-      const session = await createCheckoutSession(prisma, user.id);
-      return { url: session.url };
+      const session = await createCheckoutSession(prisma, user.id, cycle);
+      return { url: session.url, cycle: session.cycle, trialOffered: session.trialOffered };
     } catch (err) {
       // eslint-disable-next-line no-console
       console.error("[billing/checkout]", (err as Error).message);

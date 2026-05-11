@@ -1,13 +1,13 @@
 // Post-checkout return pages. Stripe redirects here after the user
 // completes (or cancels) Checkout.
 //
-//   /onboarding/success?session_id=cs_xxx — subscription started
+//   /onboarding/success?session_id=cs_xxx — trial started or annual paid
 //   /onboarding/cancel                    — user backed out
 //
 // We don't NEED the session_id (the webhook already updated the User
 // row), but we use it as a signal that the user came from a real
 // Stripe redirect. We poll /api/billing/subscription until status
-// flips to active so the redirect feels instant.
+// flips to trialing/active so the redirect feels instant.
 
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
@@ -178,7 +178,7 @@ export function OnboardingSuccessPage() {
         </div>
         {status === "polling" && (
           <>
-            <h1>Setting up your account…</h1>
+            <h1>Setting up your access…</h1>
             <p>
               Stripe is wrapping up your subscription. This takes a few seconds.
             </p>
@@ -189,8 +189,7 @@ export function OnboardingSuccessPage() {
           <>
             <h1>You&apos;re in.</h1>
             <p>
-              Your subscription is active. Redirecting you to today&apos;s
-              picks…
+              Your access starts now. Redirecting you to today&apos;s picks…
             </p>
           </>
         )}
