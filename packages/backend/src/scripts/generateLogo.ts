@@ -430,6 +430,144 @@ function courtVariant(): string {
 </svg>`;
 }
 
+// =============================================================================
+// ANTI-AI-SLOP VARIANTS (May 2026, after /design-consultation audit)
+//
+// The variants above (app-icon, circle, hex, light, court, lockup, inverted)
+// hit four AI-slop anti-patterns simultaneously per the design-consultation
+// skill's audit:
+//   1. Cyan→purple gradient on the letter
+//   2. Inter / system-ui as the typeface (convergence-trap default)
+//   3. Bubble-radius iOS-style corners
+//   4. Centered, symmetric composition
+// Plus the wavy chart line is a sports-analytics cliché.
+//
+// These three variants deliberately commit to ONE memorable design move
+// each and strip everything else. Real-designer restraint.
+// =============================================================================
+
+const EDGE_BLUE = "#0ea5e9"; // single flat, no gradient — Sky-500
+const TERMINAL_AMBER = "#f59e0b"; // single flat — Amber-500
+const DARK_BG = "#0a0e1a"; // deeper than the gradient bg, more black
+
+// VARIANT A — "Forward Edge"
+// One move: italic black-weight P leaning right. Sharp square corners,
+// flat single color, asymmetric composition with negative space.
+function forwardEdgeVariant(): string {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="${SIZE}" height="${SIZE}" viewBox="0 0 ${SIZE} ${SIZE}">
+  <!-- Hard square corners (no rounding) + flat fill, no gradient -->
+  <rect width="${SIZE}" height="${SIZE}" fill="${DARK_BG}"/>
+
+  <!-- Italic black-weight P, weighted LEFT (not centered).
+       font-stretch lets us call for condensed if available; the chain
+       prefers Bahnschrift (Windows) / Helvetica Neue / Arial Black
+       fallbacks specifically AVOIDING Inter and system-ui. -->
+  <text x="${SIZE * 0.10}" y="${SIZE * 0.78}"
+        fill="${EDGE_BLUE}"
+        font-size="${SIZE * 0.95}"
+        font-weight="900"
+        font-style="italic"
+        letter-spacing="-40"
+        font-family="Bahnschrift, 'Helvetica Neue Condensed Black', 'Arial Black', 'Impact', sans-serif">P</text>
+
+  <!-- Single chevron mark in upper-right negative space.
+       Replaces the wavy-line chart cliché with one decisive angular
+       glyph that echoes "edge" semantically. -->
+  <text x="${SIZE * 0.85}" y="${SIZE * 0.28}"
+        fill="${EDGE_BLUE}"
+        font-size="${SIZE * 0.16}"
+        font-weight="900"
+        text-anchor="middle"
+        font-family="Bahnschrift, 'Helvetica Neue', sans-serif">›</text>
+
+  <!-- Bottom edge accent: ONE bold straight line, not wavy.
+       Anchors the composition without being a chart-line cliché. -->
+  <rect x="${SIZE * 0.10}" y="${SIZE * 0.88}" width="${SIZE * 0.20}" height="${SIZE * 0.012}" fill="${EDGE_BLUE}"/>
+</svg>`;
+}
+
+// VARIANT B — "Mono Terminal"
+// One move: monospace typeface. Sports analytics has an underused
+// "data terminal" visual vocabulary (Bloomberg, fantasy lab tools).
+// Amber-on-dark = serious-tool, not generic-app.
+function monoTerminalVariant(): string {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="${SIZE}" height="${SIZE}" viewBox="0 0 ${SIZE} ${SIZE}">
+  <rect width="${SIZE}" height="${SIZE}" fill="${DARK_BG}"/>
+
+  <!-- Subtle grid lines (terminal aesthetic) -->
+  <g stroke="${TERMINAL_AMBER}" stroke-width="1" stroke-opacity="0.06">
+    <line x1="0" y1="${SIZE * 0.5}" x2="${SIZE}" y2="${SIZE * 0.5}"/>
+    <line x1="${SIZE * 0.5}" y1="0" x2="${SIZE * 0.5}" y2="${SIZE}"/>
+  </g>
+
+  <!-- The P in monospace, big and heavy.
+       Monospace font chain explicitly avoids the AI-default sans family. -->
+  <text x="${SIZE * 0.5}" y="${SIZE * 0.62}"
+        fill="${TERMINAL_AMBER}"
+        font-size="${SIZE * 0.72}"
+        font-weight="900"
+        letter-spacing="0"
+        text-anchor="middle"
+        font-family="'JetBrains Mono', 'Berkeley Mono', 'IBM Plex Mono', Consolas, 'SF Mono', Menlo, monospace">P</text>
+
+  <!-- Blinking-cursor accent: a single filled rectangle to the right
+       of the P, evoking a terminal prompt. Static (no animation in PNG)
+       but the visual reads as "data/terminal" instantly. -->
+  <rect x="${SIZE * 0.66}" y="${SIZE * 0.31}" width="${SIZE * 0.045}" height="${SIZE * 0.32}" fill="${TERMINAL_AMBER}"/>
+
+  <!-- Small wordmark below in the same mono family -->
+  <text x="${SIZE * 0.5}" y="${SIZE * 0.85}"
+        fill="${TERMINAL_AMBER}"
+        font-size="${SIZE * 0.06}"
+        font-weight="700"
+        letter-spacing="8"
+        text-anchor="middle"
+        opacity="0.7"
+        font-family="'JetBrains Mono', 'Berkeley Mono', Consolas, monospace">[ PROPEDGE ]</text>
+</svg>`;
+}
+
+// VARIANT C — "Cut Edge"
+// One move: serif typography (NOT the safe sans). The serif tells
+// "credible, considered, editorial" — same posture as The Athletic,
+// FiveThirtyEight, The Action Network. Diagonal slash on the icon
+// is a visual pun on "edge."
+function cutEdgeVariant(): string {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="${SIZE}" height="${SIZE}" viewBox="0 0 ${SIZE} ${SIZE}">
+  <rect width="${SIZE}" height="${SIZE}" fill="${DARK_BG}"/>
+
+  <!-- The serif P — using a font chain that prefers display serifs.
+       Georgia is the universal fallback that ALWAYS has serifs (unlike
+       relying on Times to be installed). Cambria + Playfair are
+       upgrades when available. -->
+  <text x="${SIZE * 0.5}" y="${SIZE * 0.72}"
+        fill="${EDGE_BLUE}"
+        font-size="${SIZE * 0.85}"
+        font-weight="900"
+        letter-spacing="-15"
+        text-anchor="middle"
+        font-family="'Playfair Display', 'Source Serif Pro', Cambria, Georgia, 'Times New Roman', serif">P</text>
+
+  <!-- The diagonal "cut" — a thick line slashing across the icon at a
+       sharp angle. Literal visual translation of "edge." Single color,
+       same as the P, so it reads as one mark not decoration. -->
+  <line x1="${SIZE * 0.15}" y1="${SIZE * 0.85}"
+        x2="${SIZE * 0.85}" y2="${SIZE * 0.15}"
+        stroke="${EDGE_BLUE}"
+        stroke-width="${SIZE * 0.018}"
+        stroke-linecap="square"
+        opacity="0.85"/>
+
+  <!-- The slash continues through the P, suggesting the letter
+       itself has been "cut" by the line. Done by drawing the line
+       AFTER the P with mix-blend-mode-like opacity, since resvg
+       doesn't support mix-blend-mode reliably. -->
+</svg>`;
+}
+
 async function renderAndSave(
   svg: string,
   filename: string,
@@ -452,6 +590,11 @@ async function main(): Promise<void> {
   await fs.mkdir(OUT_DIR, { recursive: true });
   console.log("Generating PropEdge logo variants...");
   console.log("");
+  // ANTI-SLOP family (run first so they appear at top of dir listing)
+  await renderAndSave(forwardEdgeVariant(), "propedge-logo-forward-edge.png");
+  await renderAndSave(monoTerminalVariant(), "propedge-logo-mono-terminal.png");
+  await renderAndSave(cutEdgeVariant(), "propedge-logo-cut-edge.png");
+
   // Family v2 — primary brand mark + 6 derivatives in the same DNA
   await renderAndSave(appIconVariant(), "propedge-logo-app-icon.png");
   await renderAndSave(circleVariant(), "propedge-logo-circle.png");
