@@ -691,6 +691,52 @@ function editorialStairVariant(): string {
   `);
 }
 
+// Softened variant — user said the brutalist version was too rigid.
+// Switches to: rounded-square canvas, curved P glyph (text-rendered, not
+// custom-pathed sharp angles), green emerald fill, rounded-corner
+// staircase, no wordmark. Returns to the warmth of the original app-icon
+// shape while keeping the stairstep stats reference.
+const GREEN = "#10b981"; // Emerald-500 — modern success/growth, not candy-Kelly
+
+function softGreenStairVariant(): string {
+  const cornerRadius = SIZE * 0.22; // iOS app-icon radius — soft, not brutalist
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="${SIZE}" height="${SIZE}" viewBox="0 0 ${SIZE} ${SIZE}">
+  <!-- Rounded-square dark canvas, back to the warmer original silhouette -->
+  <rect width="${SIZE}" height="${SIZE}" rx="${cornerRadius}" fill="${EDITORIAL_BG}"/>
+
+  <!-- Curved P via SVG text, heavy weight. The font chain prefers a
+       distinctive heavy-weight sans (NOT Inter), falling back through
+       known-installed alternatives. resvg picks whatever's available;
+       all have natural curved bowls. Centered, no wordmark. -->
+  <text x="${SIZE / 2}" y="${SIZE * 0.72}"
+        fill="${GREEN}"
+        font-size="${SIZE * 0.85}"
+        font-weight="900"
+        letter-spacing="-20"
+        text-anchor="middle"
+        font-family="'DM Sans', 'Outfit', 'Helvetica Neue Black', 'Arial Black', 'Segoe UI Black', sans-serif">P</text>
+
+  <!-- Stairstep inside the bowl area. Rounded line joins + caps make
+       the chart softer than the brutalist butt-cap version. The bowl
+       of a heavy P glyph sits roughly x=440-680, y=250-460 in this
+       canvas — stairs fit comfortably inside with margin. -->
+  <path d="
+    M 470,440
+    L 470,420 L 510,420
+    L 510,395 L 555,395
+    L 555,365 L 600,365
+    L 600,335 L 645,335
+    L 645,305
+  "
+    stroke="${GREEN}"
+    stroke-width="14"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    fill="none"/>
+</svg>`;
+}
+
 function editorialDiagonalVariant(): string {
   // Single straight diagonal going up-right inside the bowl. Pure
   // minimalism — one mark, one direction, one statement: "up and to
@@ -835,6 +881,8 @@ async function main(): Promise<void> {
   // Increasing-line variants (user request: "graph line that keeps increasing")
   await renderAndSave(editorialStairVariant(), "propedge-logo-editorial-stair.png");
   await renderAndSave(editorialDiagonalVariant(), "propedge-logo-editorial-diagonal.png");
+  // Softened green variant — less rigid + no wordmark + green
+  await renderAndSave(softGreenStairVariant(), "propedge-logo-soft-green.png");
 
   // ANTI-SLOP family (run first so they appear at top of dir listing)
   await renderAndSave(forwardEdgeVariant(), "propedge-logo-forward-edge.png");
