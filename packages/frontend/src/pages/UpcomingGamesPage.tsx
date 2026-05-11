@@ -19,7 +19,6 @@ import { DocumentHead } from "../components/DocumentHead";
 import { ShareButton } from "../components/ShareButton";
 import { PlayerStatChartModal } from "../components/PlayerStatChartModal";
 import { useTheme } from "../hooks/useTheme";
-import { useIsAdmin } from "../hooks/useIsAdmin";
 import { track } from "../lib/analytics";
 // Shared STAT_UNIT + STAT_LABEL — replaces the duplicate consts that
 // used to live at the bottom of this file (and again in BestBetsPage).
@@ -581,19 +580,15 @@ export function GameMatchupPage() {
   const [linesData, setLinesData] = useState<GameLines | null>(null);
   const [linesLoading, setLinesLoading] = useState(true);
   const [linesErr, setLinesErr] = useState<string | null>(null);
-  const [calData, setCalData] = useState<CalibrationSummary | null>(null);
+  // calData pre-fetch removed (May 2026) — ModelAccuracyPanel no longer
+  // renders on this page, so the calibration round-trip is wasted work.
+  // The admin tab's instance self-fetches.
   // Pull active theme so we can pass it to deriveHeaderStats — it
   // uses readableTeamColor() to ensure team-brand text (BKN, SAS,
   // MIN navy) stays legible against dark surfaces. Without theme
   // routed through, dark-team colors render as raw hex against a
   // dark background and become invisible.
   const { theme } = useTheme();
-  // Admin-only gate for the Self-calibration panel below. End users
-  // shouldn't see the operator-facing model accuracy / drift panel —
-  // it's diagnostic info that lives in the Admin tab. May 2026
-  // request: hide the "Self-calibration active" indicator from
-  // regular users so the matchup page stays clean.
-  const isAdmin = useIsAdmin();
 
   useEffect(() => {
     if (!id) return;
@@ -613,9 +608,6 @@ export function GameMatchupPage() {
         .then((r) => setLinesData(r.data))
         .catch((e) => setLinesErr((e as Error).message))
         .finally(() => setLinesLoading(false)),
-      fetchCalibration()
-        .then((r) => setCalData(r.data))
-        .catch(() => undefined),
     ]);
   }, [id]);
 
@@ -772,12 +764,9 @@ export function GameMatchupPage() {
           />
           {headerStats && <StatsRow stats={headerStats} data={data} />}
 
-          {/* Self-calibration / model-accuracy panel. Admin-only —
-              regular users don't need to see the operator's diagnostic
-              copy ("Self-calibration active", base correction, context
-              slopes). The same data is surfaced in the Admin tab's
-              Line Source Health + prop-accuracy panels. */}
-          {isAdmin && <ModelAccuracyPanel injectedCal={calData} />}
+          {/* Self-calibration / model-accuracy panel removed (May 2026) —
+              it's diagnostic-only and lives on the Admin tab now. See
+              ModelAccuracyPanel definition below; AdminPage imports it. */}
 
           <SectionTitle label="Compare to Sportsbook Lines" />
           <SportsbookCompare
@@ -1580,7 +1569,11 @@ function MatchupDetailSkeleton() {
 // trigger a sequential round-trip. When omitted, the panel falls back to
 // fetching itself on mount (preserves usage from contexts that don't
 // have a pre-fetched value handy).
-function ModelAccuracyPanel({ injectedCal }: { injectedCal?: CalibrationSummary | null } = {}) {
+//
+// May 2026: removed from the public matchup page and the Dashboard. The
+// "Self-calibration active" diagnostic copy is operator-facing and lives
+// only on the Admin tab now — see AdminPage.tsx imports this same component.
+export function ModelAccuracyPanel({ injectedCal }: { injectedCal?: CalibrationSummary | null } = {}) {
   const [cal, setCal] = useState<CalibrationSummary | null>(injectedCal ?? null);
   useEffect(() => {
     if (injectedCal !== undefined) {
