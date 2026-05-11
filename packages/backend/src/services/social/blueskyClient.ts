@@ -17,6 +17,7 @@ import { fetchWithTimeout } from "./httpUtils";
 const AT_HOST = "https://bsky.social";
 const CREATE_SESSION = `${AT_HOST}/xrpc/com.atproto.server.createSession`;
 const CREATE_RECORD = `${AT_HOST}/xrpc/com.atproto.repo.createRecord`;
+const UPLOAD_BLOB = `${AT_HOST}/xrpc/com.atproto.repo.uploadBlob`;
 
 const MAX_POST_LEN = 300; // Bluesky's per-post char cap
 
@@ -84,6 +85,98 @@ export async function postBluesky(text: string): Promise<PostBlueskyResult> {
     if (!recRes.ok) {
       const t = await recRes.text().catch(() => "");
       return { status: "failed", reason: `bsky post ${recRes.status}: ${t.slice(0, 200)}` };
+    }
+    const rec = (await recRes.json()) as { uri?: string };
+    return { status: "sent", uri: rec.uri };
+  } catch (err) {
+    return { status: "failed", reason: (err as Error).message };
+  }
+}
+
+// Post to Bluesky with up to 4 image embeds (the spec cap). Each
+// image is uploaded as a blob first, returning a CID we reference
+// in the app.bsky.embed.images record.
+export async function postBlueskyWithImages(
+  text: string,
+  images: Buffer[],
+): Promise<PostBlueskyResult> {
+  const config = loadBlueskyConfig();
+  if (!config) return { status: "skipped", reason: "bluesky not configured" };
+  if (images.length === 0) return postBluesky(text);
+  if (images.length > 4) {
+    return {
+      status: "failed",
+      reason: `bluesky accepts max 4 images per post (got ${images.length})`,
+    };
+  }
+
+  const body = text.length > MAX_POST_LEN ? text.slice(0, MAX_POST_LEN - 1) + "…" : text;
+
+  try {
+    // Step 1: session
+    const sessRes = await fetchWithTimeout(CREATE_SESSION, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        identifier: config.handle,
+        password: config.appPassword,
+      }),
+    });
+    if (!sessRes.ok) {
+      const t = await sessRes.text().catch(() => "");
+      return { status: "failed", reason: `bsky session ${sessRes.status}: ${t.slice(0, 200)}` };
+    }
+    const sess = (await sessRes.json()) as { accessJwt: string; did: string };
+
+    // Step 2: upload each image as a blob.
+    const blobs: Array<{ mimeType: string; ref: { $link: string }; size: number }> = [];
+    for (const img of images) {
+      const upRes = await fetchWithTimeout(UPLOAD_BLOB, {
+        method: "POST",
+        timeoutMs: 30_000,
+        headers: {
+          "Content-Type": "image/png",
+          Authorization: `Bearer ${sess.accessJwt}`,
+        },
+        body: img,
+      });
+      if (!upRes.ok) {
+        const t = await upRes.text().catch(() => "");
+        return { status: "failed", reason: `bsky blob ${upRes.status}: ${t.slice(0, 200)}` };
+      }
+      const uploaded = (await upRes.json()) as {
+        blob: { ref: { $link: string }; mimeType: string; size: number };
+      };
+      blobs.push(uploaded.blob);
+    }
+
+    // Step 3: createRecord with the image embed.
+    const recRes = await fetchWithTimeout(CREATE_RECORD, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${sess.accessJwt}`,
+      },
+      body: JSON.stringify({
+        repo: sess.did,
+        collection: "app.bsky.feed.post",
+        record: {
+          $type: "app.bsky.feed.post",
+          text: body,
+          createdAt: new Date().toISOString(),
+          embed: {
+            $type: "app.bsky.embed.images",
+            images: blobs.map((blob) => ({
+              alt: "PropEdge model pick",
+              image: blob,
+            })),
+          },
+        },
+      }),
+    });
+    if (!recRes.ok) {
+      const t = await recRes.text().catch(() => "");
+      return { status: "failed", reason: `bsky post-with-images ${recRes.status}: ${t.slice(0, 200)}` };
     }
     const rec = (await recRes.json()) as { uri?: string };
     return { status: "sent", uri: rec.uri };

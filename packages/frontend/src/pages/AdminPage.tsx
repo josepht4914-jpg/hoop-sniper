@@ -1982,6 +1982,14 @@ function SocialVariantsPanel({ token }: { token: string }) {
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [sendResult, setSendResult] = useState<string | null>(null);
+  // "Fire pipeline now" — separate state from the email preview
+  // since the two buttons can fire independently and we want each
+  // to show its own status banner.
+  const [firing, setFiring] = useState(false);
+  const [fireResult, setFireResult] = useState<{
+    text: string;
+    previewUrls?: { reelMp4: string; carouselSlides?: string[] };
+  } | null>(null);
 
   const load = async () => {
     try {
@@ -2023,6 +2031,57 @@ function SocialVariantsPanel({ token }: { token: string }) {
       setSendResult(`Failed: ${(e as Error).message}`);
     } finally {
       setSending(false);
+    }
+  };
+
+  // "Fire pipeline now" — calls the admin /social-fire-now endpoint
+  // which force-runs the video + carousel + cross-post pipeline on
+  // today's picks. Returns preview URLs for the generated mp4 +
+  // carousel slides so the admin can VIEW the output before any
+  // platform receives it (assuming Meta/YouTube creds aren't yet
+  // configured — in which case those steps return "skipped").
+  const fireNow = async () => {
+    setFiring(true);
+    setFireResult(null);
+    try {
+      const res = await fetch(`${API_BASE}/api/admin/social-fire-now`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const json = (await res.json()) as {
+        data?: {
+          status: string;
+          reelFilename?: string;
+          carouselSlides?: number;
+          youtube?: { status?: string; url?: string };
+          instagramReel?: { status?: string; url?: string };
+          instagramCarousel?: { status?: string; url?: string };
+          threads?: { status?: string };
+          reason?: string;
+          previewUrls?: { reelMp4: string; carouselSlides?: string[] };
+        };
+        error?: string;
+      };
+      if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);
+      const d = json.data!;
+      const parts: string[] = [`Status: ${d.status}`];
+      if (d.reason) parts.push(`(${d.reason})`);
+      if (d.youtube?.status)
+        parts.push(`YouTube: ${d.youtube.status}${d.youtube.url ? ` → ${d.youtube.url}` : ""}`);
+      if (d.instagramReel?.status)
+        parts.push(`IG Reel: ${d.instagramReel.status}${d.instagramReel.url ? ` → ${d.instagramReel.url}` : ""}`);
+      if (d.instagramCarousel?.status)
+        parts.push(`IG Carousel: ${d.instagramCarousel.status}${d.instagramCarousel.url ? ` → ${d.instagramCarousel.url}` : ""}`);
+      if (d.threads?.status) parts.push(`Threads: ${d.threads.status}`);
+      if (d.carouselSlides) parts.push(`Generated ${d.carouselSlides} slides`);
+      setFireResult({
+        text: parts.join(" · "),
+        previewUrls: d.previewUrls ?? undefined,
+      });
+    } catch (e) {
+      setFireResult({ text: `Failed: ${(e as Error).message}` });
+    } finally {
+      setFiring(false);
     }
   };
 
@@ -2077,19 +2136,62 @@ function SocialVariantsPanel({ token }: { token: string }) {
             Three tweet variants rotate by date. UTM-tagged URLs let analytics attribute clicks.
           </div>
         </div>
-        <button
-          type="button"
-          onClick={sendPreview}
-          disabled={sending}
-          className="lfg-btn lfg-btn--primary"
-        >
-          {sending ? "Sending…" : "Send me a preview email"}
-        </button>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <button
+            type="button"
+            onClick={sendPreview}
+            disabled={sending}
+            className="lfg-btn"
+          >
+            {sending ? "Sending…" : "Send preview email"}
+          </button>
+          <button
+            type="button"
+            onClick={fireNow}
+            disabled={firing}
+            className="lfg-btn lfg-btn--primary"
+            title="Trigger the full social pipeline NOW (reel + carousel + cross-post). Force-runs the video sub-pipeline even if ENABLE_VIDEO_PIPELINE isn't set."
+          >
+            {firing ? "Firing pipeline…" : "Fire pipeline now"}
+          </button>
+        </div>
       </header>
 
       {error && (
         <div className="lfg-error-banner" role="alert" style={{ marginBottom: 10 }}>
           {error}
+        </div>
+      )}
+      {fireResult && (
+        <div
+          className="lfg-info-banner"
+          style={{ marginBottom: 10, fontSize: 12, lineHeight: 1.5 }}
+        >
+          <div style={{ fontWeight: 700, marginBottom: 4 }}>Pipeline fired</div>
+          <div>{fireResult.text}</div>
+          {fireResult.previewUrls && (
+            <div style={{ marginTop: 8, display: "flex", gap: 12, flexWrap: "wrap" }}>
+              <a
+                href={fireResult.previewUrls.reelMp4}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{ color: "var(--accent)" }}
+              >
+                Preview reel.mp4 ↗
+              </a>
+              {fireResult.previewUrls.carouselSlides?.map((url, i) => (
+                <a
+                  key={url}
+                  href={url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{ color: "var(--accent)" }}
+                >
+                  Slide {i + 1} ↗
+                </a>
+              ))}
+            </div>
+          )}
         </div>
       )}
       {sendResult && (

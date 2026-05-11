@@ -125,6 +125,106 @@ export async function uploadInstagramReel(opts: {
   }
 }
 
+// IG Carousel (multi-image slideshow). Three-phase flow:
+//   1. POST /{ig-user-id}/media for EACH image with is_carousel_item=true
+//      → returns container id per image
+//   2. POST /{ig-user-id}/media with media_type=CAROUSEL and children=[ids]
+//      → returns the parent container id
+//   3. POST /{ig-user-id}/media_publish → publishes the carousel
+//
+// Images must be publicly accessible URLs (Meta pulls them). Re-uses
+// the same /reels/<filename> hosting path the reel video uses.
+export async function uploadInstagramCarousel(opts: {
+  imageUrls: string[];
+  caption: string;
+}): Promise<UploadMediaResult> {
+  const config = loadMetaConfig();
+  if (!config || !config.igUserId) {
+    return { status: "skipped", reason: "instagram not configured" };
+  }
+  if (opts.imageUrls.length < 2 || opts.imageUrls.length > 10) {
+    return {
+      status: "failed",
+      reason: `ig carousel requires 2-10 images (got ${opts.imageUrls.length})`,
+    };
+  }
+  try {
+    // Phase 1: create one container per image.
+    const childIds: string[] = [];
+    for (const url of opts.imageUrls) {
+      const params = new URLSearchParams({
+        image_url: url,
+        is_carousel_item: "true",
+        access_token: config.accessToken,
+      });
+      const res = await fetchWithTimeout(
+        `${FB_GRAPH}/${config.igUserId}/media?${params.toString()}`,
+        { method: "POST" },
+      );
+      if (!res.ok) {
+        const t = await res.text().catch(() => "");
+        return {
+          status: "failed",
+          reason: `ig carousel child create ${res.status}: ${t.slice(0, 200)}`,
+        };
+      }
+      const j = (await res.json()) as { id?: string };
+      if (!j.id)
+        return { status: "failed", reason: "ig carousel: no child id" };
+      childIds.push(j.id);
+    }
+
+    // Phase 2: create the parent carousel container.
+    const parentParams = new URLSearchParams({
+      media_type: "CAROUSEL",
+      children: childIds.join(","),
+      caption: opts.caption.slice(0, 2200),
+      access_token: config.accessToken,
+    });
+    const parentRes = await fetchWithTimeout(
+      `${FB_GRAPH}/${config.igUserId}/media?${parentParams.toString()}`,
+      { method: "POST" },
+    );
+    if (!parentRes.ok) {
+      const t = await parentRes.text().catch(() => "");
+      return {
+        status: "failed",
+        reason: `ig carousel parent ${parentRes.status}: ${t.slice(0, 200)}`,
+      };
+    }
+    const parent = (await parentRes.json()) as { id?: string };
+    if (!parent.id)
+      return { status: "failed", reason: "ig carousel: no parent id" };
+
+    // Phase 3: publish.
+    const pubParams = new URLSearchParams({
+      creation_id: parent.id,
+      access_token: config.accessToken,
+    });
+    const pubRes = await fetchWithTimeout(
+      `${FB_GRAPH}/${config.igUserId}/media_publish?${pubParams.toString()}`,
+      { method: "POST" },
+    );
+    if (!pubRes.ok) {
+      const t = await pubRes.text().catch(() => "");
+      return {
+        status: "failed",
+        reason: `ig carousel publish ${pubRes.status}: ${t.slice(0, 200)}`,
+      };
+    }
+    const published = (await pubRes.json()) as { id?: string };
+    return {
+      status: "sent",
+      postId: published.id,
+      url: published.id
+        ? `https://www.instagram.com/p/${published.id}`
+        : undefined,
+    };
+  } catch (err) {
+    return { status: "failed", reason: (err as Error).message };
+  }
+}
+
 export async function uploadThreadsVideo(opts: {
   videoUrl: string;
   caption: string;

@@ -22,8 +22,8 @@ import {
   type BestGameBet,
 } from "../bestBets/computeBestBets";
 import { sendEmail } from "./emailClient";
-import { postTweet } from "./twitterClient";
-import { postBluesky } from "./blueskyClient";
+import { postTweet, postTweetWithImages } from "./twitterClient";
+import { postBluesky, postBlueskyWithImages } from "./blueskyClient";
 import { generateRedditDrafts } from "./redditDrafts";
 import { runDailyReelPipeline } from "./dailyReel";
 import { renderVariant, type VariantId } from "./variants";
@@ -111,19 +111,19 @@ export async function fireBestBetsEmail(
     const pickCount = top.length + supplementGameBets.length;
     logger?.info({ bestBetsEmail: "sent", emailId: id, recipient, pickCount });
 
-    // Best-effort social fan-out AFTER the email succeeds. Each
-    // channel is independent and runs in PARALLEL via
-    // Promise.allSettled — a Twitter outage doesn't block Bluesky,
-    // and the cron's wall-clock runtime is now governed by the
-    // slowest single platform (~15s with timeouts) instead of the
-    // SUM of all platforms (~30s+ sequential). Errors / timeouts
-    // in any one channel are contained to that channel's status.
+    // Social fan-out AFTER the email succeeds. New ordering (May 2026):
+    //   1. Reddit drafts (DB-only, fast)
+    //   2. Video pipeline (renders reel + carousel slides, posts to
+    //      YouTube + IG Reels + IG Carousel + Threads, returns the
+    //      slide PNGs back so X + Bluesky can attach them)
+    //   3. X + Bluesky in parallel, WITH image attachments if the
+    //      video pipeline produced them
     //
-    // Variant selection: the same variant fires on both X and
-    // Bluesky in a given day (apples-to-apples — comparing v-a
-    // on X to v-b on Bluesky tells us nothing about copy). The
-    // variant rotates by date so we cycle through all three over
-    // each 3-day window.
+    // Why this order: image attachments on X + Bluesky get 2-3× the
+    // engagement of text-only posts. We re-use the same rendered
+    // square slides instead of running the renderer twice, so the
+    // marginal cost is zero — we just wait on the video pipeline
+    // before the parallel-with-images fan-out.
     const slateDate = ymdInCentral(now);
     const rendered =
       top.length === 0 && supplementGameBets.length === 0
@@ -135,12 +135,47 @@ export async function fireBestBetsEmail(
     let blueskyStatus: "sent" | "skipped" | "failed" = "skipped";
     let blueskyUri: string | undefined;
 
+    // Reddit drafts FIRST (fast, decouples from the long video path).
+    try {
+      const r = await generateRedditDrafts(prisma, { now, logger });
+      logger?.info({ bestBetsEmail: "reddit-drafts", ...r });
+    } catch (rdErr) {
+      logger?.error({
+        bestBetsEmail: "reddit-drafts-error",
+        err: (rdErr as Error).message,
+      });
+    }
+
+    // Video pipeline. Returns square image buffers for X + Bluesky
+    // to attach. Skipped if ENABLE_VIDEO_PIPELINE not set.
+    let imageBuffers: Buffer[] = [];
+    try {
+      const r = await runDailyReelPipeline(prisma, { now, logger });
+      logger?.info({
+        bestBetsEmail: "video-pipeline",
+        status: r.status,
+        youtube: r.youtubeStatus,
+        igReel: r.instagramReelStatus,
+        igCarousel: r.instagramCarouselStatus,
+        threads: r.threadsStatus,
+      });
+      if (r.squareImageBuffers && r.squareImageBuffers.length > 0) {
+        imageBuffers = r.squareImageBuffers;
+      }
+    } catch (vpErr) {
+      logger?.error({
+        bestBetsEmail: "video-pipeline-error",
+        err: (vpErr as Error).message,
+      });
+    }
+
+    // X + Bluesky parallel, with image attachments when available.
     if (!rendered) {
       logger?.info({ bestBetsEmail: "social-skipped", reason: "no picks today" });
     } else {
       const [tw, bsk] = await Promise.allSettled([
-        fireTweet(rendered, slateDate, prisma, logger),
-        fireBluesky(rendered, slateDate, prisma, logger),
+        fireTweet(rendered, slateDate, prisma, logger, imageBuffers),
+        fireBluesky(rendered, slateDate, prisma, logger, imageBuffers),
       ]);
       if (tw.status === "fulfilled") {
         tweetStatus = tw.value.status;
@@ -156,36 +191,6 @@ export async function fireBestBetsEmail(
         blueskyStatus = "failed";
         logger?.error({ bestBetsEmail: "bluesky-error", err: bsk.reason?.message });
       }
-    }
-
-    // Reddit drafts — generate pending drafts (NOT auto-post) so
-    // the admin sees them in the queue tomorrow and can review +
-    // one-click publish. Silent failure mode: a draft-gen error
-    // doesn't impact email or the other social posts.
-    try {
-      const r = await generateRedditDrafts(prisma, { now, logger });
-      logger?.info({ bestBetsEmail: "reddit-drafts", ...r });
-    } catch (rdErr) {
-      logger?.error({
-        bestBetsEmail: "reddit-drafts-error",
-        err: (rdErr as Error).message,
-      });
-    }
-
-    // Video pipeline — gated behind ENABLE_VIDEO_PIPELINE=true so
-    // ffmpeg-static + resvg native bindings are only exercised when
-    // explicitly opted in. Returns "skipped" when the flag isn't
-    // set, "sent" when YouTube/IG/Threads at least one succeeded,
-    // "failed" on render/encode error. The email path is never
-    // affected by any video-pipeline failure mode.
-    try {
-      const r = await runDailyReelPipeline(prisma, { now, logger });
-      logger?.info({ bestBetsEmail: "video-pipeline", ...r });
-    } catch (vpErr) {
-      logger?.error({
-        bestBetsEmail: "video-pipeline-error",
-        err: (vpErr as Error).message,
-      });
     }
 
     return {
@@ -217,8 +222,15 @@ async function fireTweet(
   slateDate: string,
   prisma: PrismaClient,
   logger: Logger | undefined,
+  imageBuffers: Buffer[] = [],
 ): Promise<{ status: "sent" | "skipped" | "failed"; id?: string }> {
-  const r = await postTweet(rendered.text);
+  // If the video pipeline produced slide images, attach up to 4 to
+  // the tweet. Twitter's engagement boost for image-attached tweets
+  // is well-documented (~2-3× retweets vs text-only).
+  const r =
+    imageBuffers.length > 0
+      ? await postTweetWithImages(rendered.text, imageBuffers.slice(0, 4))
+      : await postTweet(rendered.text);
   await recordSocialPost(prisma, {
     platform: "twitter",
     variant: rendered.variant,
@@ -242,8 +254,15 @@ async function fireBluesky(
   slateDate: string,
   prisma: PrismaClient,
   logger: Logger | undefined,
+  imageBuffers: Buffer[] = [],
 ): Promise<{ status: "sent" | "skipped" | "failed"; uri?: string }> {
-  const r = await postBluesky(rendered.text);
+  // Same image-attach treatment as the tweet path. Bluesky supports
+  // up to 4 image embeds per post and the algorithm strongly favors
+  // visual content over plain text.
+  const r =
+    imageBuffers.length > 0
+      ? await postBlueskyWithImages(rendered.text, imageBuffers.slice(0, 4))
+      : await postBluesky(rendered.text);
   await recordSocialPost(prisma, {
     platform: "bluesky",
     variant: rendered.variant,

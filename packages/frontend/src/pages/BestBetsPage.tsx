@@ -581,6 +581,14 @@ function BestBetCard({ bet, rank }: { bet: BestBet; rank: number }): JSX.Element
             minWidth: 60,
           }}
         >
+          {/* Edge score — composite signal-strength number. The
+              previous label said "confidence / 10" which was misleading
+              because the value isn't bounded to 10 (it's an unbounded
+              composite of edge ratio + sharp + expert bonuses) AND
+              the ranking is tier-first then score-within-tier, so a
+              moderate-tier 1.8 can rank below a strong-tier 1.5. The
+              tier badge above (line ~411) is the primary visual sort
+              key; this number is the within-tier tiebreaker. */}
           <span
             style={{
               fontSize: 22,
@@ -589,7 +597,7 @@ function BestBetCard({ bet, rank }: { bet: BestBet; rank: number }): JSX.Element
               fontVariantNumeric: "tabular-nums",
               lineHeight: 1,
             }}
-            title={`Confidence (1-10 scale, higher = stronger). Combines edge magnitude (${edgeAbs.toFixed(1)} ${STAT_UNIT[bet.stat]}) + sharp money agreement + expert source agreement. Picks ≥ 5.0 typically clear the strong-tier gate.`}
+            title={`Composite edge score — combines edge magnitude (${edgeAbs.toFixed(1)} ${STAT_UNIT[bet.stat]}), sharp money agreement, and expert source agreement. Higher is stronger BUT picks are ranked by tier first (STRONG > MODERATE > LEAN), THEN by this score within the tier — so a STRONG with score 1.5 ranks above a MODERATE with score 1.8.`}
           >
             {bet.score.toFixed(1)}
           </span>
@@ -602,7 +610,7 @@ function BestBetCard({ bet, rank }: { bet: BestBet; rank: number }): JSX.Element
               textTransform: "uppercase",
             }}
           >
-            confidence / 10
+            edge score
           </span>
         </div>
 
