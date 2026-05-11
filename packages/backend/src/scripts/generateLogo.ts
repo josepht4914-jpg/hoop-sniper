@@ -568,6 +568,83 @@ function cutEdgeVariant(): string {
 </svg>`;
 }
 
+// =============================================================================
+// EDITORIAL — built via /frontend-design (May 2026)
+//
+// Direction: editorial-brutalist. Single bold move, executed precisely.
+// Inspired by Bloomberg Terminal, The Athletic, FiveThirtyEight — serious
+// data publications, not sports-betting playthings. The amber-on-near-black
+// palette is genuinely unused in the prop-picks category (DK green, FanDuel
+// blue, PrizePicks purple, Underdog orange — no one owns Bloomberg amber).
+//
+// The P is a CUSTOM geometric path — not a font glyph. All 90° angles.
+// Every letterform is deliberate. The skill explicitly bans Inter/Roboto/
+// system-ui; building the letter from rectangles bypasses the font question
+// entirely AND lets the brutalist geometry come through cleanly.
+//
+// The triangular wedge inside the bowl is the single detail that earns its
+// place — visual pun on "edge" + "forward direction." No second detail.
+//
+// The period after "PROPEDGE." is the editorial confidence tell ("The
+// Atlantic.", "Vox.", "The Athletic." — single trailing period as voice).
+// =============================================================================
+
+const EDITORIAL_BG = "#0a0a0a"; // Near-black, deeper than navy
+const EDITORIAL_FG = "#facc15"; // Amber — Bloomberg-adjacent, owned by nobody in this category
+
+function editorialVariant(): string {
+  // Geometry: all in 1080×1080 viewbox.
+  // The P occupies the left-weighted area, leaving negative space on the
+  // right. The wordmark sits below the P, aligned to the stem's left edge
+  // (NOT centered — asymmetry is the move).
+  //
+  // P shape via two subpaths + even-odd fill:
+  //   outer: top bar + bowl right + bowl floor + stem
+  //   inner: rectangular hole inside the bowl (where the wedge sits)
+  //
+  // The wedge is a separate filled triangle aligned inside the bowl hole.
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="${SIZE}" height="${SIZE}" viewBox="0 0 ${SIZE} ${SIZE}">
+  <!-- Pure flat background. Zero corner radius — sharp square. -->
+  <rect width="${SIZE}" height="${SIZE}" fill="${EDITORIAL_BG}"/>
+
+  <!-- The P, geometric brutalist. Even-odd fill cuts the bowl hole. -->
+  <path
+    d="M 180,180
+       H 720
+       V 560
+       H 380
+       V 900
+       H 180
+       Z
+       M 320,300
+       H 600
+       V 440
+       H 320
+       Z"
+    fill="${EDITORIAL_FG}"
+    fill-rule="evenodd"/>
+
+  <!-- The wedge inside the bowl — single triangular accent, pointing right.
+       Sized to sit comfortably inside the 280×140 inner hole with margin. -->
+  <path
+    d="M 380,330 L 480,370 L 380,410 Z"
+    fill="${EDITORIAL_FG}"/>
+
+  <!-- Wordmark — monospace, all caps, aligned LEFT to the P's stem.
+       The trailing period is the editorial confidence detail. Font chain
+       deliberately prefers a real monospace; Consolas / SF Mono are the
+       universal fallbacks that ALWAYS render in mono (unlike "Courier" which
+       can vary). letter-spacing widens the caps for editorial breathing room. -->
+  <text x="180" y="990"
+        fill="${EDITORIAL_FG}"
+        font-size="68"
+        font-weight="700"
+        letter-spacing="12"
+        font-family="'JetBrains Mono', 'Berkeley Mono', 'IBM Plex Mono', Consolas, 'SF Mono', Menlo, monospace">PROPEDGE<tspan fill="${EDITORIAL_FG}" font-weight="900">.</tspan></text>
+</svg>`;
+}
+
 async function renderAndSave(
   svg: string,
   filename: string,
@@ -590,6 +667,9 @@ async function main(): Promise<void> {
   await fs.mkdir(OUT_DIR, { recursive: true });
   console.log("Generating PropEdge logo variants...");
   console.log("");
+  // EDITORIAL — the frontend-design skill's committed direction
+  await renderAndSave(editorialVariant(), "propedge-logo-editorial.png");
+
   // ANTI-SLOP family (run first so they appear at top of dir listing)
   await renderAndSave(forwardEdgeVariant(), "propedge-logo-forward-edge.png");
   await renderAndSave(monoTerminalVariant(), "propedge-logo-mono-terminal.png");
