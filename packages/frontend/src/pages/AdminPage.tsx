@@ -385,6 +385,8 @@ export function AdminPage() {
 
       <LineSourceHealth token={token} />
 
+      <SocialVariantsPanel token={token} />
+
       <RedditDraftsPanel token={token} />
 
       <SubscribersPanel token={token} />
@@ -1950,3 +1952,302 @@ function DraftCard({
     </div>
   );
 }
+
+// ============================================================================
+// Social variants panel — shows the 3 tweet variants, lets the admin
+// trigger a preview email to themselves, and lists recent SocialPost
+// rows with their variant tag so we can spot which variant is firing.
+// ============================================================================
+
+interface SocialPost {
+  id: string;
+  platform: string;
+  variant: string | null;
+  slateDate: string;
+  body: string;
+  utmCampaign: string;
+  status: "sent" | "skipped" | "failed";
+  externalId: string | null;
+  externalUrl: string | null;
+  errorMsg: string | null;
+  impressions: number | null;
+  clicks: number | null;
+  likes: number | null;
+  reposts: number | null;
+  createdAt: string;
+}
+
+function SocialVariantsPanel({ token }: { token: string }) {
+  const [posts, setPosts] = useState<SocialPost[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const [sendResult, setSendResult] = useState<string | null>(null);
+
+  const load = async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/admin/social-posts`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = (await res.json()) as { data: SocialPost[] };
+      setPosts(json.data);
+      setError(null);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
+  useEffect(() => {
+    if (!token) return;
+    void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token]);
+
+  const sendPreview = async () => {
+    setSending(true);
+    setSendResult(null);
+    try {
+      const res = await fetch(`${API_BASE}/api/admin/social-preview/send`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const json = (await res.json()) as {
+        data?: { sentTo: string; reelAttached: boolean };
+        error?: string;
+      };
+      if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);
+      setSendResult(
+        `Sent to ${json.data?.sentTo}${json.data?.reelAttached ? " (reel attached)" : " (reel render failed — text only)"}`,
+      );
+    } catch (e) {
+      setSendResult(`Failed: ${(e as Error).message}`);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  // Group posts by variant for the quick-stats strip. We're not yet
+  // polling engagement metrics so this just shows counts; once the
+  // engagement-polling job lands, the same UI surfaces avg
+  // impressions/clicks per variant.
+  const byVariant = new Map<string, { sent: number; failed: number; skipped: number }>();
+  for (const p of posts) {
+    const key = p.variant ?? "(no variant)";
+    const acc = byVariant.get(key) ?? { sent: 0, failed: 0, skipped: 0 };
+    if (p.status === "sent") acc.sent++;
+    else if (p.status === "failed") acc.failed++;
+    else acc.skipped++;
+    byVariant.set(key, acc);
+  }
+
+  return (
+    <section
+      style={{
+        background: "var(--surface)",
+        border: "1px solid var(--surface-border)",
+        borderRadius: 14,
+        padding: "18px 20px",
+        marginBottom: 16,
+      }}
+    >
+      <header
+        style={{
+          display: "flex",
+          alignItems: "baseline",
+          justifyContent: "space-between",
+          marginBottom: 12,
+          gap: 12,
+          flexWrap: "wrap",
+        }}
+      >
+        <div>
+          <h2
+            style={{
+              margin: 0,
+              fontSize: 15,
+              fontWeight: 700,
+              letterSpacing: "0.04em",
+              textTransform: "uppercase",
+              color: "var(--text-primary)",
+            }}
+          >
+            Social variants
+          </h2>
+          <div style={{ color: "var(--text-muted)", fontSize: 12, marginTop: 2 }}>
+            Three tweet variants rotate by date. UTM-tagged URLs let analytics attribute clicks.
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={sendPreview}
+          disabled={sending}
+          className="lfg-btn lfg-btn--primary"
+        >
+          {sending ? "Sending…" : "Send me a preview email"}
+        </button>
+      </header>
+
+      {error && (
+        <div className="lfg-error-banner" role="alert" style={{ marginBottom: 10 }}>
+          {error}
+        </div>
+      )}
+      {sendResult && (
+        <div
+          className="lfg-info-banner"
+          style={{ marginBottom: 10 }}
+        >
+          {sendResult}
+        </div>
+      )}
+
+      {/* Variant cheat-sheet — quick reference for what each one is. */}
+      <div
+        style={{
+          display: "grid",
+          gridTemplateColumns: "repeat(3, 1fr)",
+          gap: 8,
+          marginBottom: 14,
+        }}
+      >
+        {[
+          { id: "v-a", label: "MODEL CALL", desc: "Data-forward · list of picks + numbers" },
+          { id: "v-b", label: "EDGE STORY", desc: "Narrative hook · biggest gap" },
+          { id: "v-c", label: "CONFIDENCE TIER", desc: "Strength-led · STRONG/MODERATE" },
+        ].map((v) => {
+          const stats = byVariant.get(v.id) ?? { sent: 0, failed: 0, skipped: 0 };
+          return (
+            <div
+              key={v.id}
+              style={{
+                background: "var(--surface-alt)",
+                border: "1px solid var(--surface-border)",
+                borderRadius: 8,
+                padding: "10px 12px",
+              }}
+            >
+              <div style={{ fontSize: 11, fontWeight: 700, color: "var(--accent)", letterSpacing: 1 }}>
+                {v.id.toUpperCase()} · {v.label}
+              </div>
+              <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4, lineHeight: 1.4 }}>
+                {v.desc}
+              </div>
+              <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 6 }}>
+                Sent {stats.sent} · Failed {stats.failed} · Skipped {stats.skipped}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Recent posts table */}
+      {posts.length === 0 ? (
+        <div className="lfg-empty">
+          <div className="lfg-empty-title">No posts logged yet</div>
+          <div>The daily 14:00 CT cron writes a row per platform per fire.</div>
+        </div>
+      ) : (
+        <div style={{ overflowX: "auto" }}>
+          <table
+            style={{
+              width: "100%",
+              borderCollapse: "collapse",
+              fontSize: 12,
+              fontVariantNumeric: "tabular-nums",
+            }}
+          >
+            <thead>
+              <tr style={{ color: "var(--text-muted)" }}>
+                <th style={cellHeader}>When</th>
+                <th style={cellHeader}>Platform</th>
+                <th style={cellHeader}>Variant</th>
+                <th style={cellHeader}>Status</th>
+                <th style={cellHeader}>UTM</th>
+                <th style={cellHeader}>Link</th>
+              </tr>
+            </thead>
+            <tbody>
+              {posts.slice(0, 15).map((p) => (
+                <tr
+                  key={p.id}
+                  style={{ borderTop: "1px solid var(--surface-border)" }}
+                >
+                  <td style={cellBody}>
+                    {new Intl.DateTimeFormat("en-US", {
+                      month: "short",
+                      day: "numeric",
+                      hour: "numeric",
+                      minute: "2-digit",
+                    }).format(new Date(p.createdAt))}
+                  </td>
+                  <td style={cellBody}>{p.platform}</td>
+                  <td style={cellBody}>
+                    <span
+                      style={{
+                        background: p.variant === "v-a" ? "rgba(34,211,238,0.12)" : p.variant === "v-b" ? "rgba(124,92,255,0.12)" : "rgba(170,177,197,0.12)",
+                        color: "var(--text-primary)",
+                        padding: "2px 8px",
+                        borderRadius: 12,
+                        fontSize: 11,
+                      }}
+                    >
+                      {p.variant ?? "—"}
+                    </span>
+                  </td>
+                  <td
+                    style={{
+                      ...cellBody,
+                      color:
+                        p.status === "sent"
+                          ? "var(--success)"
+                          : p.status === "failed"
+                            ? "var(--danger)"
+                            : "var(--text-muted)",
+                    }}
+                    title={p.errorMsg ?? undefined}
+                  >
+                    {p.status}
+                  </td>
+                  <td style={{ ...cellBody, color: "var(--text-muted)", fontFamily: "ui-monospace, monospace", fontSize: 11 }}>
+                    {p.utmCampaign}
+                  </td>
+                  <td style={cellBody}>
+                    {p.externalUrl ? (
+                      <a
+                        href={p.externalUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        style={{ color: "var(--accent)" }}
+                      >
+                        Open
+                      </a>
+                    ) : (
+                      <span style={{ color: "var(--text-muted)" }}>—</span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
+const cellHeader: React.CSSProperties = {
+  textAlign: "left",
+  padding: "6px 8px",
+  fontWeight: 600,
+  fontSize: 11,
+  textTransform: "uppercase",
+  letterSpacing: "0.05em",
+  borderBottom: "1px solid var(--surface-border)",
+};
+
+const cellBody: React.CSSProperties = {
+  padding: "8px 8px",
+  color: "var(--text-primary)",
+  verticalAlign: "middle",
+};
+

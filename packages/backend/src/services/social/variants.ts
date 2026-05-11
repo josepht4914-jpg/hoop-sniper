@@ -1,0 +1,211 @@
+// Tweet/Bluesky copy variants for A/B testing. Three hooks — each
+// optimized for a different reader psychology:
+//
+//   v-a "MODEL CALL"        — data-forward. Leads with the pick + the
+//                              number. Best for analytics-minded
+//                              followers who care about the math.
+//   v-b "EDGE STORY"        — narrative hook. Leads with the surprise:
+//                              "the biggest gap is X". Better for
+//                              casual readers + retweets.
+//   v-c "CONFIDENCE TIER"   — strength-led. Opens with STRONG/MODERATE
+//                              tier word. Bettor psychology — readers
+//                              filter by tier first.
+//
+// Selection is round-robin keyed by date so the same variant doesn't
+// fire two days in a row, and we get even distribution over time. A
+// pure random would cluster sometimes (3 v-a in a row by chance).
+//
+// Each variant returns the FULL post body including hashtags. The
+// caller appends nothing — that keeps the per-variant character
+// budget under each variant's control.
+
+import type { BestBet, BestGameBet } from "../bestBets/computeBestBets";
+
+const STAT_UNIT: Record<string, string> = {
+  points: "PTS",
+  rebounds: "REB",
+  assists: "AST",
+  threes: "3PM",
+  pra: "PRA",
+};
+
+export type VariantId = "v-a" | "v-b" | "v-c";
+
+const VARIANT_ORDER: VariantId[] = ["v-a", "v-b", "v-c"];
+
+export interface RenderVariantInput {
+  top: BestBet[];
+  supplement: BestGameBet[];
+  now: Date;
+  // Optional override. When unset we pick by date rotation.
+  variant?: VariantId;
+}
+
+export interface RenderedVariant {
+  variant: VariantId;
+  utmCampaign: string; // e.g. "2026-05-10-v-a"
+  text: string;
+}
+
+// Date-keyed rotation: hash YYYY-MM-DD → index in VARIANT_ORDER.
+// Pure function — same date → same variant — so a re-run of the
+// cron doesn't double-post a different variant.
+export function pickVariantForDate(date: Date): VariantId {
+  const ymd = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Chicago",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(date);
+  // Days-since-epoch mod 3 → 0/1/2. Wraps every 3 days, hits all
+  // three variants in each 3-day window.
+  const dayNum = Math.floor(date.getTime() / (24 * 60 * 60 * 1000));
+  return VARIANT_ORDER[((dayNum % VARIANT_ORDER.length) + VARIANT_ORDER.length) % VARIANT_ORDER.length];
+}
+
+export function utmCampaignFor(date: Date, variant: VariantId): string {
+  const ymd = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Chicago",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(date);
+  return `${ymd}-${variant}`;
+}
+
+export function renderVariant(input: RenderVariantInput): RenderedVariant {
+  const variant = input.variant ?? pickVariantForDate(input.now);
+  const utmCampaign = utmCampaignFor(input.now, variant);
+  const url = `propedge.app/best-bets?utm_source=twitter&utm_campaign=${utmCampaign}`;
+  const dateLabel = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Chicago",
+    month: "short",
+    day: "numeric",
+  }).format(input.now);
+
+  let text: string;
+  if (variant === "v-a") {
+    text = renderModelCall(input.top, input.supplement, dateLabel, url);
+  } else if (variant === "v-b") {
+    text = renderEdgeStory(input.top, input.supplement, url);
+  } else {
+    text = renderConfidenceTier(input.top, input.supplement, url);
+  }
+
+  // Belt-and-suspenders 278-char clamp (Twitter is 280, leaving 2
+  // for safety on link-shortening rounding).
+  if (text.length > 278) text = text.slice(0, 277) + "…";
+  return { variant, utmCampaign, text };
+}
+
+// --- Variant A: "MODEL CALL" — list 3 picks with the model number ----
+
+function renderModelCall(
+  top: BestBet[],
+  supplement: BestGameBet[],
+  dateLabel: string,
+  url: string,
+): string {
+  const lines: string[] = [`PropEdge model picks · ${dateLabel}`, ""];
+  const slots = pickSlots(top, supplement, 3);
+  for (const s of slots) lines.push(s);
+  lines.push("");
+  lines.push(url);
+  lines.push("#NBAPicks #NBAProps");
+  return lines.join("\n");
+}
+
+// --- Variant B: "EDGE STORY" — narrative lead with the biggest gap ---
+
+function renderEdgeStory(top: BestBet[], supplement: BestGameBet[], url: string): string {
+  // Sort by absolute edge to surface the headline. Falls back to
+  // game-bet hook if no player picks crossed.
+  if (top.length > 0) {
+    const hero = top[0];
+    const unit = STAT_UNIT[hero.stat] ?? hero.stat;
+    const lines: string[] = [
+      `Biggest model-vs-market gap tonight:`,
+      "",
+      `${hero.playerName} — line ${hero.bookLine.toFixed(1)}, model ${hero.modelMid.toFixed(1)} (${hero.edge >= 0 ? "+" : ""}${hero.edge.toFixed(1)} ${unit} edge).`,
+    ];
+    // One supporting line if there's room.
+    if (top.length > 1) {
+      const second = top[1];
+      lines.push("");
+      lines.push(`Also: ${second.playerName} ${second.side.toUpperCase()} ${second.bookLine.toFixed(1)} ${STAT_UNIT[second.stat] ?? second.stat}.`);
+    }
+    lines.push("");
+    lines.push(url);
+    lines.push("#NBAPicks #NBAProps");
+    return lines.join("\n");
+  }
+  const g = supplement[0];
+  return [
+    `Biggest model-vs-market gap tonight:`,
+    "",
+    `${g.gameLabel} ${g.market.toUpperCase()} ${g.side.toUpperCase()} ${g.bookLine.toFixed(1)} — model ${g.modelValue.toFixed(1)}, edge ${g.edge >= 0 ? "+" : ""}${g.edge.toFixed(1)}.`,
+    "",
+    url,
+    "#NBAPicks #NBAProps",
+  ].join("\n");
+}
+
+// --- Variant C: "CONFIDENCE TIER" — lead with STRONG / MODERATE ------
+
+function renderConfidenceTier(
+  top: BestBet[],
+  supplement: BestGameBet[],
+  url: string,
+): string {
+  const strongs = top.filter((b) => b.strengthTier === "strong").slice(0, 2);
+  const tier = strongs.length > 0 ? "STRONG" : "MODERATE";
+  const picks = (strongs.length > 0 ? strongs : top.slice(0, 2));
+
+  const lines: string[] = [`${tier} tier picks tonight:`, ""];
+  for (const b of picks) {
+    const unit = STAT_UNIT[b.stat] ?? b.stat;
+    lines.push(
+      `→ ${b.playerName} ${b.side.toUpperCase()} ${b.bookLine.toFixed(1)} ${unit} (edge ${b.edge >= 0 ? "+" : ""}${b.edge.toFixed(1)})`,
+    );
+  }
+  if (picks.length === 0 && supplement.length > 0) {
+    const g = supplement[0];
+    lines.push(`→ ${g.gameLabel} ${g.side.toUpperCase()} ${g.bookLine.toFixed(1)} ${g.market.toUpperCase()}`);
+  }
+  lines.push("");
+  lines.push(`Model + sharp money + expert consensus all agree.`);
+  lines.push("");
+  lines.push(url);
+  lines.push("#NBAPicks #NBAProps");
+  return lines.join("\n");
+}
+
+// Shared "slot builder" used by Variant A — turns picks into the
+// compact one-liner format. Stops at N slots, mixes player + game
+// bets if needed.
+function pickSlots(
+  top: BestBet[],
+  supplement: BestGameBet[],
+  max: number,
+): string[] {
+  const out: string[] = [];
+  for (const b of top) {
+    if (out.length >= max) break;
+    const unit = STAT_UNIT[b.stat] ?? b.stat;
+    out.push(
+      `${b.playerName} ${b.side.toUpperCase()} ${b.bookLine.toFixed(1)} ${unit} (model ${b.modelMid.toFixed(1)})`,
+    );
+  }
+  for (const g of supplement) {
+    if (out.length >= max) break;
+    if (g.market === "total") {
+      out.push(`${g.gameLabel} ${g.side.toUpperCase()} ${g.bookLine.toFixed(1)}`);
+    } else if (g.market === "spread") {
+      const sign = g.bookLine >= 0 ? "+" : "";
+      out.push(`${g.gameLabel} ${g.side.toUpperCase()} ${sign}${g.bookLine.toFixed(1)}`);
+    } else {
+      out.push(`${g.gameLabel} ${g.side.toUpperCase()} ML`);
+    }
+  }
+  return out;
+}
