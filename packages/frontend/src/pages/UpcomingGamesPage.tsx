@@ -21,6 +21,9 @@ import { PlayerStatChartModal } from "../components/PlayerStatChartModal";
 import { useTheme } from "../hooks/useTheme";
 import { useIsAdmin } from "../hooks/useIsAdmin";
 import { track } from "../lib/analytics";
+// Shared STAT_UNIT + STAT_LABEL — replaces the duplicate consts that
+// used to live at the bottom of this file (and again in BestBetsPage).
+import { STAT_UNIT, STAT_LABEL } from "../lib/betDisplay";
 
 // Primary team colors — official NBA brand colors, tuned slightly for
 // readability on a white background (a few hex codes bumped a touch darker).
@@ -319,12 +322,15 @@ function GameCardTile({ game: g }: { game: UpcomingGame }) {
   const homeWon = g.isFinal && (g.homeScore ?? 0) > (g.awayScore ?? 0);
   const awayColor = teamColor(g.awayTeam.abbreviation);
   const homeColor = teamColor(g.homeTeam.abbreviation);
+  // No `timeZone` override — let the browser render in the user's local
+  // zone (timeZoneName: "short" surfaces ET/CT/PT so it's unambiguous).
+  // Previously hardcoded to America/Chicago, which displayed a PT user's
+  // 7:00 PM PT tipoff as "9:00 PM CT" — actively misleading.
   const finalLabel = g.isFinal
     ? "FINAL"
     : new Date(g.date).toLocaleTimeString("en-US", {
         hour: "numeric",
         minute: "2-digit",
-        timeZone: "America/Chicago",
         timeZoneName: "short",
       });
   const margin = g.isFinal ? Math.abs((g.homeScore ?? 0) - (g.awayScore ?? 0)) : 0;
@@ -3854,14 +3860,14 @@ function ConsensusChips({
   //    against us = sharp fade.
   if (signal.sharpAgreement === true) {
     chips.push({
-      label: `📈 sharp ${signal.movementDelta != null && signal.movementDelta >= 0 ? "+" : ""}${signal.movementDelta?.toFixed(1)}`,
+      label: `↗ sharp ${signal.movementDelta != null && signal.movementDelta >= 0 ? "+" : ""}${signal.movementDelta?.toFixed(1)}`,
       color: "var(--success)",
       bg: "var(--success-soft)",
       title: `Line moved ${signal.movementDelta?.toFixed(1)} since first capture, in our direction. Sharp money is on the same side.`,
     });
   } else if (signal.sharpAgreement === false) {
     chips.push({
-      label: `📉 fade ${signal.movementDelta != null && signal.movementDelta >= 0 ? "+" : ""}${signal.movementDelta?.toFixed(1)}`,
+      label: `↘ fade ${signal.movementDelta != null && signal.movementDelta >= 0 ? "+" : ""}${signal.movementDelta?.toFixed(1)}`,
       color: "var(--danger)",
       bg: "var(--danger-soft)",
       title: `Line moved ${signal.movementDelta?.toFixed(1)} since first capture, AGAINST our pick. Sharp money is on the other side.`,
@@ -4423,20 +4429,7 @@ function strengthFromEdge(
   }
   return tier;
 }
-const STAT_LABEL: Record<StatKind, string> = {
-  points: "Points",
-  rebounds: "Rebounds",
-  assists: "Assists",
-  threes: "Threes",
-  pra: "PRA",
-};
-const STAT_UNIT: Record<StatKind, string> = {
-  points: "pts",
-  rebounds: "reb",
-  assists: "ast",
-  threes: "3PM",
-  pra: "PRA",
-};
+// STAT_LABEL + STAT_UNIT moved to lib/betDisplay — see import at top.
 
 function prettyMarket(m: LineMarket): string {
   switch (m) {

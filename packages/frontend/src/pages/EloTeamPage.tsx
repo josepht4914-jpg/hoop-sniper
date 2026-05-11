@@ -145,14 +145,14 @@ export function EloTeamPage() {
           <table className="lfg-table" style={{ fontSize: 13 }}>
             <thead>
               <tr>
-                <th>Date</th>
-                <th>Opp</th>
-                <th>Result</th>
-                <th style={{ textAlign: "right" }}>Opp ELO</th>
-                <th style={{ textAlign: "right" }}>Expected</th>
-                <th style={{ textAlign: "right" }}>Δ ELO</th>
-                <th style={{ textAlign: "right" }}>Post</th>
-                <th>Reasoning</th>
+                <th scope="col">Date</th>
+                <th scope="col">Opp</th>
+                <th scope="col">Result</th>
+                <th scope="col" style={{ textAlign: "right" }}>Opp ELO</th>
+                <th scope="col" style={{ textAlign: "right" }}>Expected</th>
+                <th scope="col" style={{ textAlign: "right" }}>Δ ELO</th>
+                <th scope="col" style={{ textAlign: "right" }}>Post</th>
+                <th scope="col">Reasoning</th>
               </tr>
             </thead>
             <tbody>

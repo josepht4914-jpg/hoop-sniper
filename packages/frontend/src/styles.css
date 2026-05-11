@@ -1274,6 +1274,21 @@ html {
   --app-radius: 10px;
   --app-radius-lg: 14px;
   --app-radius-xl: 18px;
+
+  /* Tier tokens — shared between BestBetsPage's inline tierStyles()
+     function (lib/betDisplay.ts) and Dashboard's CSS-class PickCard
+     (.dash-pick-tier--strong etc.). Reference --app-pos / --app-warn
+     so they switch on theme automatically. Edit here to recolor
+     globally; no other place to update. */
+  --tier-strong-color: var(--app-pos);
+  --tier-strong-bg: color-mix(in srgb, var(--app-pos) 22%, transparent);
+  --tier-strong-border: color-mix(in srgb, var(--app-pos) 55%, transparent);
+  --tier-moderate-color: var(--app-warn);
+  --tier-moderate-bg: color-mix(in srgb, var(--app-warn) 22%, transparent);
+  --tier-moderate-border: color-mix(in srgb, var(--app-warn) 55%, transparent);
+  --tier-lean-color: var(--app-text-3);
+  --tier-lean-bg: color-mix(in srgb, var(--app-text-3) 18%, transparent);
+  --tier-lean-border: color-mix(in srgb, var(--app-text-3) 45%, transparent);
 }
 
 [data-theme="light"] {
@@ -1818,17 +1833,20 @@ body {
   padding: 0.3rem 0.55rem;
   border-radius: 5px;
 }
+/* Tier badges — read from shared --tier-* tokens so the inline-styled
+   BestBetsPage badges match the class-styled Dashboard PickCard badges.
+   Source of truth lives in the :root block above. */
 .dash-pick-tier--strong {
-  color: var(--app-accent);
-  background: var(--app-accent-soft);
+  color: var(--tier-strong-color);
+  background: var(--tier-strong-bg);
 }
 .dash-pick-tier--moderate {
-  color: var(--app-warn);
-  background: var(--app-warn-soft);
+  color: var(--tier-moderate-color);
+  background: var(--tier-moderate-bg);
 }
 .dash-pick-tier--lean {
-  color: var(--app-text-3);
-  background: var(--app-surface-2);
+  color: var(--tier-lean-color);
+  background: var(--tier-lean-bg);
 }
 .dash-pick-edge {
   font-variant-numeric: tabular-nums;
@@ -2268,6 +2286,22 @@ body {
 .lfg-bet-row {
   background: var(--app-surface);
   transition: background 0.15s, border-color 0.15s;
+}
+/* Narrow viewports: collapse the 5-column grid down to 3, hiding the
+   player headshot + tier-pill column so the player name + edge fit
+   without horizontal scroll. The !important is needed because the
+   parent inline style sets grid-template-columns directly — we'd lose
+   the cascade fight without it. Previously lived as a per-render
+   <style> tag inside BestBetCard. */
+@media (max-width: 720px) {
+  .lfg-bet-row {
+    grid-template-columns: auto 1fr auto !important;
+    gap: 12px !important;
+  }
+  .lfg-bet-row > img,
+  .lfg-bet-row > div[aria-label$="placeholder"] {
+    display: none;
+  }
 }
 
 /* Tables — inherit a unified look-and-feel for any existing
@@ -3003,7 +3037,16 @@ h4 { font-size: 1rem; }
   background: var(--app-surface);
   border: 1px solid var(--app-border-strong);
   border-radius: var(--app-radius-xl);
-  box-shadow: var(--shadow-lift);
+  /* Layered shadow + ring gives the panel the "lifted glass" feel that
+     PlayerStatChartModal used to draw inline. Without the inner ring
+     the panel looks flat against the scrim; with it the elevation
+     reads even on light backgrounds. */
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.25),
+    0 24px 60px -12px rgba(0, 0, 0, 0.55),
+    0 0 0 1px var(--app-border);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
   max-width: 720px;
   width: 100%;
   max-height: 85vh;

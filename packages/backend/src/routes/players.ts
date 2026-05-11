@@ -377,9 +377,14 @@ export async function playerRoutes(app: FastifyInstance): Promise<void> {
     try {
       await ingestGamePlayByPlay(gameId);
     } catch (e) {
+      // Log the raw error server-side (includes ENOTFOUND, 404, 502
+      // etc.) but don't leak the upstream stack to the client. A generic
+      // "not available right now" hint is enough for the UI to render
+      // "shot chart unavailable for this game."
+      request.log.warn({ err: e, gameId }, "NBA play-by-play ingest failed");
       return reply.status(502).send({
         error: true,
-        message: `Could not fetch shot data from NBA.com: ${(e as Error).message}`,
+        message: "Shot data isn't available for this game right now. NBA.com may have purged it or be temporarily unreachable.",
         statusCode: 502,
       });
     }

@@ -120,7 +120,13 @@ export function FeedbackInboxPage() {
             once you&apos;ve addressed them.
           </p>
         </div>
-        <button onClick={load} disabled={loading} className="lfg-btn">
+        <button
+          type="button"
+          onClick={load}
+          disabled={loading}
+          aria-busy={loading}
+          className="lfg-btn"
+        >
           ↻ {loading ? "Refreshing" : "Refresh"}
         </button>
       </header>

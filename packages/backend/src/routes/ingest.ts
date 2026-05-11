@@ -171,10 +171,14 @@ export async function ingestRoutes(app: FastifyInstance): Promise<void> {
         },
       };
     } catch (err) {
+      // Server-side log keeps the raw error (ENOTFOUND, 502 from
+      // stats.nba.com, Prisma constraint violations). Client response
+      // stays generic — admin endpoints get hit by curl and we don't
+      // want stack traces in third-party logs.
       request.log.error({ err }, "NBA roster ingest failed");
       return reply.status(502).send({
         error: true,
-        message: (err as Error).message,
+        message: "NBA roster ingest failed. Check server logs for details.",
         statusCode: 502,
       });
     }
@@ -204,7 +208,7 @@ export async function ingestRoutes(app: FastifyInstance): Promise<void> {
       request.log.error({ err }, "NBA schedule ingest failed");
       return reply.status(502).send({
         error: true,
-        message: (err as Error).message,
+        message: "NBA schedule ingest failed. Check server logs for details.",
         statusCode: 502,
       });
     }
@@ -221,7 +225,7 @@ export async function ingestRoutes(app: FastifyInstance): Promise<void> {
       request.log.error({ err }, "NBA injury ingest failed");
       return reply.status(502).send({
         error: true,
-        message: (err as Error).message,
+        message: "NBA injury ingest failed. Check server logs for details.",
         statusCode: 502,
       });
     }
@@ -340,7 +344,7 @@ export async function ingestRoutes(app: FastifyInstance): Promise<void> {
       request.log.error({ err }, "NBA play-by-play ingest failed");
       return reply.status(502).send({
         error: true,
-        message: (err as Error).message,
+        message: "NBA play-by-play ingest failed. Check server logs for details.",
         statusCode: 502,
       });
     }
@@ -356,7 +360,7 @@ export async function ingestRoutes(app: FastifyInstance): Promise<void> {
       request.log.error({ err }, "Player impact seed failed");
       return reply.status(500).send({
         error: true,
-        message: (err as Error).message,
+        message: "Player impact seed failed. Check server logs for details.",
         statusCode: 500,
       });
     }

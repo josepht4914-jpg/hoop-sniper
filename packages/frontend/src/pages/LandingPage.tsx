@@ -244,10 +244,10 @@ export function LandingPage() {
             <span>PropEdge</span>
           </div>
           <h1>Hmm, something hiccuped</h1>
-          <p style={{ color: "var(--landing-text-muted, #475569)" }}>
+          <p style={{ color: "var(--landing-text-muted)" }}>
             {postSignupError ?? "Unknown error."}
           </p>
-          <p style={{ fontSize: "0.85rem", color: "var(--landing-text-dim, #94a3b8)" }}>
+          <p style={{ fontSize: "0.85rem", color: "var(--landing-text-dim)" }}>
             We couldn't reach the API. You can click below to retry the checkout flow.
           </p>
           <button
