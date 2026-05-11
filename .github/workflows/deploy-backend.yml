@@ -70,6 +70,34 @@ jobs:
         working-directory: packages/backend
         run: npx tsc
 
+      # ── Sync DB schema to match the deployed code ───────────────────
+      # `prisma db push` applies the current schema.prisma against the
+      # prod DB — creating new tables, adding new optional columns,
+      # etc. Idempotent + non-destructive: we deliberately DO NOT pass
+      # --accept-data-loss, so any operation that would drop a column
+      # fails the deploy. New tables (SocialPost, RedditDraft) and new
+      # optional columns are purely additive and push cleanly.
+      #
+      # Gated on the DATABASE_URL secret being set. If you haven't
+      # added it yet:
+      #   GitHub → Settings → Secrets and variables → Actions → New
+      #   secret. Name = DATABASE_URL, value = your prod Postgres
+      #   connection string (same one set as DATABASE_URL on Azure
+      #   App Service Configuration). Until you add it, this step
+      #   warns and skips — every deploy after that, schema stays
+      #   in sync automatically.
+      - name: Sync schema to prod DB
+        working-directory: packages/backend
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          if [ -z "$DATABASE_URL" ]; then
+            echo "::warning::DATABASE_URL secret not set — skipping schema push. Add the secret to enable auto-migration, or run 'npx prisma db push --skip-generate' manually against prod once."
+            exit 0
+          fi
+          echo "Applying schema.prisma to prod DB..."
+          npx prisma db push --skip-generate
+
       # ── Stage deploy folder ────────────────────────────────────────
       # Mirror what deploy/deploy-backend.ps1 does, but on Linux so
       # zip paths are forward-slash by default.
