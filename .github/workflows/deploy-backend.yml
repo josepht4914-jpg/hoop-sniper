@@ -166,6 +166,14 @@ jobs:
       # "Cannot read properties of undefined (reading 'findMany')" error
       # we already had to fix once. Failing the deploy here is FAR less
       # bad than shipping a broken client and finding out via Sentry.
+      #
+      # Pattern note: Prisma generates model accessors as
+      #   `get socialPost(): Prisma.SocialPostDelegate<...>`
+      # We match on the `Delegate` type signature because the model
+      # NAME (capitalized) + literal "Delegate" only appears for
+      # actually-generated models. The prior pattern `MODEL:` matched
+      # property-style declarations Prisma doesn't actually use — every
+      # deploy hard-failed at this step with a false negative.
       - name: Verify Prisma client has all models
         run: |
           INDEX="_staging/node_modules/.prisma/client/index.d.ts"
@@ -174,9 +182,13 @@ jobs:
             exit 1
           fi
           MISSING=""
-          for MODEL in redditDraft socialPost; do
-            if ! grep -q "$MODEL:" "$INDEX"; then
-              MISSING="$MISSING $MODEL"
+          # Pairs of (camelCase property, PascalCase model name).
+          # Extend whenever a new model is added that the runtime queries.
+          for SPEC in "redditDraft:RedditDraft" "socialPost:SocialPost"; do
+            CAMEL="${SPEC%:*}"
+            PASCAL="${SPEC#*:}"
+            if ! grep -q "${PASCAL}Delegate" "$INDEX"; then
+              MISSING="$MISSING $CAMEL"
             fi
           done
           if [ -n "$MISSING" ]; then
