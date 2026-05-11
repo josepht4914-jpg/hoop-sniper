@@ -1623,9 +1623,20 @@ function RedditDraftsPanel({ token }: { token: string }) {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json = (await res.json()) as { data: RedditDraft[] };
+      const json = (await res.json()) as {
+        data: RedditDraft[];
+        _schemaMissing?: boolean;
+        _hint?: string;
+      };
       setDrafts(json.data);
-      setError(null);
+      if (json._schemaMissing) {
+        setError(
+          json._hint ??
+            "Schema not synced to prod DB. Run `npx prisma db push` against prod first.",
+        );
+      } else {
+        setError(null);
+      }
     } catch (e) {
       setError((e as Error).message);
     }
@@ -1997,9 +2008,23 @@ function SocialVariantsPanel({ token }: { token: string }) {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json = (await res.json()) as { data: SocialPost[] };
+      const json = (await res.json()) as {
+        data: SocialPost[];
+        _schemaMissing?: boolean;
+        _hint?: string;
+      };
       setPosts(json.data);
-      setError(null);
+      // Surface schema-missing diagnostic instead of silently empty —
+      // the user needs to know they have to push the schema before
+      // any SocialPost rows can be written.
+      if (json._schemaMissing) {
+        setError(
+          json._hint ??
+            "Schema not synced to prod DB. Run `npx prisma db push` against prod, or add DATABASE_URL secret to GitHub Actions.",
+        );
+      } else {
+        setError(null);
+      }
     } catch (e) {
       setError((e as Error).message);
     }

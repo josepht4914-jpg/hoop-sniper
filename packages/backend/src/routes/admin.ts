@@ -912,11 +912,27 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
   app.get("/reddit-drafts", async () => {
     // Most recent first, capped at 30 — enough history for a quick
     // audit, not so many that the admin UI scrolls forever.
-    const drafts = await prisma.redditDraft.findMany({
-      orderBy: { createdAt: "desc" },
-      take: 30,
-    });
-    return { data: drafts };
+    //
+    // Defensive: if the reddit_drafts table doesn't exist yet (schema
+    // not pushed to prod), return empty + a diagnostic flag instead
+    // of 500. The admin panel becomes usable in the empty state and
+    // the user gets a clear next step.
+    try {
+      const drafts = await prisma.redditDraft.findMany({
+        orderBy: { createdAt: "desc" },
+        take: 30,
+      });
+      return { data: drafts };
+    } catch (err) {
+      if (isMissingTableError(err)) {
+        return {
+          data: [],
+          _schemaMissing: true,
+          _hint: "reddit_drafts table not in prod DB yet. Run `npx prisma db push --skip-generate` from packages/backend with DATABASE_URL=<prod-url> exported, OR add DATABASE_URL as a GitHub Actions secret to enable auto schema-push on deploy.",
+        };
+      }
+      throw err;
+    }
   });
 
   app.patch<{
@@ -955,28 +971,48 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
   app.get("/social-posts", async () => {
     // Latest 50 — enough to scan variant performance across the
     // last ~2 weeks of posts (3 platforms × daily ≈ 21 rows / week).
-    const posts = await prisma.socialPost.findMany({
-      orderBy: { createdAt: "desc" },
-      take: 50,
-    });
-    return { data: posts };
+    // Defensive: same missing-table fallback as /reddit-drafts so the
+    // admin panel doesn't 500 before schema is pushed.
+    try {
+      const posts = await prisma.socialPost.findMany({
+        orderBy: { createdAt: "desc" },
+        take: 50,
+      });
+      return { data: posts };
+    } catch (err) {
+      if (isMissingTableError(err)) {
+        return {
+          data: [],
+          _schemaMissing: true,
+          _hint: "social_posts table not in prod DB yet. Same fix as reddit_drafts — push the schema.",
+        };
+      }
+      throw err;
+    }
   });
 
   app.get("/social-posts/variant-summary", async () => {
     // Per-variant aggregate: count of posts, count by status, total
     // impressions / clicks / likes once engagement polling lands.
     // Returned as a flat array indexed by variant for easy rendering.
-    const summary = await prisma.socialPost.groupBy({
-      by: ["variant", "platform"],
-      _count: { id: true },
-      _sum: {
-        impressions: true,
-        clicks: true,
-        likes: true,
-        reposts: true,
-      },
-    });
-    return { data: summary };
+    try {
+      const summary = await prisma.socialPost.groupBy({
+        by: ["variant", "platform"],
+        _count: { id: true },
+        _sum: {
+          impressions: true,
+          clicks: true,
+          likes: true,
+          reposts: true,
+        },
+      });
+      return { data: summary };
+    } catch (err) {
+      if (isMissingTableError(err)) {
+        return { data: [], _schemaMissing: true };
+      }
+      throw err;
+    }
   });
 
   app.post("/social-preview/send", async (request, reply) => {
@@ -1376,6 +1412,22 @@ function buildMoneylineRow(
 
 function round1(n: number): number {
   return Math.round(n * 10) / 10;
+}
+
+// Detects the specific Prisma error raised when a model's underlying
+// table doesn't exist in the DB yet. Two ways this surfaces:
+//   - Prisma's typed error code P2021 ("relation does not exist") —
+//     newer client versions
+//   - Raw Postgres error code 42P01 surfaced through the message
+//     when the typed error wrapping fails
+// We check both. Used by the admin GET handlers to fall back to an
+// empty-data response with a diagnostic hint instead of a 500.
+function isMissingTableError(err: unknown): boolean {
+  if (err == null) return false;
+  const e = err as { code?: string; message?: string };
+  if (e.code === "P2021") return true;
+  const msg = (e.message ?? "").toLowerCase();
+  return msg.includes("does not exist") && msg.includes("relation");
 }
 
 // Base URL of the deployed backend, used to build preview URLs for
