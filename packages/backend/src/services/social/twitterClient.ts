@@ -22,6 +22,7 @@
 // post + headroom for occasional manual fires.
 
 import { createHmac, randomBytes } from "node:crypto";
+import { fetchWithTimeout } from "./httpUtils";
 
 const TWEETS_ENDPOINT = "https://api.twitter.com/2/tweets";
 const MAX_TWEET_LEN = 280;
@@ -71,7 +72,7 @@ export async function postTweet(text: string): Promise<PostTweetResult> {
       config,
     });
 
-    const res = await fetch(TWEETS_ENDPOINT, {
+    const res = await fetchWithTimeout(TWEETS_ENDPOINT, {
       method: "POST",
       headers: {
         Authorization: auth,

@@ -29,6 +29,8 @@
 //
 // Threads publish flow is similar (two-phase) but with its own host.
 
+import { fetchWithTimeout } from "./httpUtils";
+
 const FB_GRAPH = "https://graph.facebook.com/v19.0";
 const THREADS_GRAPH = "https://graph.threads.net/v1.0";
 
@@ -81,7 +83,7 @@ export async function uploadInstagramReel(opts: {
       share_to_feed: "true",
       access_token: config.accessToken,
     });
-    const createRes = await fetch(`${createUrl}?${createParams.toString()}`, {
+    const createRes = await fetchWithTimeout(`${createUrl}?${createParams.toString()}`, {
       method: "POST",
     });
     if (!createRes.ok) {
@@ -105,7 +107,7 @@ export async function uploadInstagramReel(opts: {
       creation_id: created.id,
       access_token: config.accessToken,
     });
-    const publishRes = await fetch(`${publishUrl}?${publishParams.toString()}`, {
+    const publishRes = await fetchWithTimeout(`${publishUrl}?${publishParams.toString()}`, {
       method: "POST",
     });
     if (!publishRes.ok) {
@@ -140,7 +142,7 @@ export async function uploadThreadsVideo(opts: {
       text: opts.caption.slice(0, 500),
       access_token: config.threadsToken,
     });
-    const createRes = await fetch(`${createUrl}?${createParams.toString()}`, {
+    const createRes = await fetchWithTimeout(`${createUrl}?${createParams.toString()}`, {
       method: "POST",
     });
     if (!createRes.ok) {
@@ -158,7 +160,7 @@ export async function uploadThreadsVideo(opts: {
       creation_id: created.id,
       access_token: config.threadsToken,
     });
-    const publishRes = await fetch(`${publishUrl}?${publishParams.toString()}`, {
+    const publishRes = await fetchWithTimeout(`${publishUrl}?${publishParams.toString()}`, {
       method: "POST",
     });
     if (!publishRes.ok) {
@@ -183,7 +185,7 @@ async function waitForContainerReady(
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     try {
-      const res = await fetch(
+      const res = await fetchWithTimeout(
         `${FB_GRAPH}/${containerId}?fields=status_code&access_token=${accessToken}`,
       );
       if (res.ok) {

@@ -18,6 +18,7 @@
 //   YOUTUBE_CHANNEL_ID      — optional; defaults to the authed channel
 
 import { promises as fs } from "node:fs";
+import { fetchWithTimeout } from "./httpUtils";
 
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
 const UPLOAD_URL = "https://www.googleapis.com/upload/youtube/v3/videos";
@@ -57,7 +58,7 @@ export function loadYouTubeConfig(): YouTubeConfig | null {
 }
 
 async function refreshAccessToken(config: YouTubeConfig): Promise<string> {
-  const res = await fetch(TOKEN_URL, {
+  const res = await fetchWithTimeout(TOKEN_URL, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
@@ -126,9 +127,13 @@ export async function uploadYouTubeShort(
       Buffer.from(closer, "utf8"),
     ]);
 
-    const res = await fetch(
+    const res = await fetchWithTimeout(
       `${UPLOAD_URL}?uploadType=multipart&part=snippet,status`,
       {
+        // Video upload: extend the timeout. A 6-second 1080×1920 mp4 is
+        // ~1MB, but on a constrained App Service worker the multipart
+        // POST can take 20-40s. 60s gives plenty of headroom.
+        timeoutMs: 60_000,
         method: "POST",
         headers: {
           Authorization: `Bearer ${accessToken}`,

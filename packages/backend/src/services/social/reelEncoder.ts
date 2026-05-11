@@ -100,16 +100,35 @@ export async function encodeReelMp4(opts: EncodeReelOptions): Promise<EncodeReel
     mp4Path,
   ];
 
+  // Hard wall-clock cap so a stuck ffmpeg can't hang the cron task.
+  // A 6-second 1080×1920 video at our preset takes ~3-8s on Azure
+  // B1; 60s is ~10x normal — anything past that is genuinely stuck
+  // and the right move is SIGKILL + surface the failure.
+  const FFMPEG_TIMEOUT_MS = 60_000;
   await new Promise<void>((resolve, reject) => {
     const proc = spawn(ffmpegBin, args);
     let stderr = "";
+    let killed = false;
+    const killTimer = setTimeout(() => {
+      killed = true;
+      proc.kill("SIGKILL");
+    }, FFMPEG_TIMEOUT_MS);
     proc.stderr?.on("data", (chunk: Buffer) => {
       stderr += chunk.toString();
     });
-    proc.on("error", reject);
+    proc.on("error", (err) => {
+      clearTimeout(killTimer);
+      reject(err);
+    });
     proc.on("close", (code: number | null) => {
-      if (code === 0) resolve();
-      else reject(new Error(`ffmpeg exited ${code}: ${stderr.slice(-500)}`));
+      clearTimeout(killTimer);
+      if (killed) {
+        reject(new Error(`ffmpeg killed after ${FFMPEG_TIMEOUT_MS}ms wall-clock timeout`));
+      } else if (code === 0) {
+        resolve();
+      } else {
+        reject(new Error(`ffmpeg exited ${code}: ${stderr.slice(-500)}`));
+      }
     });
   });
 

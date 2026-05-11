@@ -17,6 +17,8 @@
 //   REDDIT_USER_AGENT        any descriptive UA string per Reddit's TOS,
 //                            e.g. "propedge:nba-picks:v1 (by /u/yourname)"
 
+import { fetchWithTimeout } from "./httpUtils";
+
 const TOKEN_URL = "https://www.reddit.com/api/v1/access_token";
 const SUBMIT_URL = "https://oauth.reddit.com/api/submit";
 
@@ -53,7 +55,7 @@ async function getAccessToken(config: RedditConfig): Promise<string> {
   // for 1 hour. We don't cache; each admin click logs in fresh
   // because posts are infrequent and the round-trip is cheap.
   const basic = Buffer.from(`${config.clientId}:${config.clientSecret}`).toString("base64");
-  const res = await fetch(TOKEN_URL, {
+  const res = await fetchWithTimeout(TOKEN_URL, {
     method: "POST",
     headers: {
       Authorization: `Basic ${basic}`,
@@ -111,7 +113,7 @@ export async function submitReddit(opts: {
       sendreplies: "false",
     });
 
-    const res = await fetch(SUBMIT_URL, {
+    const res = await fetchWithTimeout(SUBMIT_URL, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${token}`,

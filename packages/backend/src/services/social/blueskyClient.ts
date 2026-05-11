@@ -12,6 +12,8 @@
 //   BLUESKY_APP_PASSWORD   app-password (NOT main account password) — generated at
 //                          https://bsky.app/settings/app-passwords
 
+import { fetchWithTimeout } from "./httpUtils";
+
 const AT_HOST = "https://bsky.social";
 const CREATE_SESSION = `${AT_HOST}/xrpc/com.atproto.server.createSession`;
 const CREATE_RECORD = `${AT_HOST}/xrpc/com.atproto.repo.createRecord`;
@@ -46,7 +48,7 @@ export async function postBluesky(text: string): Promise<PostBlueskyResult> {
     // Step 1: log in. Returns a short-lived accessJwt scoped to this
     // session. No refresh token plumbing needed — the cron runs once
     // a day so we always create a fresh session.
-    const sessRes = await fetch(CREATE_SESSION, {
+    const sessRes = await fetchWithTimeout(CREATE_SESSION, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -63,7 +65,7 @@ export async function postBluesky(text: string): Promise<PostBlueskyResult> {
     // Step 2: createRecord into the user's app.bsky.feed.post
     // collection. createdAt MUST be a proper RFC3339 timestamp —
     // Bluesky rejects offsets without explicit zone (Z is required).
-    const recRes = await fetch(CREATE_RECORD, {
+    const recRes = await fetchWithTimeout(CREATE_RECORD, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",

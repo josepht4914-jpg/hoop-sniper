@@ -112,10 +112,12 @@ export async function fireBestBetsEmail(
     logger?.info({ bestBetsEmail: "sent", emailId: id, recipient, pickCount });
 
     // Best-effort social fan-out AFTER the email succeeds. Each
-    // channel is independent — a Twitter outage doesn't block
-    // Bluesky. We run them sequentially (not Promise.all) so the
-    // logger output stays interleaved with the parent task in
-    // order, and the load on the cron worker stays predictable.
+    // channel is independent and runs in PARALLEL via
+    // Promise.allSettled — a Twitter outage doesn't block Bluesky,
+    // and the cron's wall-clock runtime is now governed by the
+    // slowest single platform (~15s with timeouts) instead of the
+    // SUM of all platforms (~30s+ sequential). Errors / timeouts
+    // in any one channel are contained to that channel's status.
     //
     // Variant selection: the same variant fires on both X and
     // Bluesky in a given day (apples-to-apples — comparing v-a
@@ -130,61 +132,29 @@ export async function fireBestBetsEmail(
 
     let tweetStatus: "sent" | "skipped" | "failed" = "skipped";
     let tweetId: string | undefined;
-    if (rendered) {
-      try {
-        const r = await postTweet(rendered.text);
-        tweetStatus = r.status;
-        tweetId = r.tweetId;
-        await recordSocialPost(prisma, {
-          platform: "twitter",
-          variant: rendered.variant,
-          slateDate,
-          body: rendered.text,
-          utmCampaign: rendered.utmCampaign,
-          status: r.status,
-          externalId: r.tweetId,
-          errorMsg: r.reason,
-        });
-        if (r.status === "sent")
-          logger?.info({ bestBetsEmail: "tweet-sent", tweetId: r.tweetId, variant: rendered.variant });
-        else if (r.status === "failed")
-          logger?.error({ bestBetsEmail: "tweet-failed", reason: r.reason });
-        else logger?.info({ bestBetsEmail: "tweet-skipped", reason: r.reason });
-      } catch (twErr) {
-        tweetStatus = "failed";
-        logger?.error({ bestBetsEmail: "tweet-error", err: (twErr as Error).message });
-      }
-    } else {
-      logger?.info({ bestBetsEmail: "tweet-skipped", reason: "no picks today" });
-    }
-
-    // Bluesky — same variant body as X for clean A/B attribution.
     let blueskyStatus: "sent" | "skipped" | "failed" = "skipped";
     let blueskyUri: string | undefined;
-    if (rendered) {
-      try {
-        const r = await postBluesky(rendered.text);
-        blueskyStatus = r.status;
-        blueskyUri = r.uri;
-        await recordSocialPost(prisma, {
-          platform: "bluesky",
-          variant: rendered.variant,
-          slateDate,
-          body: rendered.text,
-          utmCampaign: rendered.utmCampaign,
-          status: r.status,
-          externalId: r.uri,
-          externalUrl: r.uri,
-          errorMsg: r.reason,
-        });
-        if (r.status === "sent")
-          logger?.info({ bestBetsEmail: "bluesky-sent", uri: r.uri, variant: rendered.variant });
-        else if (r.status === "failed")
-          logger?.error({ bestBetsEmail: "bluesky-failed", reason: r.reason });
-        else logger?.info({ bestBetsEmail: "bluesky-skipped", reason: r.reason });
-      } catch (bskErr) {
+
+    if (!rendered) {
+      logger?.info({ bestBetsEmail: "social-skipped", reason: "no picks today" });
+    } else {
+      const [tw, bsk] = await Promise.allSettled([
+        fireTweet(rendered, slateDate, prisma, logger),
+        fireBluesky(rendered, slateDate, prisma, logger),
+      ]);
+      if (tw.status === "fulfilled") {
+        tweetStatus = tw.value.status;
+        tweetId = tw.value.id;
+      } else {
+        tweetStatus = "failed";
+        logger?.error({ bestBetsEmail: "tweet-error", err: tw.reason?.message });
+      }
+      if (bsk.status === "fulfilled") {
+        blueskyStatus = bsk.value.status;
+        blueskyUri = bsk.value.uri;
+      } else {
         blueskyStatus = "failed";
-        logger?.error({ bestBetsEmail: "bluesky-error", err: (bskErr as Error).message });
+        logger?.error({ bestBetsEmail: "bluesky-error", err: bsk.reason?.message });
       }
     }
 
@@ -236,12 +206,71 @@ export async function fireBestBetsEmail(
 }
 
 // --------------------------------------------------------------------
+// Per-platform fire-and-record helpers. Each returns {status, id?, uri?}
+// after attempting the post, recording the SocialPost row, and logging
+// the outcome. Designed to be Promise.allSettled'd so a failure or
+// timeout on one platform can't bubble out and cancel siblings.
+// --------------------------------------------------------------------
+
+async function fireTweet(
+  rendered: { text: string; variant: VariantId; utmCampaign: string },
+  slateDate: string,
+  prisma: PrismaClient,
+  logger: Logger | undefined,
+): Promise<{ status: "sent" | "skipped" | "failed"; id?: string }> {
+  const r = await postTweet(rendered.text);
+  await recordSocialPost(prisma, {
+    platform: "twitter",
+    variant: rendered.variant,
+    slateDate,
+    body: rendered.text,
+    utmCampaign: rendered.utmCampaign,
+    status: r.status,
+    externalId: r.tweetId,
+    errorMsg: r.reason,
+  });
+  if (r.status === "sent")
+    logger?.info({ bestBetsEmail: "tweet-sent", tweetId: r.tweetId, variant: rendered.variant });
+  else if (r.status === "failed")
+    logger?.error({ bestBetsEmail: "tweet-failed", reason: r.reason });
+  else logger?.info({ bestBetsEmail: "tweet-skipped", reason: r.reason });
+  return { status: r.status, id: r.tweetId };
+}
+
+async function fireBluesky(
+  rendered: { text: string; variant: VariantId; utmCampaign: string },
+  slateDate: string,
+  prisma: PrismaClient,
+  logger: Logger | undefined,
+): Promise<{ status: "sent" | "skipped" | "failed"; uri?: string }> {
+  const r = await postBluesky(rendered.text);
+  await recordSocialPost(prisma, {
+    platform: "bluesky",
+    variant: rendered.variant,
+    slateDate,
+    body: rendered.text,
+    utmCampaign: rendered.utmCampaign,
+    status: r.status,
+    externalId: r.uri,
+    externalUrl: r.uri,
+    errorMsg: r.reason,
+  });
+  if (r.status === "sent")
+    logger?.info({ bestBetsEmail: "bluesky-sent", uri: r.uri, variant: rendered.variant });
+  else if (r.status === "failed")
+    logger?.error({ bestBetsEmail: "bluesky-failed", reason: r.reason });
+  else logger?.info({ bestBetsEmail: "bluesky-skipped", reason: r.reason });
+  return { status: r.status, uri: r.uri };
+}
+
+// --------------------------------------------------------------------
 // SocialPost recorder. Every outbound post (success, fail, skip)
 // writes a row keyed by (platform, slateDate, variant) so the admin
 // tab can render a "what shipped today" + "which variants pulled
 // the most click-throughs" view. Best-effort: a DB write failure
-// here doesn't bubble — the post itself already happened, the log
-// is purely for attribution.
+// here is now LOGGED (was silently swallowed) so missing rows show
+// up somewhere — but it still doesn't bubble, since the platform
+// post already happened.
 // --------------------------------------------------------------------
 
 async function recordSocialPost(
@@ -272,8 +301,14 @@ async function recordSocialPost(
         errorMsg: row.errorMsg ?? null,
       },
     });
-  } catch {
-    /* swallowed — see comment above */
+  } catch (err) {
+    // P2 hygiene fix: don't bubble (the platform post already
+    // happened — attribution is best-effort), but DO emit a warning
+    // line so silent DB-write failures don't accumulate invisibly.
+    // Common cause when this fires: the SocialPost table hasn't
+    // been pushed to prod yet, OR a schema field type drift.
+    // eslint-disable-next-line no-console
+    console.warn("[recordSocialPost] DB write failed:", (err as Error).message);
   }
 }
 
