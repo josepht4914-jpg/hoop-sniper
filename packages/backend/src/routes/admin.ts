@@ -984,7 +984,14 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     // a freshly-rendered reel PNG (still, not mp4 — avoids ffmpeg
     // dependency on preview path). Sends one email with all three
     // variants laid out + the reel attached.
-    const user = await request.requireAuth();
+    //
+    // Recipient = BEST_BETS_RECIPIENT (the operator inbox already
+    // wired up for the daily 14:00 CT cron) rather than the admin
+    // user's Clerk email. Resend's test tier only allows sends to
+    // the account-owner address; until you verify a domain at
+    // resend.com/domains, the preview lands in your operator inbox
+    // either way.
+    await request.requireAuth();
     const { renderVariant, pickVariantForDate } = await import(
       "../services/social/variants"
     );
@@ -995,6 +1002,9 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       "../services/social/reelRenderer"
     );
     const { sendEmail } = await import("../services/social/emailClient");
+    const { BEST_BETS_RECIPIENT } = await import(
+      "../services/social/bestBetsEmail"
+    );
 
     const now = new Date();
     const result = await computeBestBets(prisma);
@@ -1060,7 +1070,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
 
     try {
       const sent = await sendEmail({
-        to: user.email,
+        to: BEST_BETS_RECIPIENT,
         subject,
         html,
         text,
@@ -1068,7 +1078,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       });
       return {
         data: {
-          sentTo: user.email,
+          sentTo: BEST_BETS_RECIPIENT,
           emailId: sent.id,
           variantsRendered: variants.length,
           reelAttached: reelPng !== null,

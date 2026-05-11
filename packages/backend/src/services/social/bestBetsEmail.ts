@@ -28,9 +28,13 @@ import { generateRedditDrafts } from "./redditDrafts";
 import { runDailyReelPipeline } from "./dailyReel";
 import { renderVariant, type VariantId } from "./variants";
 
-// Hardcoded inbox per spec. Pull this out of code and into env if/when
-// the destination needs to vary.
-const BEST_BETS_RECIPIENT = "jtsai9119@gmail.com";
+// Default operator inbox. Overridable via BEST_BETS_RECIPIENT env so a
+// staging deploy can redirect to a different address without code change.
+// Exported so the social-preview admin endpoint can reuse it — the
+// preview path needs to land in a Resend-owned inbox until we verify
+// a domain, and this is the address registered on the Resend account.
+export const BEST_BETS_RECIPIENT =
+  process.env.BEST_BETS_RECIPIENT ?? "jtsai9119@gmail.com";
 
 // Branding accents for the HTML email. Cyan matches the LFG accent on
 // the frontend (`var(--accent)` resolves to a cyan in the dark theme).
