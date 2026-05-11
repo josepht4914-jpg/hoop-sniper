@@ -1,28 +1,36 @@
-// Daily reel pipeline orchestrator. Glues together:
-//   1. computeBestBets   → pick hero + supporting picks
-//   2. renderReelFrame   → 1080×1920 PNG
-//   3. encodeReelMp4     → 6-second mp4 with Ken Burns motion
-//   4. host as /reels/X  → publicly-accessible URL for Meta to pull
-//   5. uploadYouTubeShort
-//   6. uploadInstagramReel  (sits at status=skipped until Meta approves)
-//   7. uploadThreadsVideo   (same)
+// Daily reel + carousel pipeline. Produces THREE outputs from the
+// same set of picks, fired in parallel where possible:
 //
-// Called from the daily 14:00 CT cron in bestBetsEmail.ts, behind
-// the ENABLE_VIDEO_PIPELINE feature flag so a broken render or a
-// missing ffmpeg binary doesn't take down the email path.
+//   1. Multi-scene mp4 reel (1080×1920, ~15s, 4-5 scenes with
+//      crossfade transitions). Uploaded to YouTube Shorts, Instagram
+//      Reels, and Threads.
+//   2. IG carousel (1080×1080 square slides — same content as the
+//      reel scenes, but as a still-image slideshow). Uploaded to
+//      Instagram feed as a CAROUSEL_ALBUM.
+//   3. Square PNGs for Twitter + Bluesky multi-image posts (re-uses
+//      the carousel slides since they're already 1080×1080).
+//
+// Called from the daily 14:00 CT cron in bestBetsEmail.ts, gated by
+// ENABLE_VIDEO_PIPELINE=true so resvg + ffmpeg are only exercised
+// when explicitly opted in.
 
 import type { PrismaClient } from "@prisma/client";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { computeBestBets, type BestBet } from "../bestBets/computeBestBets";
-import { renderReelFrame, renderGameReelFrame } from "./reelRenderer";
-import { encodeReelMp4 } from "./reelEncoder";
+import { buildStoryboard } from "./reelStoryboard";
+import { renderScene, renderSceneSquare } from "./reelMultiFrame";
+import { encodeMultiSceneMp4 } from "./reelEncoder";
 import { uploadYouTubeShort } from "./youtubeClient";
-import { uploadInstagramReel, uploadThreadsVideo } from "./metaGraphClient";
+import {
+  uploadInstagramReel,
+  uploadInstagramCarousel,
+  uploadThreadsVideo,
+} from "./metaGraphClient";
 
 const REEL_HOST_DIR = path.join(tmpdir(), "propedge-reels");
-const REEL_TTL_MS = 60 * 60 * 1000; // 1 hour — long enough for IG transcode
+const REEL_TTL_MS = 60 * 60 * 1000; // 1h — long enough for IG transcode
 
 interface Logger {
   info: (...a: unknown[]) => void;
@@ -32,35 +40,42 @@ interface Logger {
 export interface DailyReelResult {
   status: "sent" | "skipped" | "failed";
   reelFilename?: string;
+  carouselFilenames?: string[];
+  // Captioned image buffers for Twitter/Bluesky multi-image posts.
+  // Not transferred over the network — the caller pulls them and
+  // passes to postTweetWithImages / postBlueskyWithImages.
+  // (NOT serialized in the JSON response — see returnedAssetBuffers
+  // below for the actual return shape.)
   youtubeStatus?: "sent" | "skipped" | "failed";
   youtubeUrl?: string;
-  instagramStatus?: "sent" | "skipped" | "failed";
-  instagramUrl?: string;
+  instagramReelStatus?: "sent" | "skipped" | "failed";
+  instagramReelUrl?: string;
+  instagramCarouselStatus?: "sent" | "skipped" | "failed";
+  instagramCarouselUrl?: string;
   threadsStatus?: "sent" | "skipped" | "failed";
   reason?: string;
+  // Square PNG buffers (one per slide) so the caller can attach them
+  // to Twitter / Bluesky image posts. Truncated to the first 4 since
+  // both platforms cap at 4 images per post.
+  squareImageBuffers?: Buffer[];
 }
 
 export async function runDailyReelPipeline(
   prisma: PrismaClient,
-  opts: { now?: Date; logger?: Logger } = {},
+  opts: { now?: Date; logger?: Logger; force?: boolean } = {},
 ): Promise<DailyReelResult> {
-  if (process.env.ENABLE_VIDEO_PIPELINE !== "true") {
+  // Two ways to enable: env flag (default cron path) or force flag
+  // (admin "fire now" path). Force bypass lets us test the pipeline
+  // on demand from the admin tab.
+  if (!opts.force && process.env.ENABLE_VIDEO_PIPELINE !== "true") {
     return { status: "skipped", reason: "ENABLE_VIDEO_PIPELINE not set" };
   }
   const now = opts.now ?? new Date();
   const logger = opts.logger;
   const slate = ymdInCentral(now);
-  const dateLabel = new Intl.DateTimeFormat("en-US", {
-    timeZone: "America/Chicago",
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-  })
-    .format(now)
-    .toUpperCase();
 
   try {
-    // 1. Compute tonight's picks.
+    // 1. Compute tonight's picks + build storyboard.
     const result = await computeBestBets(prisma);
     const heroes = result.data;
     const gameBets = result.gameBets;
@@ -68,90 +83,118 @@ export async function runDailyReelPipeline(
       logger?.info({ dailyReel: "skipped", reason: "no picks today" });
       return { status: "skipped", reason: "no picks today" };
     }
+    const storyboard = buildStoryboard({
+      top: heroes,
+      gameBets,
+      now,
+    });
 
-    // 2. Render the keyframe. Player props are preferred (more
-    // visually striking — single name centered). Fall back to a
-    // game-line reel if no player picks crossed the bar.
-    let png: Buffer;
-    let caption: string;
-    if (heroes.length > 0) {
-      png = await renderReelFrame({
-        hero: heroes[0],
-        supporting: heroes.slice(1, 3),
-        dateLabel,
-      });
-      caption = buildPlayerCaption(heroes);
-    } else {
-      png = await renderGameReelFrame({
-        hero: gameBets[0],
-        supporting: gameBets.slice(1, 3),
-        dateLabel,
-      });
-      caption = `Tonight's biggest model edge on the slate. Full breakdown: propedge.app/best-bets`;
-    }
+    // 2. Render each scene as 1080×1920 PNG (for reel) + 1080×1080
+    // PNG (for carousel/image attachments). Render in parallel since
+    // each is an independent resvg invocation.
+    const [verticalPngs, squarePngs] = await Promise.all([
+      Promise.all(storyboard.scenes.map((s) => renderScene(s))),
+      Promise.all(storyboard.scenes.map((s) => renderSceneSquare(s))),
+    ]);
 
-    // 3. Encode the mp4 with Ken Burns motion.
-    const { mp4Path } = await encodeReelMp4({
-      pngBuffer: png,
+    // 3. Encode the multi-scene mp4.
+    const { mp4Path } = await encodeMultiSceneMp4({
+      scenes: verticalPngs.map((png, i) => ({
+        png,
+        durationSec: storyboard.durations[i],
+      })),
       filenamePrefix: `propedge-${slate}`,
     });
 
-    // 4. Move the mp4 to the public hosting dir under a stable
-    // name so the URL we hand to Meta is predictable. Don't delete
-    // the source file's siblings — encodeReelMp4 owns its own
-    // PNG/MP4 lifecycle.
+    // 4. Host the mp4 + carousel slides at /reels/<filename> so
+    // Meta's transcode pipeline can pull them by URL.
     await fs.mkdir(REEL_HOST_DIR, { recursive: true });
     const reelFilename = `${slate}.mp4`;
-    const hostedPath = path.join(REEL_HOST_DIR, reelFilename);
-    await fs.copyFile(mp4Path, hostedPath);
-    const publicUrl = `${publicApiBase()}/reels/${reelFilename}`;
+    const hostedMp4 = path.join(REEL_HOST_DIR, reelFilename);
+    await fs.copyFile(mp4Path, hostedMp4);
 
-    // 5. Upload to YouTube Shorts (no review needed, runs today).
-    const ytTitle = heroes.length > 0
-      ? `${heroes[0].playerName} ${heroes[0].side.toUpperCase()} ${heroes[0].bookLine.toFixed(1)} — NBA model pick ${dateLabel} #Shorts`
-      : `NBA model picks ${dateLabel} #Shorts`;
-    const ytDescription = `${caption}\n\nFull breakdown + nightly model picks: https://propedge.app/best-bets\n\n#NBA #NBAPicks #NBAProps #PropBets #Shorts`;
-    const yt = await uploadYouTubeShort({
-      videoPath: hostedPath,
-      title: ytTitle,
-      description: ytDescription,
-      tags: ["NBA", "NBA Picks", "NBA Props", "Prop Bets", "Sports Betting", "Shorts"],
-    });
-    if (yt.status === "sent") logger?.info({ dailyReel: "youtube-sent", url: yt.url });
-    else if (yt.status === "failed") logger?.error({ dailyReel: "youtube-failed", reason: yt.reason });
-    else logger?.info({ dailyReel: "youtube-skipped", reason: yt.reason });
+    const carouselFilenames: string[] = [];
+    const carouselUrls: string[] = [];
+    for (let i = 0; i < squarePngs.length; i++) {
+      const fn = `${slate}-slide-${i + 1}.png`;
+      await fs.writeFile(path.join(REEL_HOST_DIR, fn), squarePngs[i]);
+      carouselFilenames.push(fn);
+      carouselUrls.push(`${publicApiBase()}/reels/${fn}`);
+    }
+    const publicMp4Url = `${publicApiBase()}/${reelFilename.startsWith("/") ? reelFilename.slice(1) : `reels/${reelFilename}`}`;
 
-    // 6. Upload to Instagram Reels (gated by Meta App Review).
-    const ig = await uploadInstagramReel({
-      videoUrl: publicUrl,
-      caption,
-    });
-    if (ig.status === "sent") logger?.info({ dailyReel: "ig-sent", url: ig.url });
-    else if (ig.status === "failed") logger?.error({ dailyReel: "ig-failed", reason: ig.reason });
-    else logger?.info({ dailyReel: "ig-skipped", reason: ig.reason });
+    // 5. Build the caption used across all platforms.
+    const caption = buildCaption(heroes, gameBets);
 
-    // 7. Upload to Threads (gated by Meta App Review).
-    const threads = await uploadThreadsVideo({
-      videoUrl: publicUrl,
-      caption,
-    });
-    if (threads.status === "sent") logger?.info({ dailyReel: "threads-sent" });
-    else if (threads.status === "failed") logger?.error({ dailyReel: "threads-failed", reason: threads.reason });
-    else logger?.info({ dailyReel: "threads-skipped", reason: threads.reason });
+    // 6. Upload to all platforms in PARALLEL — each is independent
+    // and platform failures are contained to their own status field.
+    // YouTube Shorts gets the mp4. Instagram gets BOTH the Reels mp4
+    // (one post) AND the carousel (a separate post). Threads gets
+    // the mp4.
+    const [yt, igReel, igCarousel, threads] = await Promise.allSettled([
+      uploadYouTubeShort({
+        videoPath: hostedMp4,
+        title: buildYoutubeTitle(heroes, now),
+        description: `${caption}\n\n#NBA #NBAPicks #NBAProps #PropBets #Shorts`,
+        tags: ["NBA", "NBA Picks", "NBA Props", "Prop Bets", "Sports Betting", "Shorts"],
+      }),
+      uploadInstagramReel({
+        videoUrl: publicMp4Url,
+        caption,
+      }),
+      uploadInstagramCarousel({
+        imageUrls: carouselUrls,
+        caption,
+      }),
+      uploadThreadsVideo({
+        videoUrl: publicMp4Url,
+        caption,
+      }),
+    ]);
 
-    // 8. Schedule cleanup of the hosted mp4. Files persist 1h —
-    // long enough for any slow IG transcode, then GC'd to keep
-    // disk usage flat.
-    scheduleDeletion(hostedPath);
+    // 7. Schedule cleanup of the hosted files.
+    scheduleDeletion(hostedMp4);
+    for (const fn of carouselFilenames) {
+      scheduleDeletion(path.join(REEL_HOST_DIR, fn));
+    }
+
+    // Pull out statuses + log each.
+    const ytRes =
+      yt.status === "fulfilled"
+        ? yt.value
+        : { status: "failed" as const, reason: (yt.reason as Error)?.message };
+    const igReelRes =
+      igReel.status === "fulfilled"
+        ? igReel.value
+        : { status: "failed" as const, reason: (igReel.reason as Error)?.message };
+    const igCarRes =
+      igCarousel.status === "fulfilled"
+        ? igCarousel.value
+        : { status: "failed" as const, reason: (igCarousel.reason as Error)?.message };
+    const threadsRes =
+      threads.status === "fulfilled"
+        ? threads.value
+        : { status: "failed" as const, reason: (threads.reason as Error)?.message };
+
+    logger?.info({ dailyReel: "youtube", ...ytRes });
+    logger?.info({ dailyReel: "ig-reel", ...igReelRes });
+    logger?.info({ dailyReel: "ig-carousel", ...igCarRes });
+    logger?.info({ dailyReel: "threads", ...threadsRes });
 
     return {
       status: "sent",
       reelFilename,
-      youtubeStatus: yt.status,
-      youtubeUrl: yt.url,
-      instagramStatus: ig.status,
-      instagramUrl: ig.url,
-      threadsStatus: threads.status,
+      carouselFilenames,
+      youtubeStatus: ytRes.status,
+      youtubeUrl: ytRes.status === "sent" ? ("url" in ytRes ? ytRes.url : undefined) : undefined,
+      instagramReelStatus: igReelRes.status,
+      instagramReelUrl: igReelRes.status === "sent" ? ("url" in igReelRes ? igReelRes.url : undefined) : undefined,
+      instagramCarouselStatus: igCarRes.status,
+      instagramCarouselUrl: igCarRes.status === "sent" ? ("url" in igCarRes ? igCarRes.url : undefined) : undefined,
+      threadsStatus: threadsRes.status,
+      // Cap to 4 images so X / Bluesky can use them directly without
+      // worrying about platform limits at call time.
+      squareImageBuffers: squarePngs.slice(0, 4),
     };
   } catch (err) {
     logger?.error({ dailyReel: "pipeline-error", err: (err as Error).message });
@@ -159,8 +202,51 @@ export async function runDailyReelPipeline(
   }
 }
 
-// Schedule a file for deletion after the TTL. setTimeout unref'd so
-// it doesn't keep the process alive at shutdown.
+function buildCaption(heroes: BestBet[], _gameBets: unknown[]): string {
+  const STAT_UNIT: Record<string, string> = {
+    points: "PTS",
+    rebounds: "REB",
+    assists: "AST",
+    threes: "3PM",
+    pra: "PRA",
+  };
+  const lines: string[] = ["Tonight's PropEdge model picks:", ""];
+  for (const h of heroes.slice(0, 3)) {
+    const unit = STAT_UNIT[h.stat] ?? h.stat.toUpperCase();
+    lines.push(
+      `• ${h.playerName} ${h.side.toUpperCase()} ${h.bookLine.toFixed(1)} ${unit} (model ${h.modelMid.toFixed(1)}, edge ${h.edge >= 0 ? "+" : ""}${h.edge.toFixed(1)})`,
+    );
+  }
+  lines.push("");
+  lines.push("Full breakdown + factor stack: propedge.app/best-bets");
+  lines.push("");
+  lines.push("#NBA #NBAPicks #NBAProps #PropBets #Reels");
+  return lines.join("\n");
+}
+
+function buildYoutubeTitle(heroes: BestBet[], now: Date): string {
+  const dateLabel = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Chicago",
+    month: "short",
+    day: "numeric",
+  })
+    .format(now)
+    .toUpperCase();
+  if (heroes.length === 0) {
+    return `NBA model picks ${dateLabel} #Shorts`;
+  }
+  const top = heroes[0];
+  const STAT_UNIT: Record<string, string> = {
+    points: "PTS",
+    rebounds: "REB",
+    assists: "AST",
+    threes: "3PM",
+    pra: "PRA",
+  };
+  const unit = STAT_UNIT[top.stat] ?? top.stat;
+  return `${top.playerName} ${top.side.toUpperCase()} ${top.bookLine.toFixed(1)} ${unit} — NBA model pick ${dateLabel} #Shorts`;
+}
+
 function scheduleDeletion(filePath: string): void {
   const t = setTimeout(() => {
     void fs.unlink(filePath).catch(() => undefined);
@@ -169,9 +255,6 @@ function scheduleDeletion(filePath: string): void {
 }
 
 function publicApiBase(): string {
-  // Where Meta can reach this backend. In prod this is
-  // https://api.propedge.app. Falls back to PUBLIC_API_BASE env var
-  // for staging deploys.
   const fromEnv = process.env.PUBLIC_API_BASE;
   if (fromEnv) return fromEnv.replace(/\/$/, "");
   return "https://api.propedge.app";
@@ -184,32 +267,4 @@ function ymdInCentral(date: Date): string {
     month: "2-digit",
     day: "2-digit",
   }).format(date);
-}
-
-function buildPlayerCaption(heroes: BestBet[]): string {
-  // Short caption with 3 picks + hashtags. Cap at 2200 chars (IG
-  // limit) — each line is one pick, so we're safely under.
-  const lines: string[] = ["Tonight's PropEdge model picks:", ""];
-  for (const h of heroes.slice(0, 3)) {
-    const unit =
-      h.stat === "points"
-        ? "PTS"
-        : h.stat === "rebounds"
-          ? "REB"
-          : h.stat === "assists"
-            ? "AST"
-            : h.stat === "threes"
-              ? "3PM"
-              : h.stat === "pra"
-                ? "PRA"
-                : h.stat.toUpperCase();
-    lines.push(
-      `• ${h.playerName} ${h.side.toUpperCase()} ${h.bookLine.toFixed(1)} ${unit} (model ${h.modelMid.toFixed(1)}, edge ${h.edge >= 0 ? "+" : ""}${h.edge.toFixed(1)})`,
-    );
-  }
-  lines.push("");
-  lines.push("Full breakdown + factor stack: propedge.app/best-bets");
-  lines.push("");
-  lines.push("#NBA #NBAPicks #NBAProps #PropBets #Reels");
-  return lines.join("\n");
 }

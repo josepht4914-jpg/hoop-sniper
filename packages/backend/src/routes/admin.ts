@@ -1090,6 +1090,63 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     }
   });
 
+  // Test-fire the entire daily social pipeline NOW (don't wait for
+  // 14:00 CT). Calls fireBestBetsEmail with `force: true` on the
+  // video sub-pipeline so the reel + carousel are generated even if
+  // ENABLE_VIDEO_PIPELINE isn't set. Returns the SocialPost rows +
+  // platform statuses so you can immediately see what went where.
+  app.post("/social-fire-now", async (request, reply) => {
+    await request.requireAuth();
+    const { runDailyReelPipeline } = await import(
+      "../services/social/dailyReel"
+    );
+
+    // Run JUST the video/carousel pipeline (the cron's first step
+    // for visual content). We avoid running the email path here
+    // because re-sending the daily email on demand isn't desired —
+    // the admin tab already has a separate /social-preview/send
+    // endpoint for the email preview specifically.
+    try {
+      const result = await runDailyReelPipeline(prisma, { force: true });
+      return {
+        data: {
+          status: result.status,
+          reelFilename: result.reelFilename,
+          carouselSlides: result.carouselFilenames?.length ?? 0,
+          youtube: {
+            status: result.youtubeStatus,
+            url: result.youtubeUrl,
+          },
+          instagramReel: {
+            status: result.instagramReelStatus,
+            url: result.instagramReelUrl,
+          },
+          instagramCarousel: {
+            status: result.instagramCarouselStatus,
+            url: result.instagramCarouselUrl,
+          },
+          threads: {
+            status: result.threadsStatus,
+          },
+          reason: result.reason,
+          // Direct URLs for previewing the generated assets BEFORE
+          // they're auto-deleted (1h TTL).
+          previewUrls: result.reelFilename
+            ? {
+                reelMp4: `${publicApiBaseLocal()}/reels/${result.reelFilename}`,
+                carouselSlides: result.carouselFilenames?.map(
+                  (fn) => `${publicApiBaseLocal()}/reels/${fn}`,
+                ),
+              }
+            : null,
+        },
+      };
+    } catch (err) {
+      reply.code(500);
+      return { error: `pipeline failed: ${(err as Error).message}` };
+    }
+  });
+
   app.post<{ Params: { id: string } }>(
     "/reddit-drafts/:id/post",
     async (request, reply) => {
@@ -1259,6 +1316,16 @@ function buildMoneylineRow(
 
 function round1(n: number): number {
   return Math.round(n * 10) / 10;
+}
+
+// Base URL of the deployed backend, used to build preview URLs for
+// the admin "fire now" endpoint's asset links. Falls back to the
+// known prod hostname; in staging/dev set PUBLIC_API_BASE on the
+// App Service config.
+function publicApiBaseLocal(): string {
+  const fromEnv = process.env.PUBLIC_API_BASE;
+  if (fromEnv) return fromEnv.replace(/\/$/, "");
+  return "https://api.propedge.app";
 }
 
 // ----------------------------------------------------------------------------

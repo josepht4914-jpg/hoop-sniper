@@ -24,6 +24,8 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { fetchWithTimeout } from "./httpUtils";
 
+const MEDIA_UPLOAD = "https://upload.twitter.com/1.1/media/upload.json";
+
 const TWEETS_ENDPOINT = "https://api.twitter.com/2/tweets";
 const MAX_TWEET_LEN = 280;
 
@@ -86,6 +88,113 @@ export async function postTweet(text: string): Promise<PostTweetResult> {
       return {
         status: "failed",
         reason: `twitter ${res.status}: ${errText.slice(0, 300)}`,
+      };
+    }
+    const json = (await res.json()) as { data?: { id?: string } };
+    return { status: "sent", tweetId: json.data?.id };
+  } catch (err) {
+    return { status: "failed", reason: (err as Error).message };
+  }
+}
+
+// Upload an image to Twitter and return the media_id. Used by
+// postTweetWithImages to attach images. v1.1 upload API (still the
+// only path for media). multipart/form-data with the binary as the
+// `media` field. OAuth 1.0a signature on the URL, no query params.
+export async function uploadTwitterImage(
+  imageBuffer: Buffer,
+  config: TwitterConfig,
+): Promise<{ mediaId: string }> {
+  const boundary = `--bnd-${randomBytes(8).toString("hex")}`;
+  // Build a multipart body. v1.1 expects field name `media` and
+  // raw binary; we wrap it in form-data manually since fetch's
+  // FormData isn't ideal for Buffer payloads in Node 20.
+  const head = Buffer.from(
+    `--${boundary}\r\n` +
+      `Content-Disposition: form-data; name="media"\r\n` +
+      `Content-Type: image/png\r\n\r\n`,
+    "utf8",
+  );
+  const tail = Buffer.from(`\r\n--${boundary}--\r\n`, "utf8");
+  const body = Buffer.concat([head, imageBuffer, tail]);
+
+  const auth = buildOAuth1Header({
+    method: "POST",
+    url: MEDIA_UPLOAD,
+    params: {},
+    config,
+  });
+
+  const res = await fetchWithTimeout(MEDIA_UPLOAD, {
+    method: "POST",
+    timeoutMs: 30_000, // image upload can be a touch slower
+    headers: {
+      Authorization: auth,
+      "Content-Type": `multipart/form-data; boundary=${boundary}`,
+      "Content-Length": String(body.length),
+    },
+    body,
+  });
+  if (!res.ok) {
+    const t = await res.text().catch(() => "");
+    throw new Error(`twitter media upload ${res.status}: ${t.slice(0, 200)}`);
+  }
+  const json = (await res.json()) as { media_id_string?: string };
+  if (!json.media_id_string) {
+    throw new Error("twitter media upload: no media_id_string");
+  }
+  return { mediaId: json.media_id_string };
+}
+
+// Post a tweet with up to 4 images. v2 endpoint accepts a media
+// object with `media_ids` array — same v1.1 media_ids work here.
+export async function postTweetWithImages(
+  text: string,
+  images: Buffer[],
+): Promise<PostTweetResult> {
+  const config = loadTwitterConfig();
+  if (!config) return { status: "skipped", reason: "twitter not configured" };
+  if (images.length === 0) return postTweet(text);
+  if (images.length > 4) {
+    return {
+      status: "failed",
+      reason: `twitter accepts max 4 images per tweet (got ${images.length})`,
+    };
+  }
+
+  const body =
+    text.length > MAX_TWEET_LEN ? text.slice(0, MAX_TWEET_LEN - 1) + "…" : text;
+
+  try {
+    const mediaIds: string[] = [];
+    for (const img of images) {
+      const { mediaId } = await uploadTwitterImage(img, config);
+      mediaIds.push(mediaId);
+    }
+
+    const auth = buildOAuth1Header({
+      method: "POST",
+      url: TWEETS_ENDPOINT,
+      params: {},
+      config,
+    });
+
+    const res = await fetchWithTimeout(TWEETS_ENDPOINT, {
+      method: "POST",
+      headers: {
+        Authorization: auth,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        text: body,
+        media: { media_ids: mediaIds },
+      }),
+    });
+    if (!res.ok) {
+      const t = await res.text().catch(() => "");
+      return {
+        status: "failed",
+        reason: `twitter ${res.status}: ${t.slice(0, 300)}`,
       };
     }
     const json = (await res.json()) as { data?: { id?: string } };
