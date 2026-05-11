@@ -3,9 +3,13 @@
 //   2. Signed in, no access → render upsell (re-enter checkout)
 //   3. Signed in, has access → render the actual app
 //
-// `Has access` = subscription status is `trialing` or `active` per the
+// `Has access` = subscription status is `active` per the
 // /api/billing/subscription endpoint. We poll that on mount and after
 // returning from Stripe Checkout (success URL has ?session_id).
+// May 2026: removed trial path — flat $14.99/mo pricing, no
+// `trialing` status path. `trialEndsAt` field kept on SubscriptionState
+// for back-compat with any cached responses from before the cutover,
+// but it should always be null going forward.
 
 import { ReactNode, useEffect, useRef, useState } from "react";
 import { useAuth } from "@clerk/clerk-react";
@@ -18,11 +22,9 @@ interface SubscriptionState {
   trialEndsAt: string | null;
   currentPeriodEnd: string | null;
   // True if the user has ever had a Stripe subscription (current or
-  // past). Drives the paywall copy + button label so returning
-  // customers see "Subscribe — $7.99/mo" instead of "Start 3-day
-  // free trial" — backend won't grant them another trial anyway,
-  // and showing the trial CTA used to surface as "checkout session
-  // failed" when Stripe rejected the duplicate-trial request.
+  // past). Previously drove a separate "Your free trial is up" CTA;
+  // post May-2026 pricing flip it's still surfaced by the backend
+  // but the paywall copy no longer branches on it.
   hadSubscription: boolean;
 }
 
@@ -314,31 +316,22 @@ function PaywallScreen({
     }
   }
 
-  // Three branches based on subscription state. The critical one is
-  // `hadSubscription` — if the user has EVER had a Stripe subscription
-  // (current or past, including a cancelled trial), the backend won't
-  // grant another 3-day trial. Showing the trial CTA in that case used
-  // to throw "checkout session failed" when Stripe rejected the
-  // duplicate-trial request. Now we render a "Subscribe — $7.99/mo"
-  // button directly for returning customers.
-  const isReturning = subscription?.hadSubscription === true;
+  // Two branches based on subscription state. May 2026: removed the
+  // 3-day free trial path entirely and flipped pricing to flat
+  // $14.99/mo. `hadSubscription` no longer changes the CTA — every
+  // unauthed paywall now reads the same "Subscribe — $14.99/mo".
+  // (Old code had a separate "Your free trial is up" branch for
+  // returning customers; with no trial there's no asymmetry to
+  // surface.)
   const headlineText =
     subscription?.status === "past_due"
       ? "Update your payment method"
-      : isReturning
-        ? "Your free trial is up"
-        : "Start your 3-day free trial";
+      : "Subscribe to PropEdge";
   const bodyText =
     subscription?.status === "past_due"
       ? "Your last payment didn't go through. Update your card to keep getting picks."
-      : isReturning
-        ? "Your 3-day free trial has ended. Subscribe for $7.99/month to keep accessing today's Best Bets and projections. Cancel anytime in one click."
-        : "3 days of free access starts as soon as you check out. We collect a card so billing is seamless after — cancel during the trial and you pay $0.";
-  const buttonText = loading
-    ? "Loading…"
-    : isReturning
-      ? "Subscribe — $7.99/mo"
-      : "Start 3-day free trial · $7.99/mo after";
+      : "$14.99/month gets you tonight's Best Bets, full factor breakdowns, and the matchup explorer. Cancel anytime in one click — no contract, no off-season obligation.";
+  const buttonText = loading ? "Loading…" : "Subscribe — $14.99/mo";
 
   return (
     <div className="lfg-paywall">

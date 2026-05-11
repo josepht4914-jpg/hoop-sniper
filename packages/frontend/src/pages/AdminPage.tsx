@@ -1,6 +1,10 @@
 import { useEffect, useState } from "react";
 import { useAuth } from "@clerk/clerk-react";
 import { DocumentHead } from "../components/DocumentHead";
+// Self-calibration / drift panel. Previously rendered on the public
+// Dashboard + per-game matchup pages; May 2026 moved here so operator
+// diagnostic copy stays out of the user-facing GUI.
+import { ModelAccuracyPanel } from "./UpcomingGamesPage";
 
 // Cross-origin API base. In production VITE_API_URL points at the Azure
 // App Service backend; locally it's unset and we fall back to "" so the
@@ -368,6 +372,16 @@ export function AdminPage() {
           {refreshMsg}
         </div>
       )}
+
+      {/* Self-calibration / model accuracy panel. Lives ONLY on the admin
+          tab now — used to render on the public Dashboard and on the
+          per-game matchup page. Shows rolling Brier, MAE, win-rate, and
+          the per-feature context slopes the model is currently applying
+          to its raw projections. */}
+      <section style={{ marginBottom: 16 }}>
+        <ModelAccuracyPanel />
+      </section>
+
       {error && (
         <div
           className="lfg-error-banner"

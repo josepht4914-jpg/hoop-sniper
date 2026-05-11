@@ -4,7 +4,7 @@
 //
 // Flow:
 //   1. Visitor lands here (always — even returning users with sessions)
-//   2. Clicks "Start Free Trial" → SignUpButton (Clerk modal). The
+//   2. Clicks "Subscribe — $14.99/mo" → SignUpButton (Clerk modal). The
 //      button uses `forceRedirectUrl="/?signup=1"` so we know the
 //      user just signed up vs. landed with a stale session.
 //   3. After Clerk creates account + redirects back, the post-signup
@@ -192,7 +192,7 @@ export function LandingPage() {
       // network failure so the user knows whether to wait or retry.
       const msg =
         e.name === "AbortError"
-          ? "The server is taking too long to respond. Wait 20-30s and click Start free trial again."
+          ? "The server is taking too long to respond. Wait 20-30s and click Subscribe again."
           : `Couldn't reach the API: ${e.message}`;
       // eslint-disable-next-line no-console
       console.warn("[checkout] network/JS error:", err);
@@ -227,7 +227,7 @@ export function LandingPage() {
           <p>
             {postSignupStatus === "checking"
               ? "Verifying your session and checking subscription status."
-              : "Redirecting to Stripe to start your 3-day free trial."}
+              : "Redirecting to Stripe to set up your subscription."}
           </p>
           <div className="lfg-onboarding-spinner" />
         </div>
@@ -283,7 +283,10 @@ export function LandingPage() {
 // SECTIONS
 // ──────────────────────────────────────────────────────────────────────
 
-// Shared "Start 3-day free trial" CTA used in Hero / Pricing / FinalCTA.
+// Shared "Subscribe — $14.99/mo" CTA used in Hero / Pricing / FinalCTA.
+// May 2026: pricing changed from $7.99/mo with 3-day free trial → flat
+// $14.99/mo, no trial. Component kept the PrimaryTrialCta name for now
+// to minimize diff surface; rename in a follow-up if needed.
 // Branches on auth state:
 //   - Signed-out: opens Clerk SignUp modal → /?signup=1 (post-signup
 //     useEffect on LandingPage triggers the checkout flow).
@@ -303,7 +306,7 @@ function PrimaryTrialCta({
   const navigate = useNavigate();
   const inner = (
     <>
-      Start 3-day free trial
+      Subscribe — $14.99/mo
       {arrow && (
         <span className="lp-cta-arrow" aria-hidden>
           →
@@ -355,8 +358,7 @@ function NavBar() {
               /dashboard lets AuthGate decide what to show:
                 · admin email → actual dashboard (admin bypass)
                 · paying user → actual dashboard
-                · trial-ended → "Your free trial is up" paywall
-                · never subscribed → "Start your 3-day free trial" paywall */}
+                · never subscribed → "Subscribe — $14.99/mo" paywall */}
         {isSignedIn ? (
           <button
             className="lp-cta-pill"
@@ -374,7 +376,7 @@ function NavBar() {
             </SignInButton>
             <SignUpButton mode="modal" forceRedirectUrl="/?signup=1">
               <button className="lp-cta-pill" type="button">
-                Start free trial
+                Subscribe — $14.99/mo
               </button>
             </SignUpButton>
           </>
@@ -407,7 +409,7 @@ function Hero() {
         </div>
         <div className="lp-trust-row">
           <span className="lp-trust-item">
-            <Check /> $0 charged for 3 days
+            <Check /> $14.99/month flat
           </span>
           <span className="lp-trust-item">
             <Check /> Cancel in one click
@@ -510,7 +512,7 @@ function SamplePickCard() {
 //     refresh, before books typically move).
 //   - "22" matches the documented count of distinct factor labels
 //     emitted by matchupAnalyzer (see HARD_ZERO_LABELS + active set).
-//   - "$8" rounds the actual $7.99/mo price; long-form is in the
+//   - "$15" rounds the actual $14.99/mo price; long-form is in the
 //     Pricing section below.
 //
 // What we removed and why:
@@ -529,7 +531,7 @@ function ProofBar() {
       label: "Numbered factors so you see why before you bet.",
     },
     {
-      value: "$8",
+      value: "$15",
       label: "Not $99 like the Discord. Math instead of vibes.",
     },
     {
@@ -845,7 +847,7 @@ function Pricing({ onPrimaryCtaClick }: { onPrimaryCtaClick: () => void }) {
         </div>
         <div className="lp-price-amount">
           <span className="lp-price-currency">$</span>
-          <span className="lp-price-num">7</span>
+          <span className="lp-price-num">14</span>
           <span className="lp-price-cents">.99</span>
           <span className="lp-price-period">/ month</span>
         </div>
@@ -858,9 +860,9 @@ function Pricing({ onPrimaryCtaClick }: { onPrimaryCtaClick: () => void }) {
         </ul>
         <PrimaryTrialCta className="lp-cta-primary lp-cta-block" />
         <p className="lp-price-note">
-          We collect a card to start the trial so the experience doesn&apos;t
-          break on day 4. Cancel inside 3 days and you pay $0. After that,
-          it&apos;s $7.99/month, cancel anytime in one click.
+          $14.99/month, cancel anytime in one click from your account
+          settings. No long-term contract, no hidden fees, no off-season
+          obligation.
         </p>
         <button
           onClick={onPrimaryCtaClick}
@@ -891,7 +893,7 @@ function FAQ() {
     },
     {
       q: "Can I really cancel anytime?",
-      a: "Yes. One click in your account settings. If you cancel during the 3-day trial, you pay $0. Cancel anytime after and access continues until the end of your billing month.",
+      a: "Yes. One click in your account settings. Access continues until the end of the billing month you cancel in, then stops — no further charges.",
     },
     {
       q: "Does this work with PrizePicks / DraftKings / FanDuel?",
