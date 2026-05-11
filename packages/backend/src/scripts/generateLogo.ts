@@ -702,6 +702,73 @@ const GREEN = "#10b981"; // Emerald-500 — modern success/growth, not candy-Kel
 // but positioned in the TOP HALF of the canvas with the bottom half left
 // clean. Per user request: for page-header / section-divider use where
 // they want the graph visible up top without the full wordmark stack.
+// Bars-only icon — the primary brand mark when used in contexts that
+// already display "PropEdge" alongside it (favicon next to tab title,
+// og:image next to share card heading, app icon next to home-screen
+// label, social profile pic next to handle). Saying "PROPEDGE" inside
+// the image too is redundant — the icon job is recognition, not
+// labeling.
+//
+// Bars are scaled to fill ~65% of canvas height (vs the top-half variant
+// which sized them for header use with empty space below). Rounded-
+// square mask matches iOS app-icon conventions so the same image works
+// across Android adaptive icons, Discord avatars, and bookmark icons
+// without per-platform redesigns.
+function barsIconVariant(): string {
+  const cx = SIZE / 2;
+  const cy = SIZE / 2;
+  const cornerRadius = SIZE * 0.22; // iOS app-icon corner radius
+  const barWidth = SIZE * 0.09;
+  const barGap = SIZE * 0.025;
+  const groupWidth = barWidth * 5 + barGap * 4;
+  const groupLeft = cx - groupWidth / 2;
+  // Heights for the 5 ascending bars, as fractions of canvas.
+  const heights = [0.22, 0.32, 0.45, 0.58, 0.42];
+  // Baseline (where all bars sit) — slightly below center for visual weight
+  const baseline = cy + SIZE * 0.30;
+
+  const bars = heights
+    .map((h, i) => {
+      const x = groupLeft + i * (barWidth + barGap);
+      const barH = SIZE * h;
+      const y = baseline - barH;
+      // Color emphasis: rising teal-to-cyan progression with a cooler
+      // purple closer at the end (the slight "regression" to purple
+      // visually anchors the composition without flattening the
+      // momentum).
+      const color =
+        i === 0
+          ? "#0e7490" // teal-700
+          : i === 1
+            ? "#0891b2" // cyan-600
+            : i === 2
+              ? "#06b6d4" // cyan-500
+              : i === 3
+                ? "#22d3ee" // cyan-400 (the apex)
+                : "#7c5cff"; // purple — cooler closer
+      const opacity = i === 3 ? 1 : i === 4 ? 0.75 : 0.6 + i * 0.1;
+      return `<rect x="${x}" y="${y}" width="${barWidth}" height="${barH}" fill="${color}" opacity="${opacity}" rx="6"/>`;
+    })
+    .join("\n  ");
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="${SIZE}" height="${SIZE}" viewBox="0 0 ${SIZE} ${SIZE}">
+  <defs>
+    <linearGradient id="iconBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="${BG}"/>
+      <stop offset="100%" stop-color="${BG_GRAD_END}"/>
+    </linearGradient>
+    <radialGradient id="iconGlow" cx="50%" cy="50%" r="55%">
+      <stop offset="0%" stop-color="${ACCENT}" stop-opacity="0.20"/>
+      <stop offset="60%" stop-color="${ACCENT}" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="${SIZE}" height="${SIZE}" rx="${cornerRadius}" fill="url(#iconBg)"/>
+  <circle cx="${cx}" cy="${cy}" r="${SIZE * 0.45}" fill="url(#iconGlow)"/>
+  ${bars}
+</svg>`;
+}
+
 function barsTopHalfVariant(): string {
   const cx = SIZE / 2;
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -924,6 +991,10 @@ async function main(): Promise<void> {
   await renderAndSave(softGreenStairVariant(), "propedge-logo-soft-green.png");
   // Bars-only variant — bars in top half, clean space below (user request)
   await renderAndSave(barsTopHalfVariant(), "propedge-logo-bars-top.png");
+  // Bars-only ICON — bars fill canvas, no wordmark. Primary brand mark
+  // for any context that already shows "PropEdge" text alongside it
+  // (favicon, app icon, social profile pic, og:image).
+  await renderAndSave(barsIconVariant(), "propedge-logo-bars-icon.png");
 
   // ANTI-SLOP family (run first so they appear at top of dir listing)
   await renderAndSave(forwardEdgeVariant(), "propedge-logo-forward-edge.png");
