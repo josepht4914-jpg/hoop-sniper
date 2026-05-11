@@ -698,6 +698,45 @@ function editorialStairVariant(): string {
 // shape while keeping the stairstep stats reference.
 const GREEN = "#10b981"; // Emerald-500 — modern success/growth, not candy-Kelly
 
+// Bars-only variant — same ascending-bar chart as the wordmark variant,
+// but positioned in the TOP HALF of the canvas with the bottom half left
+// clean. Per user request: for page-header / section-divider use where
+// they want the graph visible up top without the full wordmark stack.
+function barsTopHalfVariant(): string {
+  const cx = SIZE / 2;
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="${SIZE}" height="${SIZE}" viewBox="0 0 ${SIZE} ${SIZE}">
+  <defs>
+    <linearGradient id="barsBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="${BG}"/>
+      <stop offset="100%" stop-color="${BG_GRAD_END}"/>
+    </linearGradient>
+    <radialGradient id="barsGlow" cx="50%" cy="40%" r="55%">
+      <stop offset="0%" stop-color="${ACCENT}" stop-opacity="0.18"/>
+      <stop offset="60%" stop-color="${ACCENT}" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="${SIZE}" height="${SIZE}" fill="url(#barsBg)"/>
+  <!-- Glow centered on the upper half where the bars live -->
+  <circle cx="${cx}" cy="${SIZE * 0.30}" r="${SIZE * 0.45}" fill="url(#barsGlow)"/>
+
+  <!-- Ascending bars — same colors and rough proportions as the wordmark
+       variant the user picked, but positioned in the TOP HALF (centered
+       around y = 30% of canvas height). Five bars rising left to right,
+       with the apex (4th) in the brand cyan and a softer 5th bar for
+       visual rhythm. Rounded corners (rx=4) match the wordmark variant's
+       chart aesthetic. -->
+  <g transform="translate(${cx - 220} ${SIZE * 0.08})">
+    <rect x="0"   y="160" width="60" height="80"  fill="${ACCENT}" opacity="0.4" rx="4"/>
+    <rect x="80"  y="120" width="60" height="120" fill="${ACCENT}" opacity="0.6" rx="4"/>
+    <rect x="160" y="70"  width="60" height="170" fill="${ACCENT}" opacity="0.8" rx="4"/>
+    <rect x="240" y="20"  width="60" height="220" fill="${ACCENT}" rx="4"/>
+    <rect x="320" y="80"  width="60" height="160" fill="${ACCENT_SOFT}" opacity="0.7" rx="4"/>
+  </g>
+</svg>`;
+}
+
 function softGreenStairVariant(): string {
   const cornerRadius = SIZE * 0.22; // iOS app-icon radius — soft, not brutalist
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -883,6 +922,8 @@ async function main(): Promise<void> {
   await renderAndSave(editorialDiagonalVariant(), "propedge-logo-editorial-diagonal.png");
   // Softened green variant — less rigid + no wordmark + green
   await renderAndSave(softGreenStairVariant(), "propedge-logo-soft-green.png");
+  // Bars-only variant — bars in top half, clean space below (user request)
+  await renderAndSave(barsTopHalfVariant(), "propedge-logo-bars-top.png");
 
   // ANTI-SLOP family (run first so they appear at top of dir listing)
   await renderAndSave(forwardEdgeVariant(), "propedge-logo-forward-edge.png");
