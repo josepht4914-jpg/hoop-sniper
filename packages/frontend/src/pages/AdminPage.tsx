@@ -2053,6 +2053,8 @@ function SocialVariantsPanel({ token }: { token: string }) {
           status: string;
           reelFilename?: string;
           carouselSlides?: number;
+          twitter?: { status?: string; leadUrl?: string; count?: number; partial?: boolean; reason?: string };
+          bluesky?: { status?: string; uri?: string; reason?: string };
           youtube?: { status?: string; url?: string };
           instagramReel?: { status?: string; url?: string };
           instagramCarousel?: { status?: string; url?: string };
@@ -2066,6 +2068,15 @@ function SocialVariantsPanel({ token }: { token: string }) {
       const d = json.data!;
       const parts: string[] = [`Status: ${d.status}`];
       if (d.reason) parts.push(`(${d.reason})`);
+      if (d.twitter?.status) {
+        const tweetCount = d.twitter.count ?? 0;
+        const partial = d.twitter.partial ? " (PARTIAL)" : "";
+        parts.push(
+          `X: ${d.twitter.status}${partial} (${tweetCount} tweet${tweetCount === 1 ? "" : "s"})${d.twitter.leadUrl ? ` → ${d.twitter.leadUrl}` : ""}`,
+        );
+      }
+      if (d.bluesky?.status)
+        parts.push(`Bluesky: ${d.bluesky.status}${d.bluesky.uri ? ` → ${d.bluesky.uri}` : ""}`);
       if (d.youtube?.status)
         parts.push(`YouTube: ${d.youtube.status}${d.youtube.url ? ` → ${d.youtube.url}` : ""}`);
       if (d.instagramReel?.status)

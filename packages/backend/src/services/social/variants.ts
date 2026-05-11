@@ -180,6 +180,117 @@ function renderConfidenceTier(
   return lines.join("\n");
 }
 
+// Thread renderer — turns picks into a sequence of tweets for posting
+// as a chained Twitter thread. Each pick gets its own tweet with its
+// own slide image attached. Structure:
+//   tweet 1 (lead): date label + #1 pick (the strongest one)
+//   tweet 2..N    : each remaining pick with brief detail
+//   tweet last    : closer with link to propedge.app/best-bets
+//
+// Returns {variant, utmCampaign, tweets[]} where tweets[i].text is
+// the pre-clamped body and tweets[i].imageIndex points to which of
+// the rendered slide PNGs should attach to it (so the caller can
+// pull the right Buffer from the dailyReel pipeline's output).
+export interface RenderedThread {
+  variant: VariantId;
+  utmCampaign: string;
+  tweets: Array<{
+    text: string;
+    imageIndex: number; // which slide PNG to attach (0-indexed)
+  }>;
+}
+
+export function renderTweetThread(input: RenderVariantInput): RenderedThread {
+  const variant = input.variant ?? pickVariantForDate(input.now);
+  const utmCampaign = utmCampaignFor(input.now, variant);
+  const url = `propedge.app/best-bets?utm_source=twitter&utm_campaign=${utmCampaign}`;
+  const dateLabel = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Chicago",
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+  }).format(input.now);
+
+  const tweets: Array<{ text: string; imageIndex: number }> = [];
+
+  // Lead tweet — date + #1 pick + open the thread
+  if (input.top.length > 0) {
+    const lead = input.top[0];
+    const unit = STAT_UNIT[lead.stat] ?? lead.stat;
+    const leadText = [
+      `PropEdge model picks · ${dateLabel}`,
+      ``,
+      `#1: ${lead.playerName} ${lead.side.toUpperCase()} ${lead.bookLine.toFixed(1)} ${unit}`,
+      `Model: ${lead.modelMid.toFixed(1)} · Edge: ${lead.edge >= 0 ? "+" : ""}${lead.edge.toFixed(1)} · ${lead.strengthTier.toUpperCase()}`,
+      ``,
+      `🧵 more picks below`,
+    ].join("\n");
+    tweets.push({ text: clamp280(leadText), imageIndex: 1 }); // slide 1 = hero player
+  } else if (input.supplement.length > 0) {
+    const g = input.supplement[0];
+    const leadText = [
+      `PropEdge model picks · ${dateLabel}`,
+      ``,
+      `#1: ${g.gameLabel} ${g.market.toUpperCase()} ${g.side.toUpperCase()} ${g.bookLine.toFixed(1)}`,
+      `Model: ${g.modelValue.toFixed(1)} · Edge: ${g.edge >= 0 ? "+" : ""}${g.edge.toFixed(1)}`,
+      ``,
+      `🧵 more picks below`,
+    ].join("\n");
+    tweets.push({ text: clamp280(leadText), imageIndex: 1 });
+  } else {
+    // No picks today — return a single status tweet, no thread.
+    return {
+      variant,
+      utmCampaign,
+      tweets: [
+        {
+          text: `No qualifying picks tonight from the PropEdge model. By design — picks only ship with strong edge + independent confirmation.\n\n${url}`,
+          imageIndex: 0,
+        },
+      ],
+    };
+  }
+
+  // Picks 2 and 3 — each with brief detail + image
+  for (let i = 1; i < Math.min(input.top.length, 3); i++) {
+    const p = input.top[i];
+    const unit = STAT_UNIT[p.stat] ?? p.stat;
+    const text = [
+      `#${i + 1}: ${p.playerName} (${p.teamAbbr})`,
+      `${p.side.toUpperCase()} ${p.bookLine.toFixed(1)} ${unit}`,
+      ``,
+      `Model: ${p.modelMid.toFixed(1)} (range ${p.modelLow.toFixed(1)}-${p.modelHigh.toFixed(1)})`,
+      `Edge: ${p.edge >= 0 ? "+" : ""}${p.edge.toFixed(1)} · ${p.strengthTier.toUpperCase()}`,
+      p.expertTopRationale
+        ? ``
+        : ``,
+      p.expertTopRationale
+        ? `"${p.expertTopRationale.slice(0, 130)}"`
+        : ``,
+    ]
+      .filter((line) => line !== ``)
+      .join("\n");
+    // imageIndex i + 1 (slide 2 for pick 2, slide 3 for pick 3) — these
+    // are the support-pick scenes in the carousel
+    tweets.push({ text: clamp280(text), imageIndex: i + 1 });
+  }
+
+  // Closer — link to full breakdown
+  const closer = [
+    `Full breakdown + model reasoning:`,
+    url,
+    ``,
+    `#NBA #NBAPicks #NBAProps`,
+  ].join("\n");
+  tweets.push({ text: clamp280(closer), imageIndex: 4 }); // slide 4 = outro/CTA
+
+  return { variant, utmCampaign, tweets };
+}
+
+function clamp280(text: string): string {
+  return text.length > 278 ? text.slice(0, 277) + "…" : text;
+}
+
 // Shared "slot builder" used by Variant A — turns picks into the
 // compact one-liner format. Stops at N slots, mixes player + game
 // bets if needed.
