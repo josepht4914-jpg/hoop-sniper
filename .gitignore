@@ -85,6 +85,10 @@ packages/backend/phi_bos*.json
 packages/backend/min_den*.json
 packages/backend/mindem.json
 
+# Local preview output from scripts/renderSlideshowSample.ts and
+# other ad-hoc render scripts. Reproducible on demand; not source.
+tmp/
+
 # ────────────────────────────────────────────────────────────────────
 # Stray / accidental files
 # ────────────────────────────────────────────────────────────────────

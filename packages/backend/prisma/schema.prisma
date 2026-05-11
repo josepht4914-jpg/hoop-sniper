@@ -764,6 +764,69 @@ model DailyPick {
   @@map("daily_picks")
 }
 
+// Educational slideshow content for TikTok / IG carousel / Twitter carousel.
+// Topic-driven (not pick-driven) — rotates through a topic library to
+// produce 6-8 slide image sets on betting concepts (line shopping, bankroll,
+// pace impact, etc.). Each row owns N SlideshowSlide rows for the rendered
+// slides. Last slide is always a download-PropEdge CTA.
+//
+// Why a separate table from DailyPick? Different generation cadence, different
+// data shape (topic + free-form slides vs. pick metadata), different post
+// targets (TikTok / IG carousel vs. X thread). Sharing one table would force
+// nullable everything.
+model DailySlideshow {
+  id           String   @id @default(cuid())
+  generatedAt  DateTime @default(now()) @map("generated_at")
+  // The chosen topic from slideshowTopics.ts. topicSlug is the dedupe key
+  // (avoid re-pitching the same topic two posts in a row).
+  topicSlug    String   @db.VarChar(60) @map("topic_slug")
+  topicTitle   String   @db.VarChar(160) @map("topic_title")
+  // Headline that ends up on slide 1 (LOUD CAPS hook).
+  headline     String   @db.Text
+  // Caption body for the social post (TikTok / IG / Twitter). Loud voice,
+  // same rules as tweetCopy.ts. 1-2 short paragraphs.
+  caption      String   @db.Text
+  // Hashtags as a CSV ("#nbabetting,#nbapicks") — array-of-string isn't
+  // portable across Postgres/MySQL/SQLite without engine-specific syntax,
+  // and these are always rendered as a space-joined string anyway.
+  hashtagsCsv  String   @db.Text @map("hashtags_csv")
+  // "sent" / "skipped" / "failed" — mirrors DailyPick.status semantics so
+  // the admin queue tab can render both queues with one template.
+  status       String   @db.VarChar(20)
+  error        String?  @db.Text
+
+  slides       SlideshowSlide[]
+
+  @@index([generatedAt])
+  @@index([topicSlug, generatedAt])
+  @@map("daily_slideshows")
+}
+
+model SlideshowSlide {
+  id           String   @id @default(cuid())
+  slideshowId  String   @map("slideshow_id")
+  // 0-based slot in the swipe order. UNIQUE per slideshow.
+  slot         Int
+  // "hook" / "teach" / "apply" / "cta" — drives template variation in
+  // the renderer (hook gets the biggest title, cta gets the QR/URL prominent).
+  kind         String   @db.VarChar(20)
+  title        String   @db.Text
+  body         String   @db.Text
+  // "none" / "stat-callout" / "comparison" — viz type for the slide.
+  // vizData holds the type-specific JSON payload.
+  vizType      String   @db.VarChar(20) @map("viz_type")
+  vizData      String?  @db.Text @map("viz_data")
+  // Rendered 1080×1920 PNG. Nullable so the row can persist even if the
+  // renderer failed for one slide (the admin queue can re-render).
+  imagePng     Bytes?   @map("image_png")
+
+  slideshow    DailySlideshow @relation(fields: [slideshowId], references: [id], onDelete: Cascade)
+
+  @@unique([slideshowId, slot])
+  @@index([slideshowId])
+  @@map("slideshow_slides")
+}
+
 // (Markets / drift / bot models removed — predictions-only product. Old
 // tables remain in the database until the next migration prunes them.)
 
