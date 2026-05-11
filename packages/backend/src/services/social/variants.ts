@@ -20,6 +20,7 @@
 // budget under each variant's control.
 
 import type { BestBet, BestGameBet } from "../bestBets/computeBestBets";
+import { SITE_BEST_BETS_HOST_PATH } from "./brand";
 
 const STAT_UNIT: Record<string, string> = {
   points: "PTS",
@@ -76,7 +77,7 @@ export function utmCampaignFor(date: Date, variant: VariantId): string {
 export function renderVariant(input: RenderVariantInput): RenderedVariant {
   const variant = input.variant ?? pickVariantForDate(input.now);
   const utmCampaign = utmCampaignFor(input.now, variant);
-  const url = `propedge.app/best-bets?utm_source=twitter&utm_campaign=${utmCampaign}`;
+  const url = `${SITE_BEST_BETS_HOST_PATH}?utm_source=twitter&utm_campaign=${utmCampaign}`;
   const dateLabel = new Intl.DateTimeFormat("en-US", {
     timeZone: "America/Chicago",
     month: "short",
@@ -185,7 +186,7 @@ function renderConfidenceTier(
 // own slide image attached. Structure:
 //   tweet 1 (lead): date label + #1 pick (the strongest one)
 //   tweet 2..N    : each remaining pick with brief detail
-//   tweet last    : closer with link to propedge.app/best-bets
+//   tweet last    : closer with link to the best-bets page
 //
 // Returns {variant, utmCampaign, tweets[]} where tweets[i].text is
 // the pre-clamped body and tweets[i].imageIndex points to which of
@@ -203,7 +204,7 @@ export interface RenderedThread {
 export function renderTweetThread(input: RenderVariantInput): RenderedThread {
   const variant = input.variant ?? pickVariantForDate(input.now);
   const utmCampaign = utmCampaignFor(input.now, variant);
-  const url = `propedge.app/best-bets?utm_source=twitter&utm_campaign=${utmCampaign}`;
+  const url = `${SITE_BEST_BETS_HOST_PATH}?utm_source=twitter&utm_campaign=${utmCampaign}`;
   const dateLabel = new Intl.DateTimeFormat("en-US", {
     timeZone: "America/Chicago",
     weekday: "short",

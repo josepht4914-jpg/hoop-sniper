@@ -18,6 +18,7 @@ import {
   type BestBet,
   type BestGameBet,
 } from "../bestBets/computeBestBets";
+import { SITE_BEST_BETS_URL } from "./brand";
 
 const TARGET_SUBREDDITS = ["sportsbook", "NBABetting"];
 const STAT_UNIT: Record<string, string> = {
@@ -145,7 +146,7 @@ function buildBody(
   }
 
   lines.push(
-    "Full breakdown with player projections + factor stack: https://propedge.app/best-bets",
+    `Full breakdown with player projections + factor stack: ${SITE_BEST_BETS_URL}`,
   );
   lines.push("");
   lines.push(

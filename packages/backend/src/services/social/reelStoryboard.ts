@@ -15,6 +15,7 @@
 // outputs.
 
 import type { BestBet, BestGameBet } from "../bestBets/computeBestBets";
+import { SITE_BEST_BETS_HOST_PATH } from "./brand";
 
 export type Scene =
   | { kind: "intro"; dateLabel: string; brand: string }
@@ -74,7 +75,7 @@ export function buildStoryboard(input: {
     }
   }
 
-  scenes.push({ kind: "outro", brandUrl: "propedge.app/best-bets" });
+  scenes.push({ kind: "outro", brandUrl: SITE_BEST_BETS_HOST_PATH });
 
   const durations = scenes.map((s) => SCENE_DURATIONS[s.kind]);
   return {

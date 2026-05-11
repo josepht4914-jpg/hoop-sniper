@@ -22,6 +22,9 @@ import { renderPickCard } from "./cardRenderer";
 import { generateTweetText } from "./tweetCopy";
 import { generateLongFormAnalysis } from "./longFormAnalysis";
 import { sendEmail } from "./emailClient";
+import { SITE_HOST, SITE_URL } from "./brand";
+import { postTweetThread, type ThreadTweet } from "./twitterClient";
+import { postBlueskyThread, type ThreadBskyPost } from "./blueskyClient";
 
 export interface FireResult {
   status: "sent" | "skipped" | "failed";
@@ -29,6 +32,27 @@ export interface FireResult {
   emailId?: string;
   pickCount?: number;
   picks?: Array<{ player: string; stat: string; side: string; line: number }>;
+  // Present when opts.autoPostTweets is set. Independent of email status:
+  // the email and the tweet thread are tried separately so one failing
+  // doesn't block the other.
+  twitter?: {
+    status: "sent" | "skipped" | "failed";
+    leadTweetId?: string;
+    leadUrl?: string;
+    tweetIds?: string[];
+    reason?: string;
+    partial?: boolean;
+  };
+  // Present when opts.autoPostBluesky is set. Same independent-failure
+  // semantics as Twitter: Bluesky failing doesn't block Twitter (and
+  // vice versa). Both fan out in parallel.
+  bluesky?: {
+    status: "sent" | "skipped" | "failed";
+    rootUri?: string;
+    postUris?: string[];
+    reason?: string;
+    partial?: boolean;
+  };
 }
 
 export async function fireDailyDigest(
@@ -36,8 +60,20 @@ export async function fireDailyDigest(
   opts: {
     recipient: string;
     count?: number;
-    dryRun?: boolean; // if true, builds but doesn't send
+    dryRun?: boolean; // if true, builds but doesn't send (email + tweets)
     scheduledFor?: Date;
+    // Opt-in auto-posting of the picks as a Twitter thread (single
+    // chained thread of N tweets + a final reply with the site link).
+    // Requires TWITTER_API_KEY / TWITTER_API_SECRET / TWITTER_ACCESS_TOKEN
+    // / TWITTER_ACCESS_TOKEN_SECRET env vars. Independent of email send:
+    // the digest still runs even if Twitter is unconfigured.
+    autoPostTweets?: boolean;
+    // Opt-in auto-posting of the same picks as a Bluesky thread (chained
+    // app.bsky.feed.post replies with image embeds + a final reply with
+    // the site link). Requires BLUESKY_HANDLE + BLUESKY_APP_PASSWORD.
+    // Fires in parallel with the Twitter thread when both flags are on;
+    // one platform failing doesn't block the other.
+    autoPostBluesky?: boolean;
     logger?: { info: (...a: unknown[]) => void; error: (...a: unknown[]) => void };
   },
 ): Promise<FireResult> {
@@ -77,48 +113,176 @@ export async function fireDailyDigest(
 
   const subject = `PropEdge · ${formatDate(scheduledFor)} · ${picks.length} ${picks.length === 1 ? "pick" : "picks"}`;
 
+  const pickSummary = built.map((b) => ({
+    player: b.pick.player.name,
+    stat: b.pick.statLabel,
+    side: b.pick.side,
+    line: b.pick.bookLine,
+  }));
+
+  // Email send + persist. Captured into a result so the Twitter step
+  // below runs independently — a failing email shouldn't block tweets,
+  // and vice versa. (Email is the audit trail for the operator; tweets
+  // are the public output. Different concerns, different failure modes.)
+  let emailStatus: "sent" | "skipped" | "failed";
+  let emailReason: string | undefined;
+  let emailId: string | undefined;
+
   if (opts.dryRun) {
     opts.logger?.info({ digest: "dry-run", picks: picks.length });
     await persistPicks(prisma, built, scheduledFor, "skipped", "dry-run");
-    return {
-      status: "skipped",
-      reason: "dry-run",
-      pickCount: picks.length,
-      picks: built.map((b) => ({
-        player: b.pick.player.name,
-        stat: b.pick.statLabel,
-        side: b.pick.side,
-        line: b.pick.bookLine,
-      })),
-    };
+    emailStatus = "skipped";
+    emailReason = "dry-run";
+  } else {
+    try {
+      const sent = await sendEmail({
+        to: opts.recipient,
+        subject,
+        html,
+        text,
+        attachments,
+      });
+      opts.logger?.info({ digest: "sent", emailId: sent.id, picks: picks.length });
+      await persistPicks(prisma, built, scheduledFor, "sent");
+      emailStatus = "sent";
+      emailId = sent.id;
+    } catch (err) {
+      opts.logger?.error({ digest: "send-failed", err: (err as Error).message });
+      await persistPicks(prisma, built, scheduledFor, "failed", (err as Error).message);
+      emailStatus = "failed";
+      emailReason = (err as Error).message;
+    }
   }
 
-  try {
-    const { id } = await sendEmail({
-      to: opts.recipient,
-      subject,
-      html,
-      text,
-      attachments,
-    });
-    opts.logger?.info({ digest: "sent", emailId: id, picks: picks.length });
-    await persistPicks(prisma, built, scheduledFor, "sent");
-    return {
-      status: "sent",
-      emailId: id,
-      pickCount: picks.length,
-      picks: built.map((b) => ({
-        player: b.pick.player.name,
-        stat: b.pick.statLabel,
-        side: b.pick.side,
-        line: b.pick.bookLine,
-      })),
-    };
-  } catch (err) {
-    opts.logger?.error({ digest: "send-failed", err: (err as Error).message });
-    await persistPicks(prisma, built, scheduledFor, "failed", (err as Error).message);
-    return { status: "failed", reason: (err as Error).message };
+  // Auto-post fan-out. Twitter and Bluesky fire in parallel; each is
+  // opt-in via its own flag. One platform's failure doesn't block the
+  // other. dryRun is honored independently per platform (logs the plan,
+  // no API call).
+  const [twitter, bluesky] = await Promise.all([
+    opts.autoPostTweets
+      ? postPicksAsThread(built, !!opts.dryRun, opts.logger)
+      : Promise.resolve<FireResult["twitter"]>(undefined),
+    opts.autoPostBluesky
+      ? postPicksAsBlueskyThread(built, !!opts.dryRun, opts.logger)
+      : Promise.resolve<FireResult["bluesky"]>(undefined),
+  ]);
+
+  return {
+    status: emailStatus,
+    reason: emailReason,
+    emailId,
+    pickCount: picks.length,
+    picks: pickSummary,
+    twitter,
+    bluesky,
+  };
+}
+
+// Post the daily picks as a chained Twitter thread:
+//   tweet 1     : pick #1 text + card image
+//   tweet 2..N  : pick #i text + card image (reply to previous)
+//   tweet N+1   : link reply ("Full breakdown 👇 <SITE_URL>")
+//
+// The final reply isolates the external link from the engagement-bearing
+// tweets — X suppresses tweets that contain external links in the body,
+// so putting the link in a reply preserves reach on the picks themselves
+// while still giving readers a clickable path to the site.
+async function postPicksAsThread(
+  built: Array<{ pick: SelectedPick; imagePng: Buffer | null; tweetText: string }>,
+  dryRun: boolean,
+  logger?: { info: (...a: unknown[]) => void; error: (...a: unknown[]) => void },
+): Promise<FireResult["twitter"]> {
+  if (built.length === 0) {
+    return { status: "skipped", reason: "no picks" };
   }
+
+  const thread: ThreadTweet[] = built.map((b) => ({
+    text: b.tweetText,
+    images: b.imagePng ? [b.imagePng] : undefined,
+  }));
+  thread.push({
+    text: `Full breakdown + factor stack on each play 👇\n${SITE_URL}`,
+  });
+
+  if (dryRun) {
+    logger?.info({
+      digest: "twitter-dry-run",
+      threadLength: thread.length,
+      firstTweetPreview: thread[0].text.slice(0, 80),
+    });
+    return { status: "skipped", reason: "dry-run" };
+  }
+
+  const result = await postTweetThread(thread);
+  if (result.status === "sent") {
+    logger?.info({
+      digest: "twitter-sent",
+      leadTweetId: result.leadTweetId,
+      leadUrl: result.leadUrl,
+      tweetCount: result.tweetIds?.length,
+    });
+  } else {
+    logger?.error({ digest: "twitter-failed", reason: result.reason, partial: result.partial });
+  }
+  return {
+    status: result.status,
+    leadTweetId: result.leadTweetId,
+    leadUrl: result.leadUrl,
+    tweetIds: result.tweetIds,
+    reason: result.reason,
+    partial: result.partial,
+  };
+}
+
+// Bluesky-equivalent of postPicksAsThread. Same structure: one post per
+// pick with its card, then a reply with the site link in a separate
+// post. Bluesky doesn't algorithmically punish external links the way
+// X does, but mirroring the structure keeps the two channels visually
+// equivalent (and a separate link-reply post is easier for the operator
+// to verify against the X equivalent at audit time).
+async function postPicksAsBlueskyThread(
+  built: Array<{ pick: SelectedPick; imagePng: Buffer | null; tweetText: string }>,
+  dryRun: boolean,
+  logger?: { info: (...a: unknown[]) => void; error: (...a: unknown[]) => void },
+): Promise<FireResult["bluesky"]> {
+  if (built.length === 0) {
+    return { status: "skipped", reason: "no picks" };
+  }
+
+  const thread: ThreadBskyPost[] = built.map((b) => ({
+    text: b.tweetText,
+    images: b.imagePng ? [b.imagePng] : undefined,
+  }));
+  thread.push({
+    text: `Full breakdown + factor stack on each play 👇\n${SITE_URL}`,
+  });
+
+  if (dryRun) {
+    logger?.info({
+      digest: "bluesky-dry-run",
+      threadLength: thread.length,
+      firstPostPreview: thread[0].text.slice(0, 80),
+    });
+    return { status: "skipped", reason: "dry-run" };
+  }
+
+  const result = await postBlueskyThread(thread);
+  if (result.status === "sent") {
+    logger?.info({
+      digest: "bluesky-sent",
+      rootUri: result.rootUri,
+      postCount: result.postUris?.length,
+    });
+  } else {
+    logger?.error({ digest: "bluesky-failed", reason: result.reason, partial: result.partial });
+  }
+  return {
+    status: result.status,
+    rootUri: result.rootUri,
+    postUris: result.postUris,
+    reason: result.reason,
+    partial: result.partial,
+  };
 }
 
 async function persistPicks(
@@ -227,7 +391,7 @@ function composeHtmlEmail(
         ${cards}
         <tr><td style="padding-top: 32px; padding-top: 32px; border-top: 1px solid #2a2f44;">
           <p style="font-family: -apple-system, Segoe UI, Roboto, sans-serif; font-size: 12px; color: #6c7691; margin: 0; line-height: 1.6;">
-            Generated by <span style="color:#aab1c5;">propedge.com</span> ·
+            Generated by <span style="color:#aab1c5;">${escapeHtml(SITE_HOST)}</span> ·
             edge magnitudes are |model − line|; tier thresholds match the admin grader ·
             picks dedupe against the last 5 days, so you won't see the same player back-to-back.
           </p>

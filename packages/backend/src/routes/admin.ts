@@ -856,6 +856,268 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     return { data: result };
   });
 
+  // --- Educational slideshows (TikTok / IG carousel queue) ---
+  // The slideshow pipeline produces 6-8 slide PNGs per topic, ready to
+  // post manually to TikTok / IG until the platform APIs come through.
+  // All endpoints are defensive about the daily_slideshows table not
+  // existing yet (`prisma db push` required after schema change).
+
+  // GET /api/admin/slideshow/topics — the rotation roster. Lets the admin
+  // UI render a topic-picker so the operator can override the rotation
+  // for a one-off post (e.g. running the "line shopping" topic during a
+  // multi-book promo week).
+  app.get("/slideshow/topics", async () => {
+    const { SLIDESHOW_TOPICS } = await import("../services/social/slideshowTopics");
+    return {
+      data: SLIDESHOW_TOPICS.map((t) => ({
+        slug: t.slug,
+        headline: t.headline,
+        tone: t.tone,
+      })),
+    };
+  });
+
+  // GET /api/admin/slideshow/list — last 30 generated slideshows, newest
+  // first. Slide PNGs are NOT included (heavy); fetch per-slide via the
+  // /slide/:slot/image endpoint below. Returns an empty array with a
+  // _schemaMissing marker (not 500) when the table doesn't exist yet;
+  // any other error is rethrown so a real DB outage doesn't silently
+  // look like "no slideshows."
+  app.get("/slideshow/list", async () => {
+    try {
+      const rows = await prisma.dailySlideshow.findMany({
+        orderBy: { generatedAt: "desc" },
+        take: 30,
+        select: {
+          id: true,
+          generatedAt: true,
+          topicSlug: true,
+          topicTitle: true,
+          headline: true,
+          caption: true,
+          hashtagsCsv: true,
+          status: true,
+          error: true,
+          slides: { select: { slot: true, kind: true, title: true } },
+        },
+      });
+      return { data: rows };
+    } catch (err) {
+      if (isMissingTableError(err)) {
+        return {
+          data: [],
+          _schemaMissing: true,
+          _hint:
+            "daily_slideshows table not in DB yet. Run `npx prisma db push --skip-generate` from packages/backend.",
+        };
+      }
+      throw err;
+    }
+  });
+
+  // GET /api/admin/slideshow/:id — one slideshow's full metadata + slide
+  // metadata (no PNGs). The admin UI uses this to render the swipeable
+  // preview and pull the caption / hashtags into the clipboard.
+  app.get<{ Params: { id: string } }>("/slideshow/:id", async (request, reply) => {
+    try {
+      const row = await prisma.dailySlideshow.findUnique({
+        where: { id: request.params.id },
+        select: {
+          id: true,
+          generatedAt: true,
+          topicSlug: true,
+          topicTitle: true,
+          headline: true,
+          caption: true,
+          hashtagsCsv: true,
+          status: true,
+          error: true,
+          slides: {
+            orderBy: { slot: "asc" },
+            select: {
+              slot: true,
+              kind: true,
+              title: true,
+              body: true,
+              vizType: true,
+              vizData: true,
+            },
+          },
+        },
+      });
+      if (!row) {
+        return reply.status(404).send({ error: true, message: "Slideshow not found", statusCode: 404 });
+      }
+      return { data: row };
+    } catch (err) {
+      if (isMissingTableError(err)) {
+        return reply.status(404).send({
+          error: true,
+          message: "Slideshow tables not in DB yet",
+          statusCode: 404,
+          _schemaMissing: true,
+        });
+      }
+      // Log full error, return a generic message — don't leak Prisma
+      // schema or connection details to the response.
+      app.log.error({ slideshow: "get-failed", id: request.params.id, err: (err as Error).message });
+      return reply.status(500).send({ error: true, message: "Slideshow fetch failed", statusCode: 500 });
+    }
+  });
+
+  // GET /api/admin/slideshow/:id/slide/:slot/image — PNG bytes for one
+  // slide. The admin UI either inlines these (data: URLs in the preview)
+  // or links to them directly for download.
+  app.get<{ Params: { id: string; slot: string } }>(
+    "/slideshow/:id/slide/:slot/image",
+    async (request, reply) => {
+      // Strict integer parse: Number.parseInt accepts "12abc" and returns
+      // 12, which would silently match the wrong slide. Require the slot
+      // param to be a string of digits with no trailing junk.
+      if (!/^\d+$/.test(request.params.slot)) {
+        return reply.status(400).send({ error: true, message: "Invalid slot", statusCode: 400 });
+      }
+      const slot = Number.parseInt(request.params.slot, 10);
+      try {
+        const slide = await prisma.slideshowSlide.findUnique({
+          where: { slideshowId_slot: { slideshowId: request.params.id, slot } },
+          select: { imagePng: true },
+        });
+        if (!slide?.imagePng) {
+          return reply.status(404).send({ error: true, message: "Image not found", statusCode: 404 });
+        }
+        reply.header("Content-Type", "image/png");
+        // Private cache: the admin tab re-renders preview thumbnails on
+        // every navigation, no need to refetch unchanging PNG bytes.
+        reply.header("Cache-Control", "private, max-age=300");
+        return reply.send(slide.imagePng);
+      } catch (err) {
+        if (isMissingTableError(err)) {
+          return reply.status(404).send({ error: true, message: "Image not found", statusCode: 404 });
+        }
+        app.log.error({ slideshow: "image-failed", id: request.params.id, slot, err: (err as Error).message });
+        return reply.status(500).send({ error: true, message: "Image fetch failed", statusCode: 500 });
+      }
+    },
+  );
+
+  // POST /api/admin/slideshow/preview — generates + renders a slideshow
+  // without persisting. Returns slide metadata + base64-encoded PNGs so
+  // the admin UI can show the deck before committing. Body: { topicSlug? }.
+  //
+  // Wrapped in a single try/catch so a Claude/Gemini outage or a render
+  // failure surfaces as a structured 500 instead of a Fastify default
+  // error page. Defense-in-depth validates topicSlug against the static
+  // allowlist before reaching the AI prompt.
+  app.post("/slideshow/preview", async (request, reply) => {
+    const body = (request.body ?? {}) as { topicSlug?: string };
+    const { renderSlide } = await import("../services/social/slideRenderer");
+    const { generateSlideshowContent } = await import(
+      "../services/social/educationalSlideshow"
+    );
+    const { SLIDESHOW_TOPICS, pickNextTopic } = await import(
+      "../services/social/slideshowTopics"
+    );
+
+    if (body.topicSlug && !SLIDESHOW_TOPICS.find((t) => t.slug === body.topicSlug)) {
+      return reply.status(400).send({
+        error: true,
+        message: `Unknown topicSlug. Must be one of: ${SLIDESHOW_TOPICS.map((t) => t.slug).join(", ")}`,
+        statusCode: 400,
+      });
+    }
+
+    let recentSlugs: string[] = [];
+    try {
+      const rows = await prisma.dailySlideshow.findMany({
+        orderBy: { generatedAt: "desc" },
+        take: 10,
+        select: { topicSlug: true },
+      });
+      recentSlugs = rows.map((r) => r.topicSlug);
+    } catch (err) {
+      // Same defensive pattern as the orchestrator: missing table is
+      // fine, we proceed without dedupe. Any other error is logged but
+      // not fatal for preview.
+      if (!isMissingTableError(err)) {
+        app.log.error({ slideshow: "preview-dedupe-failed", err: (err as Error).message });
+      }
+    }
+
+    try {
+      const topic = pickNextTopic(recentSlugs, body.topicSlug);
+      const content = await generateSlideshowContent(topic);
+      const ctx = {
+        total: content.slides.length,
+        topicLabel: topic.slug.replace(/-/g, " "),
+      };
+      // Sequential render (matches dailySlideshow.ts rationale: keeps
+      // memory steady and avoids resvg native thread-local state races).
+      const previews: Array<{ slot: number; kind: string; title: string; body: string; viz: unknown; imageBase64: string | null }> = [];
+      for (let slot = 0; slot < content.slides.length; slot++) {
+        const slide = content.slides[slot];
+        const png = await renderSlide(slide, { ...ctx, slot }).catch((err) => {
+          app.log.error({ slideshow: "preview-render-failed", slot, err: (err as Error).message });
+          return null;
+        });
+        previews.push({
+          slot,
+          kind: slide.kind,
+          title: slide.title,
+          body: slide.body,
+          viz: slide.viz,
+          imageBase64: png ? png.toString("base64") : null,
+        });
+      }
+      return {
+        data: {
+          topicSlug: topic.slug,
+          topicTitle: topic.headline,
+          headline: content.headline,
+          caption: content.caption,
+          hashtags: content.hashtags,
+          slides: previews,
+        },
+      };
+    } catch (err) {
+      app.log.error({ slideshow: "preview-failed", err: (err as Error).message });
+      return reply.status(500).send({
+        error: true,
+        message: "Slideshow preview failed (check server logs for Gemini/Claude/render errors)",
+        statusCode: 500,
+      });
+    }
+  });
+
+  // POST /api/admin/slideshow/fire — generate + render + persist a real
+  // slideshow row. Use this when you're ready to commit a deck to the
+  // queue (and download the PNGs for manual posting). Body: { topicSlug?,
+  // dryRun? }. dryRun: true returns the content + slide count without
+  // a DB write.
+  app.post("/slideshow/fire", async (request, reply) => {
+    const body = (request.body ?? {}) as { topicSlug?: string; dryRun?: boolean };
+    const { fireDailySlideshow } = await import("../services/social/dailySlideshow");
+    const { SLIDESHOW_TOPICS } = await import("../services/social/slideshowTopics");
+
+    // Defense-in-depth: pickNextTopic silently falls back to rotation
+    // when an unknown slug is passed, but we'd rather surface a 400 so
+    // a typo doesn't get logged + accepted as a successful fire.
+    if (body.topicSlug && !SLIDESHOW_TOPICS.find((t) => t.slug === body.topicSlug)) {
+      return reply.status(400).send({
+        error: true,
+        message: `Unknown topicSlug. Must be one of: ${SLIDESHOW_TOPICS.map((t) => t.slug).join(", ")}`,
+        statusCode: 400,
+      });
+    }
+
+    const result = await fireDailySlideshow(prisma, {
+      topicSlug: body.topicSlug,
+      dryRun: body.dryRun ?? false,
+      logger: app.log,
+    });
+    return { data: result };
+  });
+
   // --- Subscribers (email gate) ---
   // GET /api/admin/subscribers — full list of captured emails sorted by
   // most-recently-seen first, so retention follow-ups happen in the order
