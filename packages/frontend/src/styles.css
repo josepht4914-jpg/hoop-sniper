@@ -3319,3 +3319,67 @@ h4 { font-size: 1rem; }
   --landing-text-dim: #94a3b8;
   --lfg-text-secondary: var(--app-text-2);
 }
+
+/* Pricing-card monthly/yearly toggle (May 2026). Pill-style segmented
+   control. Active option fills with --app-accent; inactive sits flush
+   with the card. Save chip on the yearly side calls out the discount. */
+.lp-billing-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 auto 24px;
+  padding: 4px;
+  background: var(--app-surface-2);
+  border: 1px solid var(--app-border);
+  border-radius: 999px;
+  width: fit-content;
+}
+.lp-billing-option {
+  appearance: none;
+  background: transparent;
+  border: none;
+  color: var(--app-text-2);
+  font-family: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 8px 18px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.lp-billing-option:hover {
+  color: var(--app-text);
+}
+.lp-billing-option.is-active {
+  background: var(--app-accent);
+  color: #fff;
+}
+.lp-billing-option.is-active:hover {
+  color: #fff;
+}
+.lp-billing-save {
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18);
+  color: inherit;
+}
+.lp-billing-option:not(.is-active) .lp-billing-save {
+  background: var(--app-pos-soft);
+  color: var(--app-pos);
+}
+
+/* Annual price subline — "$143.88 billed annually · save $36 vs monthly" */
+.lp-price-billed {
+  margin: -4px 0 14px;
+  text-align: center;
+  font-size: 0.82rem;
+  color: var(--app-text-3);
+  font-variant-numeric: tabular-nums;
+}

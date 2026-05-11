@@ -4,7 +4,7 @@
 //
 // Flow:
 //   1. Visitor lands here (always — even returning users with sessions)
-//   2. Clicks "Subscribe — $14.99/mo" → SignUpButton (Clerk modal). The
+//   2. Clicks "Start 7-day free trial" → SignUpButton (Clerk modal). The
 //      button uses `forceRedirectUrl="/?signup=1"` so we know the
 //      user just signed up vs. landed with a stale session.
 //   3. After Clerk creates account + redirects back, the post-signup
@@ -116,7 +116,15 @@ export function LandingPage() {
         // when the same prior session_id is in cookies, and the worst
         // case is a duplicate Checkout session that auto-expires.
         setPostSignupStatus("redirecting");
-        await startCheckout();
+        // Resume the billing cycle the user selected on the Pricing
+        // card before they hit the SignUp modal. Encoded in the URL
+        // by SignUpButton's forceRedirectUrl, e.g. "?cycle=yearly".
+        // Missing or anything else → fall back to monthly (the trial
+        // path).
+        const cycleParam = searchParams.get("cycle");
+        const cycle: "monthly" | "yearly" =
+          cycleParam === "yearly" ? "yearly" : "monthly";
+        await startCheckout(cycle);
       } catch (err) {
         const e = err as Error;
         // eslint-disable-next-line no-console
@@ -141,10 +149,10 @@ export function LandingPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isSignedIn, isFreshSignup]);
 
-  async function startCheckout() {
+  async function startCheckout(cycle: "monthly" | "yearly" = "monthly") {
     if (startingCheckout) return;
     setStartingCheckout(true);
-    track("subscribe_clicked", { source: "landing" });
+    track("subscribe_clicked", { source: "landing", cycle });
     // 30s safety timeout — Azure cold-start can take 5-30s; longer
     // than that is genuinely wedged and the user deserves a clear
     // error instead of a frozen "Loading..." button.
@@ -156,7 +164,11 @@ export function LandingPage() {
         `${import.meta.env.VITE_API_URL ?? ""}/api/billing/checkout`,
         {
           method: "POST",
-          headers: token ? { Authorization: `Bearer ${token}` } : {},
+          headers: {
+            "Content-Type": "application/json",
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({ cycle }),
           signal: controller.signal,
         },
       );
@@ -192,7 +204,7 @@ export function LandingPage() {
       // network failure so the user knows whether to wait or retry.
       const msg =
         e.name === "AbortError"
-          ? "The server is taking too long to respond. Wait 20-30s and click Subscribe again."
+          ? "The server is taking too long to respond. Wait 20-30s and click Start free trial again."
           : `Couldn't reach the API: ${e.message}`;
       // eslint-disable-next-line no-console
       console.warn("[checkout] network/JS error:", err);
@@ -227,7 +239,7 @@ export function LandingPage() {
           <p>
             {postSignupStatus === "checking"
               ? "Verifying your session and checking subscription status."
-              : "Redirecting to Stripe to set up your subscription."}
+              : "Redirecting to Stripe to start your 7-day free trial."}
           </p>
           <div className="lfg-onboarding-spinner" />
         </div>
@@ -251,7 +263,7 @@ export function LandingPage() {
             We couldn't reach the API. You can click below to retry the checkout flow.
           </p>
           <button
-            onClick={startCheckout}
+            onClick={() => startCheckout()}
             disabled={startingCheckout}
             className="lp-cta-primary lp-cta-block"
           >
@@ -271,7 +283,7 @@ export function LandingPage() {
       <Differentiators />
       <HowItWorks />
       <Testimonials />
-      <Pricing onPrimaryCtaClick={startCheckout} />
+      <Pricing onStartCheckout={startCheckout} />
       <FAQ />
       <FinalCTA />
       <Footer />
@@ -283,10 +295,11 @@ export function LandingPage() {
 // SECTIONS
 // ──────────────────────────────────────────────────────────────────────
 
-// Shared "Subscribe — $14.99/mo" CTA used in Hero / Pricing / FinalCTA.
-// May 2026: pricing changed from $7.99/mo with 3-day free trial → flat
-// $14.99/mo, no trial. Component kept the PrimaryTrialCta name for now
-// to minimize diff surface; rename in a follow-up if needed.
+// Shared "Start 7-day free trial" CTA used in Hero / Pricing / FinalCTA.
+// May 2026: pricing settled at $14.99/mo with 7-day free trial OR $11.99/mo
+// billed annually ($143.88/yr, ~20% off, no trial). PrimaryTrialCta covers
+// the monthly+trial entry point; the Pricing card has its own toggle-driven
+// CTA that can also fire the annual flow.
 // Branches on auth state:
 //   - Signed-out: opens Clerk SignUp modal → /?signup=1 (post-signup
 //     useEffect on LandingPage triggers the checkout flow).
@@ -306,7 +319,7 @@ function PrimaryTrialCta({
   const navigate = useNavigate();
   const inner = (
     <>
-      Subscribe — $14.99/mo
+      Start 7-day free trial
       {arrow && (
         <span className="lp-cta-arrow" aria-hidden>
           →
@@ -358,7 +371,7 @@ function NavBar() {
               /dashboard lets AuthGate decide what to show:
                 · admin email → actual dashboard (admin bypass)
                 · paying user → actual dashboard
-                · never subscribed → "Subscribe — $14.99/mo" paywall */}
+                · never subscribed → "Start 7-day free trial" paywall */}
         {isSignedIn ? (
           <button
             className="lp-cta-pill"
@@ -376,7 +389,7 @@ function NavBar() {
             </SignInButton>
             <SignUpButton mode="modal" forceRedirectUrl="/?signup=1">
               <button className="lp-cta-pill" type="button">
-                Subscribe — $14.99/mo
+                Start free trial
               </button>
             </SignUpButton>
           </>
@@ -409,7 +422,7 @@ function Hero() {
         </div>
         <div className="lp-trust-row">
           <span className="lp-trust-item">
-            <Check /> $14.99/month flat
+            <Check /> $0 charged for 7 days
           </span>
           <span className="lp-trust-item">
             <Check /> Cancel in one click
@@ -827,7 +840,18 @@ function Testimonials() {
   );
 }
 
-function Pricing({ onPrimaryCtaClick }: { onPrimaryCtaClick: () => void }) {
+function Pricing({
+  onStartCheckout,
+}: {
+  // Fires for signed-in users — opens Stripe Checkout directly. For
+  // signed-out users we instead route through Clerk SignUp, and the
+  // post-signup useEffect on LandingPage picks the cycle back up
+  // from the URL (?cycle=yearly) and resumes the checkout flow.
+  onStartCheckout: (cycle: "monthly" | "yearly") => void;
+}) {
+  const { isSignedIn } = useAuth();
+  const navigate = useNavigate();
+  const [cycle, setCycle] = useState<"monthly" | "yearly">("monthly");
   const features = [
     "Daily Best Bets — top edge plays curated",
     "Full factor breakdown on every pick",
@@ -836,21 +860,77 @@ function Pricing({ onPrimaryCtaClick }: { onPrimaryCtaClick: () => void }) {
     "Matchup explorer · every game · every projection",
     "Cancel anytime · no contract",
   ];
+  const isYearly = cycle === "yearly";
+
+  // Inline handler — signed-in users go straight to Stripe; signed-out
+  // users see the Clerk SignUp modal via SignUpButton instead. We
+  // mount one or the other below.
+  const handleSignedInClick = () => {
+    if (isSignedIn) {
+      onStartCheckout(cycle);
+      return;
+    }
+    navigate("/dashboard");
+  };
+
   return (
     <section className="lp-section lp-pricing-section" id="pricing">
       <div className="lp-section-eyebrow">Pricing</div>
-      <h2 className="lp-h2">One plan. About a fifth of what most pick services charge.</h2>
+      <h2 className="lp-h2">One plan. Pay monthly or save 20% with annual.</h2>
+
+      {/* Monthly / Yearly toggle. Native button + role="tab" so keyboard
+          users can switch with arrow keys and screen readers announce
+          the selected state. Visually the active option gets a filled
+          pill background; styling lives in styles.css under .lp-billing-* */}
+      <div className="lp-billing-toggle" role="tablist" aria-label="Billing cycle">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={!isYearly}
+          className={`lp-billing-option ${!isYearly ? "is-active" : ""}`}
+          onClick={() => setCycle("monthly")}
+        >
+          Monthly
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={isYearly}
+          className={`lp-billing-option ${isYearly ? "is-active" : ""}`}
+          onClick={() => setCycle("yearly")}
+        >
+          Yearly <span className="lp-billing-save">save 20%</span>
+        </button>
+      </div>
+
       <div className="lp-price-card">
         <div className="lp-price-tier">
           <span className="lp-price-tier-name">PropEdge</span>
-          <span className="lp-price-tier-tag">Standard</span>
+          <span className="lp-price-tier-tag">
+            {isYearly ? "Annual" : "Monthly"}
+          </span>
         </div>
         <div className="lp-price-amount">
           <span className="lp-price-currency">$</span>
-          <span className="lp-price-num">14</span>
-          <span className="lp-price-cents">.99</span>
-          <span className="lp-price-period">/ month</span>
+          {isYearly ? (
+            <>
+              <span className="lp-price-num">11</span>
+              <span className="lp-price-cents">.99</span>
+              <span className="lp-price-period">/ month</span>
+            </>
+          ) : (
+            <>
+              <span className="lp-price-num">14</span>
+              <span className="lp-price-cents">.99</span>
+              <span className="lp-price-period">/ month</span>
+            </>
+          )}
         </div>
+        {isYearly && (
+          <p className="lp-price-billed">
+            $143.88 billed annually · save $36 vs monthly
+          </p>
+        )}
         <ul className="lp-price-list">
           {features.map((f) => (
             <li key={f}>
@@ -858,20 +938,41 @@ function Pricing({ onPrimaryCtaClick }: { onPrimaryCtaClick: () => void }) {
             </li>
           ))}
         </ul>
-        <PrimaryTrialCta className="lp-cta-primary lp-cta-block" />
+
+        {/* CTA. Signed-out path opens Clerk SignUp; we encode the
+            selected cycle in the post-signup redirect URL so the
+            useEffect on this page can resume with the right plan.
+            Signed-in path goes straight to Stripe via the parent. */}
+        {isSignedIn ? (
+          <button
+            type="button"
+            className="lp-cta-primary lp-cta-block"
+            onClick={handleSignedInClick}
+          >
+            {isYearly
+              ? "Subscribe annually · $143.88"
+              : "Start 7-day free trial"}
+          </button>
+        ) : (
+          <SignUpButton
+            mode="modal"
+            forceRedirectUrl={
+              isYearly ? "/?signup=1&cycle=yearly" : "/?signup=1"
+            }
+          >
+            <button type="button" className="lp-cta-primary lp-cta-block">
+              {isYearly
+                ? "Subscribe annually · $143.88"
+                : "Start 7-day free trial"}
+            </button>
+          </SignUpButton>
+        )}
+
         <p className="lp-price-note">
-          $14.99/month, cancel anytime in one click from your account
-          settings. No long-term contract, no hidden fees, no off-season
-          obligation.
+          {isYearly
+            ? "$143.88 billed today, then once a year. Cancel anytime in one click from your account settings — access continues until your renewal date."
+            : "7 days free, then $14.99/month. Cancel inside 7 days and you pay $0. Cancel anytime after in one click."}
         </p>
-        <button
-          onClick={onPrimaryCtaClick}
-          className="lp-link"
-          style={{ display: "none" }}
-        >
-          {/* hidden — used as a programmatic CTA target if needed */}
-          checkout
-        </button>
       </div>
     </section>
   );

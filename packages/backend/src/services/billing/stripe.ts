@@ -7,11 +7,14 @@
 //      from a hosted Stripe page (no custom UI required).
 //
 // Required env:
-//   STRIPE_SECRET_KEY      — `sk_live_...` or `sk_test_...`
-//   STRIPE_WEBHOOK_SECRET  — `whsec_...` from the webhook endpoint
-//   STRIPE_PRICE_ID        — recurring price for $7.99/mo (created in
-//                             the Stripe dashboard or via CLI)
-//   FRONTEND_URL           — used for success/cancel redirect URLs
+//   STRIPE_SECRET_KEY        — `sk_live_...` or `sk_test_...`
+//   STRIPE_WEBHOOK_SECRET    — `whsec_...` from the webhook endpoint
+//   STRIPE_PRICE_ID          — recurring price for $14.99/mo (created
+//                               in the Stripe dashboard or via CLI)
+//   STRIPE_PRICE_ID_YEARLY   — recurring price for ~$143.88/year
+//                               (~$11.99/mo equivalent, 20% off). Optional;
+//                               annual checkout disabled if unset.
+//   FRONTEND_URL             — used for success/cancel redirect URLs
 //
 // We use Stripe's native fetch (no SDK dep) to keep the bundle small.
 // The Stripe REST API is stable enough that direct fetch is fine.
@@ -149,13 +152,24 @@ export async function ensureStripeCustomer(
 // Returns the hosted Checkout URL — frontend redirects to it. On
 // success Stripe redirects back to FRONTEND_URL/onboarding/success?
 // session_id={CHECKOUT_SESSION_ID}.
+export type BillingCycle = "monthly" | "yearly";
+
 export async function createCheckoutSession(
   prisma: PrismaClient,
   userId: string,
-): Promise<{ url: string; trialOffered: boolean }> {
+  cycle: BillingCycle = "monthly",
+): Promise<{ url: string; trialOffered: boolean; cycle: BillingCycle }> {
   const customerId = await ensureStripeCustomer(prisma, userId);
-  const priceId = process.env.STRIPE_PRICE_ID;
-  if (!priceId) throw new Error("STRIPE_PRICE_ID is not set");
+  // Two recurring prices. Monthly: $14.99 with 7-day trial. Yearly:
+  // $143.88 ($11.99/mo equivalent, ~20% off), NO trial — the
+  // upfront discount is the incentive, not a trial.
+  const monthlyPriceId = process.env.STRIPE_PRICE_ID;
+  const yearlyPriceId = process.env.STRIPE_PRICE_ID_YEARLY;
+  if (!monthlyPriceId) throw new Error("STRIPE_PRICE_ID is not set");
+  if (cycle === "yearly" && !yearlyPriceId) {
+    throw new Error("STRIPE_PRICE_ID_YEARLY is not set — annual checkout disabled");
+  }
+  const priceId = cycle === "yearly" ? yearlyPriceId! : monthlyPriceId;
   const frontendUrl = process.env.FRONTEND_URL ?? "http://localhost:5173";
   // Look up the user's prior-subscription history. If they've ever
   // had a stripeSubscriptionId attached (via the webhook on
@@ -167,7 +181,12 @@ export async function createCheckoutSession(
   });
   const hasHadSubscription =
     !!user?.stripeSubscriptionId || !!user?.subscriptionStatus;
-  const trialOffered = !hasHadSubscription;
+  // Trial only on monthly. Yearly is upfront — the discount IS the
+  // trade-off, so layering a trial on top would dilute the funnel
+  // and create awkward UX ("you get 7 days free, then we charge
+  // you $143.88 for the year"). Notion / Linear / Cursor all use
+  // this pattern.
+  const trialOffered = cycle === "monthly" && !hasHadSubscription;
 
   const payload: Record<string, string | number | undefined> = {
     customer: customerId,
@@ -182,17 +201,20 @@ export async function createCheckoutSession(
     // us verify the result on the success page.
     success_url: `${frontendUrl}/onboarding/success?session_id={CHECKOUT_SESSION_ID}`,
     cancel_url: `${frontendUrl}/onboarding/cancel`,
-    // Metadata for the webhook to correlate session → user.
+    // Metadata for the webhook to correlate session → user, plus
+    // the billing cycle so we can surface it in admin reporting.
     "metadata[user_id]": userId,
+    "metadata[billing_cycle]": cycle,
     // allow_promotion_codes in case you want to issue discounts.
     allow_promotion_codes: "true",
   };
 
   if (trialOffered) {
-    // 3-day free trial. After 3 days the card is charged $7.99.
-    // User can cancel anytime during the trial via the customer
-    // portal — they won't be charged if cancelled before day 3.
-    payload["subscription_data[trial_period_days]"] = 3;
+    // 7-day free trial on monthly only. After 7 days the card is
+    // charged $14.99. User can cancel anytime during the trial via
+    // the customer portal — they won't be charged if cancelled
+    // before day 7.
+    payload["subscription_data[trial_period_days]"] = 7;
   }
 
   const session = await stripeRequest<{ id: string; url: string }>(
@@ -200,7 +222,7 @@ export async function createCheckoutSession(
     "/checkout/sessions",
     payload,
   );
-  return { url: session.url, trialOffered };
+  return { url: session.url, trialOffered, cycle };
 }
 
 // Create a Customer Portal session — Stripe-hosted UI for the user to

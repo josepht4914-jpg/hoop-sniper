@@ -33,7 +33,7 @@ function validateProductionEnv(): void {
     FRONTEND_URL: "https://propedge-frontend.vercel.app — Stripe redirects + CORS",
     CLERK_SECRET_KEY: "Clerk JWT verification (sk_live_... or sk_test_...)",
     STRIPE_SECRET_KEY: "Stripe API auth (sk_live_... or sk_test_...)",
-    STRIPE_PRICE_ID: "Subscription price (price_...)",
+    STRIPE_PRICE_ID: "Monthly subscription price (price_...)",
     STRIPE_WEBHOOK_SECRET: "whsec_... — webhook signature verification",
   };
   const missing: string[] = [];
