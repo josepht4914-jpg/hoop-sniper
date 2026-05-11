@@ -343,6 +343,14 @@ export function buildServer(): FastifyInstance {
   // the sitemap. Public-by-design so RSS readers can subscribe.
   app.register(feedRoutes);
 
+  // Deploy retrigger marker (May 2026) — bumping to force the
+  // backend deploy workflow to run again after a stale Azure App
+  // Service. Routes registered below (sitemap, feed, reels) were
+  // shipped in source but the App Service was running pre-marketing
+  // code, surfacing as 404s on /api/admin/social-posts and 401s on
+  // /api/admin/subscribers. No behavior change — this is a cache-
+  // bust touchup.
+
   // Reel mp4 hosting at /reels/:filename. Meta's transcode pipeline
   // pulls reels from this URL when we hand them a video_url in the
   // create-container call. Public by construction — same root-mount
