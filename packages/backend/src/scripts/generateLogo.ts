@@ -592,6 +592,44 @@ function cutEdgeVariant(): string {
 const EDITORIAL_BG = "#0a0a0a"; // Near-black, deeper than navy
 const EDITORIAL_FG = "#facc15"; // Amber — Bloomberg-adjacent, owned by nobody in this category
 
+// Editorial — alternate inner-detail treatments. The "play wedge" inside
+// the bowl was an unintended YouTube/Spotify visual collision; these three
+// variants try different inner details (or nothing at all).
+function editorialEmptyVariant(): string {
+  return editorialBase("");
+}
+
+function editorialDotVariant(): string {
+  // Single filled circle — reads as a data point / model output. The most
+  // abstract option, doesn't anchor to any platform's visual language.
+  return editorialBase(`<circle cx="460" cy="370" r="32" fill="${EDITORIAL_FG}"/>`);
+}
+
+function editorialBarVariant(): string {
+  // Single thin horizontal line — reads as a stat row / ledger entry.
+  // Editorial-data publications use these as "rule lines" between data
+  // groups.
+  return editorialBase(`<rect x="350" y="358" width="220" height="24" fill="${EDITORIAL_FG}"/>`);
+}
+
+function editorialBase(innerDetail: string): string {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="${SIZE}" height="${SIZE}" viewBox="0 0 ${SIZE} ${SIZE}">
+  <rect width="${SIZE}" height="${SIZE}" fill="${EDITORIAL_BG}"/>
+  <path
+    d="M 180,180 H 720 V 560 H 380 V 900 H 180 Z M 320,300 H 600 V 440 H 320 Z"
+    fill="${EDITORIAL_FG}"
+    fill-rule="evenodd"/>
+  ${innerDetail}
+  <text x="180" y="990"
+        fill="${EDITORIAL_FG}"
+        font-size="68"
+        font-weight="700"
+        letter-spacing="12"
+        font-family="'JetBrains Mono', 'Berkeley Mono', 'IBM Plex Mono', Consolas, 'SF Mono', Menlo, monospace">PROPEDGE<tspan fill="${EDITORIAL_FG}" font-weight="900">.</tspan></text>
+</svg>`;
+}
+
 function editorialVariant(): string {
   // Geometry: all in 1080×1080 viewbox.
   // The P occupies the left-weighted area, leaving negative space on the
@@ -669,6 +707,10 @@ async function main(): Promise<void> {
   console.log("");
   // EDITORIAL — the frontend-design skill's committed direction
   await renderAndSave(editorialVariant(), "propedge-logo-editorial.png");
+  // Editorial alternates (different inner-bowl treatments)
+  await renderAndSave(editorialEmptyVariant(), "propedge-logo-editorial-empty.png");
+  await renderAndSave(editorialDotVariant(), "propedge-logo-editorial-dot.png");
+  await renderAndSave(editorialBarVariant(), "propedge-logo-editorial-bar.png");
 
   // ANTI-SLOP family (run first so they appear at top of dir listing)
   await renderAndSave(forwardEdgeVariant(), "propedge-logo-forward-edge.png");
