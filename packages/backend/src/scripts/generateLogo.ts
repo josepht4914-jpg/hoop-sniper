@@ -661,6 +661,50 @@ function editorialSigmaVariant(): string {
   return editorialBase(`<path d="${sigmaPath}" fill="${EDITORIAL_FG}"/>`);
 }
 
+function editorialStairVariant(): string {
+  // Stairstep chart going up-right inside the bowl. Every segment is
+  // horizontal or vertical — same 90° angle vocabulary as the P itself,
+  // so the chart reads as part of the letterform's geometry, not as a
+  // pasted-on decoration.
+  //
+  // Five steps from bottom-left to top-right, monotonically increasing.
+  // Reads as a winning streak / accuracy curve / model gains over time.
+  // The straight-segment shape avoids the AI-slop wavy-curve cliché.
+  //
+  // Bowl interior is x=320-600, y=300-440. Stairs are stroked, not
+  // filled, with stroke-width chosen to read at favicon sizes.
+  const path = `
+    M 340,425
+    L 340,405 L 400,405
+    L 400,385 L 460,385
+    L 460,360 L 520,360
+    L 520,335 L 580,335
+    L 580,315
+  `;
+  return editorialBase(`
+    <path d="${path}"
+      stroke="${EDITORIAL_FG}"
+      stroke-width="14"
+      stroke-linecap="butt"
+      stroke-linejoin="miter"
+      fill="none"/>
+  `);
+}
+
+function editorialDiagonalVariant(): string {
+  // Single straight diagonal going up-right inside the bowl. Pure
+  // minimalism — one mark, one direction, one statement: "up and to
+  // the right." Most-restrained possible interpretation of "increasing."
+  // The line is thick enough to read at small sizes but doesn't overpower
+  // the P.
+  return editorialBase(`
+    <line x1="340" y1="425" x2="580" y2="315"
+      stroke="${EDITORIAL_FG}"
+      stroke-width="20"
+      stroke-linecap="butt"/>
+  `);
+}
+
 function editorialTickVariant(): string {
   // Tick marks down the stem — converts the vertical stroke into a ruler /
   // measurement instrument. Says "data / measurement" without any chart or
@@ -788,6 +832,9 @@ async function main(): Promise<void> {
   await renderAndSave(editorialDeltaVariant(), "propedge-logo-editorial-delta.png");
   await renderAndSave(editorialSigmaVariant(), "propedge-logo-editorial-sigma.png");
   await renderAndSave(editorialTickVariant(), "propedge-logo-editorial-tick.png");
+  // Increasing-line variants (user request: "graph line that keeps increasing")
+  await renderAndSave(editorialStairVariant(), "propedge-logo-editorial-stair.png");
+  await renderAndSave(editorialDiagonalVariant(), "propedge-logo-editorial-diagonal.png");
 
   // ANTI-SLOP family (run first so they appear at top of dir listing)
   await renderAndSave(forwardEdgeVariant(), "propedge-logo-forward-edge.png");
