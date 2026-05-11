@@ -164,7 +164,10 @@ export function DashboardPage() {
               <span className="dash-accuracy-value">{cal.rollingMarginMae.toFixed(1)}</span>
               <span className="dash-accuracy-label">Margin MAE (pts)</span>
             </div>
-            <div className="dash-accuracy-cell">
+            <div
+              className="dash-accuracy-cell"
+              title="Brier score: lower is better. 0 is perfect, 0.25 is coin-flip."
+            >
               <span className="dash-accuracy-value">{cal.rollingBrier.toFixed(3)}</span>
               <span className="dash-accuracy-label">Brier score</span>
             </div>

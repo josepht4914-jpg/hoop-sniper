@@ -1121,8 +1121,12 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
         },
       };
     } catch (err) {
+      // Provider error bodies (Resend / Postmark / SendGrid) often
+      // echo back the recipient email and an internal request id —
+      // log them server-side but don't echo to the admin browser.
+      request.log.error({ err }, "social-preview email send failed");
       reply.code(502);
-      return { error: `email send failed: ${(err as Error).message}` };
+      return { error: "email send failed — check server logs for details" };
     }
   });
 
@@ -1238,8 +1242,24 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
         },
       };
     } catch (err) {
+      // Admin endpoint so we can include a categorized hint without
+      // leaking provider keys. The raw error stays in server logs.
+      request.log.error({ err }, "social-fire-now pipeline failed");
       reply.code(500);
-      return { error: `pipeline failed: ${(err as Error).message}` };
+      const msg = ((err as Error).message ?? "").toLowerCase();
+      // Match against substrings the providers commonly include in
+      // their error bodies — keep these broad so we don't fall
+      // through to "pipeline failed" for the common cases.
+      const category =
+        msg.includes("ffmpeg") || msg.includes("encode") || msg.includes("xfade") || msg.includes("rendering") ? "video render"
+        : msg.includes("twitter") || msg.includes("x api") || msg.includes("x.com") || msg.includes("oauth") || msg.includes("403 forbidden") ? "X (Twitter) upload"
+        : msg.includes("youtube") || msg.includes("google api") || msg.includes("quota") ? "YouTube upload"
+        : msg.includes("bluesky") || msg.includes("bsky") || msg.includes("at://") || msg.includes("at protocol") ? "Bluesky upload"
+        : msg.includes("instagram") || msg.includes("threads.net") || msg.includes("ig_") || msg.includes("meta graph") || msg.includes("graph.facebook.com") ? "Instagram/Threads upload"
+        : msg.includes("openai") || msg.includes("anthropic") || msg.includes("claude") || msg.includes("gemini") || msg.includes("gpt") ? "AI provider"
+        : msg.includes("resend") || msg.includes("smtp") || msg.includes("email") ? "email send"
+        : "pipeline";
+      return { error: `${category} failed — check server logs for details`, category };
     }
   });
 

@@ -77,12 +77,29 @@ export async function subscriberRoutes(app: FastifyInstance): Promise<void> {
         statusCode: 400,
       });
     }
-    const sub = await prisma.subscriber.update({
-      where: { email },
-      data: { lastSeenAt: new Date(), visits: { increment: 1 } },
-      select: { id: true },
-    }).catch(() => null);
-    if (!sub) return { data: null };
+    // Distinguish "user not in DB yet" (silent, expected — they haven't
+    // submitted their email yet) from "DB unreachable" (loud, alerting).
+    // The previous catch-all collapsed both into {data: null} and made
+    // outages invisible.
+    let sub: { id: string } | null = null;
+    try {
+      sub = await prisma.subscriber.update({
+        where: { email },
+        data: { lastSeenAt: new Date(), visits: { increment: 1 } },
+        select: { id: true },
+      });
+    } catch (err) {
+      // Prisma P2025 = "record to update not found" — that's the legit
+      // "not a subscriber yet" case. Anything else (P1001 DB unreachable,
+      // P1008 timeout, P2024 pool exhausted) is a real outage we want
+      // to surface in logs even though the response stays silent so
+      // unverified callers don't get a 5xx fingerprint.
+      const code = (err as { code?: string }).code;
+      if (code !== "P2025") {
+        request.log.error({ err, code }, "subscriber identify lookup failed");
+      }
+      return { data: null };
+    }
     return { data: sub };
   });
 }

@@ -97,37 +97,23 @@ export function PlayerStatChartModal({
 
   // Render via portal so the modal escapes any ancestor that creates
   // a new containing block (e.g. an animated parent with `transform`).
+  // Modal scaffolding uses the canonical .lfg-modal-scrim / .lfg-modal-panel
+  // classes (styles.css:3025+). Previously this component inlined its own
+  // scrim+panel with hardcoded rgba(2,6,23,0.72) and var(--bg-elevated) —
+  // tokens that don't exist in the design system. The audit (May 2026)
+  // flagged that this drifted from the rest of the modal usage on the site.
+  // Z-index bumped to 1000 here because chart modals open on top of player
+  // detail panels that themselves use the default scrim z-index of 50.
   return createPortal(
     <div
+      className="lfg-modal-scrim"
       onClick={onClose}
-      style={{
-        position: "fixed",
-        inset: 0,
-        background: "rgba(2, 6, 23, 0.72)",
-        backdropFilter: "blur(8px)",
-        WebkitBackdropFilter: "blur(8px)",
-        zIndex: 1000,
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        padding: 16,
-      }}
+      style={{ zIndex: 1000 }}
     >
       <div
+        className="lfg-modal-panel"
         onClick={(e) => e.stopPropagation()}
-        style={{
-          background: "var(--bg-elevated)",
-          color: "var(--text-primary)",
-          border: "1px solid var(--border-strong)",
-          borderRadius: 16,
-          padding: "22px 24px",
-          maxWidth: 540,
-          width: "100%",
-          boxShadow:
-            "0 1px 2px rgba(0,0,0,0.25), 0 24px 60px -12px rgba(0,0,0,0.55), 0 0 0 1px var(--border-subtle)",
-          backdropFilter: "blur(20px)",
-          WebkitBackdropFilter: "blur(20px)",
-        }}
+        style={{ maxWidth: 540, padding: "22px 24px" }}
       >
         <div
           style={{

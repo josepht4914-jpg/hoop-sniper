@@ -23,14 +23,10 @@ import { TEAM_COLOR } from "./UpcomingGamesPage";
 import { DocumentHead } from "../components/DocumentHead";
 import { PlayerStatChartModal } from "../components/PlayerStatChartModal";
 import { ShareButton } from "../components/ShareButton";
-
-const STAT_UNIT: Record<BestBet["stat"], string> = {
-  points: "pts",
-  rebounds: "reb",
-  assists: "ast",
-  threes: "3PM",
-  pra: "PRA",
-};
+// STAT_UNIT and tierStyles live in a shared module so BestBetsPage,
+// DashboardPage, and UpcomingGamesPage stay in lockstep. See May 2026
+// audit notes — color drift across pages was the trigger.
+import { STAT_UNIT, tierStyles } from "../lib/betDisplay";
 
 export function BestBetsPage(): JSX.Element {
   const [bets, setBets] = useState<BestBet[] | null>(null);
@@ -212,36 +208,10 @@ function SectionHeader({
 //   STRONG   → emerald (#16a34a)   — strongest model edge, highest confidence
 //   MODERATE → amber  (#d97706)    — middling edge, proceed with caution
 //   LEAN     → slate gray          — barely qualifying, lowest confidence
-// Background is a tinted version of the accent for subtle pop without
-// overwhelming the rest of the card; border uses a slightly stronger
-// alpha so the chip pops against `surface-alt` and `surface-1`.
-function tierStyles(tier: BestBet["strengthTier"]): {
-  bg: string;
-  border: string;
-  color: string;
-} {
-  switch (tier) {
-    case "strong":
-      return {
-        bg: "color-mix(in srgb, #16a34a 22%, transparent)",
-        border: "color-mix(in srgb, #16a34a 55%, transparent)",
-        color: "#16a34a",
-      };
-    case "moderate":
-      return {
-        bg: "color-mix(in srgb, #d97706 22%, transparent)",
-        border: "color-mix(in srgb, #d97706 55%, transparent)",
-        color: "#d97706",
-      };
-    case "lean":
-    default:
-      return {
-        bg: "color-mix(in srgb, #94a3b8 18%, transparent)",
-        border: "color-mix(in srgb, #94a3b8 45%, transparent)",
-        color: "#64748b",
-      };
-  }
-}
+// tierStyles is imported from lib/betDisplay — it returns CSS-var-backed
+// {bg, border, color} that share their values with Dashboard's PickCard
+// CSS classes. Audit (May 2026) flagged that the previously-inline
+// hardcoded hex values were drifting from the dash CSS class palette.
 
 function BestBetCard({ bet, rank }: { bet: BestBet; rank: number }): JSX.Element {
   const edgeAbs = Math.abs(bet.edge);
@@ -393,6 +363,11 @@ function BestBetCard({ bet, rank }: { bet: BestBet; rank: number }): JSX.Element
                 fontSize: 16,
                 fontWeight: 700,
                 color: "var(--text-primary)",
+                // Long hyphenated names (Gilgeous-Alexander, Caruso-McConnell)
+                // can otherwise force a horizontal scrollbar on 360px-wide
+                // viewports. `anywhere` only kicks in at the cell's hard edge.
+                overflowWrap: "anywhere",
+                minWidth: 0,
               }}
             >
               {bet.playerName}
@@ -529,7 +504,7 @@ function BestBetCard({ bet, rank }: { bet: BestBet; rank: number }): JSX.Element
           >
             {bet.sharpAgreement && (
               <SignalChip
-                label="📈 sharp"
+                label="↗ sharp"
                 tone="success"
                 title="Sportsbook line moved toward our pick since first capture — sharp money is on the same side."
               />
@@ -629,18 +604,8 @@ function BestBetCard({ bet, rank }: { bet: BestBet; rank: number }): JSX.Element
         </div>
       </div>
 
-      <style>{`
-        @media (max-width: 720px) {
-          .lfg-bet-row {
-            grid-template-columns: auto 1fr auto !important;
-            gap: 12px !important;
-          }
-          .lfg-bet-row > img,
-          .lfg-bet-row > div[aria-label$="placeholder"] {
-            display: none;
-          }
-        }
-      `}</style>
+      {/* Mobile collapse rules for .lfg-bet-row live in styles.css now —
+          previously injected as a per-render <style> tag here. */}
 
       {expanded && (
         <PickAnalysisPanel
@@ -1177,7 +1142,7 @@ function GameBetCard({ bet, rank }: { bet: BestGameBet; rank: number }): JSX.Ele
               fontVariantNumeric: "tabular-nums",
               lineHeight: 1,
             }}
-            title={`Composite confidence: edge ${bet.edge.toFixed(2)} relative to threshold`}
+            title={`Composite confidence: edge ${bet.edge.toFixed(1)} relative to threshold`}
           >
             {bet.score.toFixed(1)}
           </span>

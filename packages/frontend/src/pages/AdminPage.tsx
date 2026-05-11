@@ -95,6 +95,12 @@ export function AdminPage() {
   const [refreshMsg, setRefreshMsg] = useState("");
   const [days, setDays] = useState(7);
   const [error, setError] = useState("");
+  // Per-action loading flags. Box-score refresh runs ~30s on full slate;
+  // expert scrape can take 3-10 minutes. Without aria-busy + disabled,
+  // an admin clicks the button, sees nothing happen, and clicks again —
+  // which fires a second concurrent scrape that races the first.
+  const [refreshingActuals, setRefreshingActuals] = useState(false);
+  const [refreshingExperts, setRefreshingExperts] = useState(false);
 
   // Fetch a fresh Clerk JWT on mount, then refresh every 50s to stay
   // ahead of the ~60s Clerk token TTL. Without periodic refresh, an
@@ -214,6 +220,8 @@ export function AdminPage() {
   }
 
   async function refreshActuals() {
+    if (refreshingActuals) return;
+    setRefreshingActuals(true);
     setRefreshMsg("Fetching latest box scores from NBA.com…");
     try {
       const res = await fetch(`${API_BASE}/api/admin/results/refresh`, {
@@ -233,6 +241,8 @@ export function AdminPage() {
       await loadResults(token, days);
     } catch (e) {
       setRefreshMsg(`Refresh failed: ${(e as Error).message}`);
+    } finally {
+      setRefreshingActuals(false);
     }
   }
 
@@ -241,6 +251,8 @@ export function AdminPage() {
   // glitches) and the admin tab shows missing expert confirmations
   // on tonight's slate.
   async function refreshExperts() {
+    if (refreshingExperts) return;
+    setRefreshingExperts(true);
     setRefreshMsg("Scraping expert consensus (this may take ~3-10 min for full slate)…");
     try {
       const res = await fetch(`${API_BASE}/api/admin/expert-consensus/refresh`, {
@@ -263,6 +275,8 @@ export function AdminPage() {
       );
     } catch (e) {
       setRefreshMsg(`Expert refresh failed: ${(e as Error).message}`);
+    } finally {
+      setRefreshingExperts(false);
     }
   }
 
@@ -299,8 +313,8 @@ export function AdminPage() {
         }}
       >
         <div>
-          <h1 style={{ margin: 0, color: "var(--text-primary)" }}>Recent Picks vs Results</h1>
-          <div style={{ color: "var(--text-muted)", fontSize: 13, marginTop: 4 }}>
+          <h1 className="lfg-page-title">Recent Picks vs Results</h1>
+          <div className="lfg-page-lead" style={{ marginTop: 4 }}>
             How the model's predictions stacked up against actual outcomes.
           </div>
         </div>
@@ -325,16 +339,24 @@ export function AdminPage() {
           >
             {loading ? "Loading…" : "Reload"}
           </button>
-          <button type="button" onClick={refreshActuals} className="lfg-btn lfg-btn--primary lfg-btn--sm">
-            ↻ Pull box scores
+          <button
+            type="button"
+            onClick={refreshActuals}
+            disabled={refreshingActuals}
+            aria-busy={refreshingActuals}
+            className="lfg-btn lfg-btn--primary lfg-btn--sm"
+          >
+            {refreshingActuals ? "Pulling…" : "↻ Pull box scores"}
           </button>
           <button
             type="button"
             onClick={refreshExperts}
+            disabled={refreshingExperts}
+            aria-busy={refreshingExperts}
             className="lfg-btn lfg-btn--ghost lfg-btn--sm"
             title="Scrape covers.com / reddit / bettingpros / etc. for tonight's expert picks. Slow (~3-10 min)."
           >
-            ↻ Refresh experts
+            {refreshingExperts ? "Scraping…" : "↻ Refresh experts"}
           </button>
           {/* Logout removed (May 2026): admin auth now flows through
               Clerk; sign out via the UserButton in the top nav. */}
@@ -1316,6 +1338,7 @@ function LineSourceHealth({ token }: { token: string }) {
           onClick={() => setRefreshKey((k) => k + 1)}
           className="lfg-btn lfg-btn--ghost lfg-btn--sm"
           disabled={status === "loading"}
+          aria-busy={status === "loading"}
         >
           {status === "loading" ? "Checking…" : "↻ Recheck"}
         </button>
@@ -1938,6 +1961,7 @@ function DraftCard({
           type="button"
           onClick={() => onSave({ title, body })}
           disabled={busy || !dirty}
+          aria-busy={busy}
           className="lfg-btn"
         >
           {dirty ? "Save edits" : "Saved"}
@@ -1946,6 +1970,7 @@ function DraftCard({
           type="button"
           onClick={onPublish}
           disabled={busy || dirty}
+          aria-busy={busy}
           className="lfg-btn lfg-btn--primary"
           title={dirty ? "Save your edits first" : "Submit to Reddit now"}
         >
@@ -1955,6 +1980,7 @@ function DraftCard({
           type="button"
           onClick={onDiscard}
           disabled={busy}
+          aria-busy={busy}
           className="lfg-btn lfg-btn--ghost"
         >
           Discard
@@ -2177,6 +2203,7 @@ function SocialVariantsPanel({ token }: { token: string }) {
             type="button"
             onClick={sendPreview}
             disabled={sending}
+            aria-busy={sending}
             className="lfg-btn"
           >
             {sending ? "Sending…" : "Send preview email"}
@@ -2185,6 +2212,7 @@ function SocialVariantsPanel({ token }: { token: string }) {
             type="button"
             onClick={fireNow}
             disabled={firing}
+            aria-busy={firing}
             className="lfg-btn lfg-btn--primary"
             title="Trigger the full social pipeline NOW (reel + carousel + cross-post). Force-runs the video sub-pipeline even if ENABLE_VIDEO_PIPELINE isn't set."
           >
@@ -2296,12 +2324,12 @@ function SocialVariantsPanel({ token }: { token: string }) {
           >
             <thead>
               <tr style={{ color: "var(--text-muted)" }}>
-                <th style={cellHeader}>When</th>
-                <th style={cellHeader}>Platform</th>
-                <th style={cellHeader}>Variant</th>
-                <th style={cellHeader}>Status</th>
-                <th style={cellHeader}>UTM</th>
-                <th style={cellHeader}>Link</th>
+                <th scope="col" style={cellHeader}>When</th>
+                <th scope="col" style={cellHeader}>Platform</th>
+                <th scope="col" style={cellHeader}>Variant</th>
+                <th scope="col" style={cellHeader}>Status</th>
+                <th scope="col" style={cellHeader}>UTM</th>
+                <th scope="col" style={cellHeader}>Link</th>
               </tr>
             </thead>
             <tbody>

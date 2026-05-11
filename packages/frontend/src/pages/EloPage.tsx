@@ -56,12 +56,12 @@ export function EloPage() {
             <table className="lfg-table">
               <thead>
                 <tr>
-                  <th>#</th>
-                  <th>Team</th>
-                  <th style={{ textAlign: "right" }}>Rating</th>
-                  <th style={{ textAlign: "right" }}>GP</th>
-                  <th style={{ textAlign: "right" }}>Trend (last 5)</th>
-                  <th>Last game</th>
+                  <th scope="col">#</th>
+                  <th scope="col">Team</th>
+                  <th scope="col" style={{ textAlign: "right" }}>Rating</th>
+                  <th scope="col" style={{ textAlign: "right" }}>GP</th>
+                  <th scope="col" style={{ textAlign: "right" }}>Trend (last 5)</th>
+                  <th scope="col">Last game</th>
                 </tr>
               </thead>
               <tbody>

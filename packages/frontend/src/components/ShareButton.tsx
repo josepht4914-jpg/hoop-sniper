@@ -152,12 +152,15 @@ export function ShareButton({ text, url, title, label, tColor }: ShareButtonProp
             gap: 1,
           }}
         >
+          {/* Glyphs use double-struck Unicode letters (𝕏 𝔹 𝕣) where the platform has a
+              one-letter brand, with restrained mono symbols for the rest. Kept consistent
+              so the share menu reads as a system, not a sticker pack. */}
           <ShareItem href={intents.x} label="X (Twitter)" emoji="𝕏" />
-          <ShareItem href={intents.bluesky} label="Bluesky" emoji="🦋" />
+          <ShareItem href={intents.bluesky} label="Bluesky" emoji="𝔹" />
           <ShareItem href={intents.threads} label="Threads" emoji="◎" />
           <ShareItem href={intents.facebook} label="Facebook" emoji="f" />
-          <ShareItem href={intents.reddit} label="Reddit" emoji="🤖" />
-          <ShareItem href={intents.sms} label="Text message" emoji="💬" />
+          <ShareItem href={intents.reddit} label="Reddit" emoji="𝕣" />
+          <ShareItem href={intents.sms} label="Text message" emoji="✉" />
           <button
             type="button"
             role="menuitem"

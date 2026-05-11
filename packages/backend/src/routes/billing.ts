@@ -70,14 +70,12 @@ export async function billingRoutes(app: FastifyInstance): Promise<void> {
     try {
       user = await req.requireAuth();
     } catch (err) {
-      // Surface the actual reason — "missing bearer token" / "invalid
-      // token: <reason>" / "user has no email" — so frontend errors
-      // and backend logs both show what's wrong.
-      const msg = (err as Error).message;
-      // eslint-disable-next-line no-console
-      console.warn(`[billing] auth failed: ${msg}`);
+      // Log specifics server-side; frontend gets a generic 401 and
+      // redirects to sign-in. See comment in /subscription handler
+      // below for rationale.
+      req.log.warn({ err: (err as Error).message }, "billing/checkout auth failed");
       reply.code(401);
-      return { error: `auth: ${msg}` };
+      return { error: "authentication required" };
     }
     // If user already has access (active or trialing), no need to
     // checkout again. Send them to the portal instead so they can
@@ -87,8 +85,13 @@ export async function billingRoutes(app: FastifyInstance): Promise<void> {
         const session = await createPortalSession(prisma, user.id);
         return { url: session.url, alreadySubscribed: true };
       } catch (err) {
+        // Sanitize like the other Stripe-touching catches in this
+        // file. The raw error can contain Stripe object IDs and
+        // customer emails — don't echo back to the browser.
+        // eslint-disable-next-line no-console
+        console.error("[billing/checkout-portal-redirect]", (err as Error).message);
         reply.code(500);
-        return { error: (err as Error).message };
+        return { error: "portal session failed" };
       }
     }
     try {
@@ -120,14 +123,11 @@ export async function billingRoutes(app: FastifyInstance): Promise<void> {
     try {
       user = await req.requireAuth();
     } catch (err) {
-      // Surface the actual reason — "missing bearer token" / "invalid
-      // token: <reason>" / "user has no email" — so frontend errors
-      // and backend logs both show what's wrong.
-      const msg = (err as Error).message;
-      // eslint-disable-next-line no-console
-      console.warn(`[billing] auth failed: ${msg}`);
+      // Log specifics server-side; frontend gets a generic 401 and
+      // redirects to sign-in. See /subscription handler for rationale.
+      req.log.warn({ err: (err as Error).message }, "billing/portal auth failed");
       reply.code(401);
-      return { error: `auth: ${msg}` };
+      return { error: "authentication required" };
     }
     try {
       const session = await createPortalSession(prisma, user.id);
@@ -165,8 +165,11 @@ export async function billingRoutes(app: FastifyInstance): Promise<void> {
       try {
         user = await req.requireAuth();
       } catch (err) {
+        // Log specifics server-side; frontend gets a generic 401
+        // and redirects to sign-in regardless of reason.
+        req.log.warn({ err: (err as Error).message }, "billing/confirm-checkout auth failed");
         reply.code(401);
-        return { error: `auth: ${(err as Error).message}` };
+        return { error: "authentication required" };
       }
       const sessionId = req.body?.sessionId;
       if (!sessionId || typeof sessionId !== "string" || !sessionId.startsWith("cs_")) {
@@ -191,14 +194,14 @@ export async function billingRoutes(app: FastifyInstance): Promise<void> {
     try {
       user = await req.requireAuth();
     } catch (err) {
-      // Surface the actual reason — "missing bearer token" / "invalid
-      // token: <reason>" / "user has no email" — so frontend errors
-      // and backend logs both show what's wrong.
-      const msg = (err as Error).message;
-      // eslint-disable-next-line no-console
-      console.warn(`[billing] auth failed: ${msg}`);
+      // Log specifics server-side; frontend gets a generic 401 and
+      // redirects to sign-in. Previously echoed "missing bearer token"
+      // / "user has no email" back to the browser, which leaked
+      // implementation detail (and on 401 the frontend can't recover
+      // anyway — sign-in is the only action).
+      req.log.warn({ err: (err as Error).message }, "billing/subscription auth failed");
       reply.code(401);
-      return { error: `auth: ${msg}` };
+      return { error: "authentication required" };
     }
     const access = userHasAccess(user);
     // `hadSubscription` is true once the user has ever had a Stripe
