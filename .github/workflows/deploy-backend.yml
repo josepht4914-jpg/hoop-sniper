@@ -133,12 +133,58 @@ jobs:
           npm install --omit=dev --no-save --no-audit --no-fund --force \
             "@resvg/resvg-js-linux-x64-gnu" || true
 
+      # In an npm workspaces setup, `@prisma/client` hoists to ROOT
+      # `node_modules/` and `prisma generate` writes its output to
+      # wherever it resolved `@prisma/client` from. That can be EITHER
+      # `packages/backend/node_modules/.prisma/` (if a per-package
+      # install ran) or `node_modules/.prisma/` (the more common
+      # workspace-hoist outcome). Previously this step only checked the
+      # backend path, silently skipping when CI hoisted to root — the
+      # deploy then shipped the empty stub from `@prisma/client`'s
+      # postinstall, which is why `prisma.redditDraft` was undefined
+      # in prod after the May 10 deploy. Now we check both, prefer
+      # the freshest, and HARD-FAIL the deploy if neither has the
+      # models the source code actually uses.
       - name: Copy generated Prisma client
         run: |
-          if [ -d packages/backend/node_modules/.prisma ]; then
-            rm -rf _staging/node_modules/.prisma
-            cp -r packages/backend/node_modules/.prisma _staging/node_modules/.prisma
+          SRC=""
+          if [ -d packages/backend/node_modules/.prisma/client ]; then
+            SRC="packages/backend/node_modules/.prisma"
+          elif [ -d node_modules/.prisma/client ]; then
+            SRC="node_modules/.prisma"
           fi
+          if [ -z "$SRC" ]; then
+            echo "::error::No generated .prisma directory found — prisma generate did not produce output"
+            exit 1
+          fi
+          echo "Copying generated client from $SRC"
+          rm -rf _staging/node_modules/.prisma
+          cp -r "$SRC" _staging/node_modules/.prisma
+
+      # Smoke-check the generated client. If any model the source code
+      # references is missing from index.d.ts, prod will throw the
+      # "Cannot read properties of undefined (reading 'findMany')" error
+      # we already had to fix once. Failing the deploy here is FAR less
+      # bad than shipping a broken client and finding out via Sentry.
+      - name: Verify Prisma client has all models
+        run: |
+          INDEX="_staging/node_modules/.prisma/client/index.d.ts"
+          if [ ! -f "$INDEX" ]; then
+            echo "::error::generated client index.d.ts missing at $INDEX"
+            exit 1
+          fi
+          MISSING=""
+          for MODEL in redditDraft socialPost; do
+            if ! grep -q "$MODEL:" "$INDEX"; then
+              MISSING="$MISSING $MODEL"
+            fi
+          done
+          if [ -n "$MISSING" ]; then
+            echo "::error::generated Prisma client is missing models:$MISSING"
+            echo "Schema is probably out of sync with what was generated. Check the prisma generate step."
+            exit 1
+          fi
+          echo "✓ Prisma client has all expected models"
 
       # ── Slim node_modules ──────────────────────────────────────────
       # Strip Windows/macOS/musl Prisma binaries + dev tooling. Cuts
