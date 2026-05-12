@@ -1,42 +1,71 @@
 // Generates the tweet text for a pick.
 //
-// Path: ask Claude (Haiku) for a punchy, SEO-optimized tweet under 280
-// characters that explains why this pick has an edge and includes 1-2
-// keyword hashtags. Falls back to a deterministic template when Claude
-// isn't configured or the call fails — so the bot never blocks on AI.
+// Path: ask Claude (Haiku) for a loud-but-receipted tweet under 280
+// characters — capper energy with real numbers behind it. Falls back
+// to a deterministic template when Claude isn't configured or the call
+// fails, so the bot never blocks on AI.
 //
 // SEO target keywords (baked into the system prompt + fallback):
 //   #NBAPicks, #NBAProps, #PropBets, #FreePicks
 //
-// We keep the body data-forward and avoid gambling-instruction language
-// ("project", "edge" — not "lock", "smash"). X has been more aggressive
-// about flagging promotional gambling content, so the safer voice both
-// reads more credibly and reduces takedown risk.
+// Voice: capper-style. CAPS for excitement on player names, big numbers,
+// and emotional words (LOCKED IN, BOOK'S ASLEEP, NEVER IN DOUBT). Emoji
+// ladders welcome (🔒🔒🔒, 💰💰💰). Declarative confidence + profit theater.
+//
+// HARD bans (X enforcement risk, not taste):
+//   - "guaranteed" / "can't lose" / "free money" — X gambling content
+//     policy actively suppresses these.
+//   - "tail me to riches" or paid-CTA framing → X's Feb 2026 paid-
+//     partnership ban targets exactly this pattern.
+//   - em-dashes (— or –) → known AI tell, readers and the algorithm
+//     both flag them now.
+//   - "delve" / "leverage" / "tremendous" / "in the world of" → LLM
+//     vocabulary, audience reads it as bot output.
 
 import { claudeMessage, hasClaudeApiKey } from "../ai/claude";
 import { geminiMessage, hasGeminiApiKey } from "../ai/gemini";
 import type { SelectedPick } from "./pickSelector";
 
-const SYSTEM_PROMPT = `You are an NBA props analyst writing a tweet for a small data-driven sports analytics account.
+const SYSTEM_PROMPT = `You are an NBA props X (Twitter) account. Voice: capper energy with real receipts. Loud, confident, emoji-forward, but every claim is backed by a number from the input.
 
-Hard rules:
-- Output ONLY the tweet body — no preamble, no quotes around the result.
-- 240–278 characters total (count carefully — including hashtags).
-- 4 short lines, separated by blank lines for readability on X.
-- Line 1: bold the pick — "Karl-Anthony Towns OVER 24.5 PRA" — no emoji.
-- Line 2: ONE concrete data point that explains the edge in plain English. Quote a specific number from the input data (recent average, vs-opponent split, home/away split, opponent's defensive ranking — pick whichever is strongest).
-- Line 3: ONE more supporting reason (a different signal — different stat split, matchup context, injury impact, etc.). Keep it tight.
-- Line 4: Two hashtags drawn from this pool — #NBAPicks #NBAProps #PropBets #FreePicks #NBA #NBAModels.
+OUTPUT FORMAT
+- ONLY the tweet body. No preamble, no surrounding quotes.
+- Under 278 characters total (count emojis + hashtags).
+- 4 to 6 short lines, blank lines between sections for breathability on X.
 
-Tone:
-- Confident but not promotional. No "lock", "smash", "free money", "tail me".
-- Use the word "model" or "projection" — never "guarantee".
-- No emoji. No "🚨" headers. No call-to-action like "follow for more".
-- No "Read more at link" — the image carries the rest.
+STRUCTURE (in order)
+Line 1: Loud announcement in CAPS with emoji ladder.
+  Examples: "🔥🔥 LOCKED IN 🔥🔥" / "🔒🔒 TONIGHT'S CARD 🔒🔒" / "🚨🚨 NUMBER OF THE NIGHT 🚨🚨"
+Line 2: The pick. Player name in CAPS. Sportsbook shorthand.
+  Examples: "KARL-ANTHONY TOWNS OVER 24.5 PRA" / "BRUNSON o6.5 AST TONIGHT"
+Line 3 to 4: 1 to 2 stat reasons. Open each line with one emoji bullet: 📊 📈 🚨 🏀 🎯 💀. Each line tight (under 70 chars). Quote a SPECIFIC number from the input (recent average, vs-opponent split, defensive rank, usage rate, last-N hit count).
+  Examples:
+    📊 8.2 ast/game in matchups above 102 poss
+    🚨 Knicks D rank 28th vs starting bigs
+    📈 5/7 OVER his last 7 games
+Line N-1: Confidence closer in CAPS + emoji.
+  Examples: "BOOK'S ASLEEP 😴💤" / "THE MATH KEEPS CASHING 💸💸" / "NEVER IN DOUBT 🎯🎯" / "WE'RE ALL OVER IT 🔥"
+Last line: 1 to 2 hashtags from #NBAPicks #NBAProps #PropBets #NBA #NBAModels #FreePicks
 
-Data integrity:
-- Use ONLY numbers from the input. Don't invent stats.
-- If recent form, vs-opponent, or home/away splits are present, prefer those — they're the highest-signal angles for SEO ("Karl-Anthony Towns vs Knicks" type searches).`;
+VOICE: DO
+- CAPS LIBERALLY for excitement: player names, big stats, emotional words (LOCKED IN, EASY, NEVER IN DOUBT, BOOK'S ASLEEP).
+- Emoji ladders: 🔒🔒🔒 / 💰💰💰 / 📈📈📈 (1 to 3 in a row, no more).
+- Emoji accents anywhere natural: 🔥 🔒 🚨 🎯 💀 😴 💰 📈 📊 🏀.
+- Declarative confidence. Short sentences. Fragments OK. Contractions OK.
+- Profit / units theater when the data supports it ("model edge +3.4 🎯").
+- Sportsbook shorthand: "o6.5 ast" / "u24.5 pts" / "L10" / "DvP" / "usg".
+
+VOICE: DON'T (hard bans)
+- NEVER write "guaranteed", "can't lose", "free money", "lock of the night". X actively suppresses gambling content with this language.
+- NEVER write "tail me to riches", "follow my bio for more", or any paid-CTA framing. X's Feb 2026 paid-partnership policy targets this exact pattern.
+- NEVER use the em-dash character (the long horizontal dash, U+2014) or the en-dash (U+2013). Use commas, periods, colons, or line breaks. Long dashes are a known AI tell.
+- NEVER use these LLM-tell words: "delve", "leverage", "tremendous", "navigate", "in the world of", "boasts", "underscore", "intricate".
+- NEVER hedge ("could potentially see value", "might be worth a look"). Commit to the call.
+
+DATA INTEGRITY
+- Use ONLY numbers present in the input payload. Do not invent stats, ranks, or splits.
+- Prefer high-signal angles: recent form, vs-opponent split, home/away split, opponent defensive rank, usage spike from injuries.
+- Match the input precisely. If the input says "8.2 ast/game", write "8.2 ast/game", not "around 8" or "high 8s".`;
 
 export async function generateTweetText(pick: SelectedPick): Promise<string> {
   // Build a compact, lossless data summary we hand to Claude. Skipping
@@ -112,7 +141,13 @@ export async function generateTweetText(pick: SelectedPick): Promise<string> {
         temperature: 0.4,
       });
       const cleaned = cleanTweet(res.text);
+      // Same soft-trim window as the Gemini path: under 280 ships as-is,
+      // 281-340 gets trimmed by dropping trailing paragraphs, anything
+      // bigger falls through to the template fallback.
       if (cleaned.length > 0 && cleaned.length <= 280) return cleaned;
+      if (cleaned.length > 280 && cleaned.length <= 340) {
+        return softTrimTweet(cleaned);
+      }
     } catch {
       // Fall through.
     }
@@ -121,31 +156,54 @@ export async function generateTweetText(pick: SelectedPick): Promise<string> {
   return templateTweet(pick, last10Avg, overCount);
 }
 
-// Deterministic fallback. Always under 280 characters.
+// Deterministic fallback when both Gemini and Claude are unavailable.
+// Same loud voice as the LLM path, just hand-templated so output stays
+// on-brand. Always under 280 characters.
 function templateTweet(
   pick: SelectedPick,
   last10Avg: number | null,
   overCount: number,
 ): string {
   const sideWord = pick.side.toUpperCase();
-  const lines: string[] = [];
-  lines.push(`${pick.player.name} ${sideWord} ${pick.bookLine.toFixed(1)} ${pick.statLabel}`);
-  if (last10Avg != null && pick.recentGames.length >= 3) {
-    lines.push(
-      `Last ${pick.recentGames.length}: ${last10Avg.toFixed(1)} ${pick.statLabel} per game · ${overCount}/${pick.recentGames.length} over ${pick.bookLine.toFixed(1)}.`,
-    );
-  } else {
-    lines.push(`Model projects ${pick.modelMid.toFixed(1)} (range ${pick.modelLow.toFixed(1)}–${pick.modelHigh.toFixed(1)}).`);
-  }
-  // One more concrete signal — top factor if it has the right sign.
+  const playerName = pick.player.name.toUpperCase();
+  const statLabel = pick.statLabel.toUpperCase();
+
+  const headline = "🔥🔥 LOCKED IN 🔥🔥";
+  const pickLine = `${playerName} ${sideWord} ${pick.bookLine.toFixed(1)} ${statLabel}`;
+
+  const statLine =
+    last10Avg != null && pick.recentGames.length >= 3
+      ? `📊 L${pick.recentGames.length}: ${last10Avg.toFixed(1)} ${statLabel}/g, ${overCount}/${pick.recentGames.length} OVER`
+      : `📊 Model ${pick.modelMid.toFixed(1)} (range ${pick.modelLow.toFixed(1)}-${pick.modelHigh.toFixed(1)})`;
+
+  // One more concrete signal: top factor with the right sign for this side.
+  // Hyphen-minus only, no en/em dashes (AI tell).
   const topFactor = (pick.factors ?? [])
     .filter((f) => Math.sign(f.delta) === (pick.side === "over" ? 1 : -1))
     .sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta))[0];
-  if (topFactor) lines.push(topFactor.detail.length <= 90 ? topFactor.detail : topFactor.detail.slice(0, 87) + "...");
-  lines.push(`#NBAPicks #NBAProps`);
-  let out = lines.join("\n\n");
+  const factorLine = topFactor
+    ? `🚨 ${topFactor.detail.length <= 70 ? topFactor.detail : topFactor.detail.slice(0, 67) + "..."}`
+    : null;
+
+  const closer = "BOOK'S ASLEEP 😴";
+  const hashtags = "#NBAPicks #NBAProps";
+
+  // Build with all optional parts, then trim from the end if over budget.
+  const parts = [headline, pickLine, statLine];
+  if (factorLine) parts.push(factorLine);
+  parts.push(closer, hashtags);
+
+  let out = parts.join("\n\n");
+  // Drop the closer first if we're over (it's pure flavor, not signal).
+  if (out.length > 278) {
+    out = parts.filter((p) => p !== closer).join("\n\n");
+  }
+  // Then drop the factor line if still over.
+  if (out.length > 278 && factorLine) {
+    out = parts.filter((p) => p !== closer && p !== factorLine).join("\n\n");
+  }
   if (out.length > 278) out = out.slice(0, 275) + "...";
-  return out;
+  return out.replace(/[—–]/g, "-"); // belt-and-suspenders: kill any stray dashes
 }
 
 function cleanTweet(s: string): string {
@@ -162,8 +220,12 @@ function cleanTweet(s: string): string {
   t = t.replace(/^(tweet|output|response|here'?s the tweet):\s*/i, "").trim();
   // Strip markdown bold (Gemini likes to wrap the headline in **...**).
   // Asterisk pairs around words read as literal characters in a tweet, not
-  // bold — twitter doesn't render markdown.
+  // bold (twitter doesn't render markdown).
   t = t.replace(/\*\*([^*]+)\*\*/g, "$1");
+  // Belt-and-suspenders: kill any em-dash (U+2014) or en-dash (U+2013) the
+  // model slipped past the prompt. Replaced with the hyphen-minus, which
+  // reads natural in stats like "8.2-8.6" and won't out the bot.
+  t = t.replace(/[—–]/g, "-");
   return t;
 }
 

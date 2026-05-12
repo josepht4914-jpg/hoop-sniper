@@ -24,6 +24,7 @@
 // returns a 500 — much better than a full server crash.
 
 import type { SelectedPick } from "./pickSelector";
+import { SITE_HOST } from "./brand";
 
 const WIDTH = 1200;
 // Bumped from 700 to 760 so the wider/taller WHY THE EDGE chips can render
@@ -151,7 +152,7 @@ function buildSvg(pick: SelectedPick, headshotDataUrl: string | null): string {
   ${factorChipsSvg}
 
   <!-- Footer -->
-  <text x="60" y="${HEIGHT - 20}" font-family="Inter, Arial, sans-serif" font-size="14" fill="${TEXT_VERY_DIM}">propedge.com · NBA prop projections</text>
+  <text x="60" y="${HEIGHT - 20}" font-family="Inter, Arial, sans-serif" font-size="14" fill="${TEXT_VERY_DIM}">${SITE_HOST} · NBA prop projections</text>
   <text x="${WIDTH - 60}" y="${HEIGHT - 20}" font-family="Inter, Arial, sans-serif" font-size="14" fill="${TEXT_VERY_DIM}" text-anchor="end">Line: ${escapeText(pick.bookSource)}</text>
 </svg>`;
 }
