@@ -328,12 +328,13 @@ function buildHeroSvg(
       <stop offset="100%" stop-color="${BG_DARK}" stop-opacity="0.95"/>
     </linearGradient>
 
-    <!-- Distress filter for poster typography. Low-frequency noise +
-         displacement gives a sandblasted/silkscreen edge. Scale 3.5 is
-         tuned for the 130-170 font sizes used by the player name. -->
+    <!-- Distress filter for poster typography. v6: scale lowered from
+         3.5 to 1.8 so the silver letters get a TASTEFUL silkscreen
+         edge instead of looking like they're vibrating. Subtler = more
+         premium, like the PropKitchen reference. -->
     <filter id="distress" x="-2%" y="-2%" width="104%" height="104%">
-      <feTurbulence type="fractalNoise" baseFrequency="0.7" numOctaves="2" seed="9" result="noise"/>
-      <feDisplacementMap in="SourceGraphic" in2="noise" scale="3.5"/>
+      <feTurbulence type="fractalNoise" baseFrequency="0.85" numOctaves="2" seed="9" result="noise"/>
+      <feDisplacementMap in="SourceGraphic" in2="noise" scale="1.8"/>
     </filter>
 
     <!-- Lightning glow: soft outer bloom for the bolt strokes. Three
@@ -403,28 +404,23 @@ function buildHeroSvg(
   <!-- Layer 3: stadium spotlight cone -->
   <rect width="${WIDTH}" height="${HEIGHT}" fill="url(#spotlight)"/>
 
-  <!-- Layer 4: lightning bolts. Hand-authored polyline strokes routed
-       around the headshot area with a glow filter on the group. Strokes
-       are intentionally jagged (sharp polyline kinks) rather than smooth
-       curves so they read as electric, not as ribbons. White core +
-       team-color outer-bloom (via boltGlow filter) keeps them visible
-       against any team primary color, including dark navy. -->
+  <!-- Lightning bolts — CONFINED to the LEFT half (x < 640) so they
+       only sit behind the player image and never cross over the right
+       column where the name + pick line + stats live. Cleaner read
+       than the prior version where bolts crossed the title text.
+       Confined to upper portion (y < 700) so they don't compete with
+       the chart in the lower-right either. -->
   <g filter="url(#boltGlow)">
-    <polyline points="700,0 740,140 700,200 770,300 720,380 800,520" fill="none" stroke="${TEXT_WHITE}" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" opacity="0.95"/>
-    <polyline points="920,40 880,180 940,260 900,360 970,460" fill="none" stroke="${TEXT_WHITE}" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.9"/>
-    <polyline points="1040,180 1000,300 1060,400 1010,520" fill="none" stroke="${team.secondary}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" opacity="0.9"/>
-    <polyline points="540,80 580,220 540,300 610,440" fill="none" stroke="${TEXT_WHITE}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" opacity="0.7"/>
-    <polyline points="620,560 680,680 630,780 690,900" fill="none" stroke="${TEXT_WHITE}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.65"/>
+    <polyline points="60,180 110,300 70,400 140,520 90,640" fill="none" stroke="${TEXT_WHITE}" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.75"/>
+    <polyline points="260,200 220,320 290,420 230,560" fill="none" stroke="${TEXT_WHITE}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.55"/>
+    <polyline points="460,220 420,360 490,460 430,600" fill="none" stroke="${team.secondary}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.5"/>
   </g>
 
-  <!-- Layer 5: scattered tiny sparks. Adds noise without busying the
-       composition. Plain circles + low opacity. -->
-  <g opacity="0.7">
-    <circle cx="780" cy="90" r="2.5" fill="${TEXT_WHITE}"/>
-    <circle cx="950" cy="220" r="2" fill="${team.secondary}"/>
-    <circle cx="610" cy="350" r="2" fill="${TEXT_WHITE}"/>
-    <circle cx="880" cy="450" r="2.5" fill="${team.primary}"/>
-    <circle cx="1020" cy="580" r="2" fill="${TEXT_WHITE}"/>
+  <!-- A few sparks, also LEFT-half only, kept sparse for clean read. -->
+  <g opacity="0.6">
+    <circle cx="180" cy="240" r="2" fill="${TEXT_WHITE}"/>
+    <circle cx="380" cy="340" r="2" fill="${team.secondary}"/>
+    <circle cx="540" cy="420" r="2" fill="${TEXT_WHITE}"/>
   </g>
 
   <!-- BIG PropEdge masthead across the TOP. User flagged the prior
@@ -452,27 +448,34 @@ function buildHeroSvg(
        cleanly even when the player image bleeds wider than expected. -->
   <rect x="${HEAD_BOX_X + HEAD_BOX_W - 40}" y="${HEAD_BOX_Y}" width="80" height="${HEAD_BOX_H}" fill="url(#leftEdgeFade)"/>
 
-  <!-- Team logo (top-left of image area, tucked above the photo) -->
-  ${teamLogoDataUrl ? `<image href="${esc(teamLogoDataUrl)}" x="30" y="160" width="64" height="64" preserveAspectRatio="xMidYMid meet" opacity="0.9"/>` : ""}
+  <!-- Team logo INSIDE the masthead band (top-right of it), cleanly
+       separated from the player image. Was previously tucked under the
+       masthead at x=30, y=160 — which crashed into the photo edge. -->
+  ${teamLogoDataUrl ? `<image href="${esc(teamLogoDataUrl)}" x="30" y="36" width="92" height="92" preserveAspectRatio="xMidYMid meet" opacity="0.95"/>` : ""}
 
-  <!-- Matchup + tip time (right column header) -->
-  <text x="${COL_R_X}" y="190" font-size="22" font-weight="700" fill="${TEXT_DIM}" letter-spacing="4">${esc(pick.matchup.toUpperCase())}</text>
-  <text x="${COL_R_X}" y="216" font-size="14" font-weight="500" fill="${TEXT_VERY_DIM}" letter-spacing="3">${esc(formatTipTime(pick.gameDate))}</text>
+  <!-- Matchup + tip time (right column header). Single tight pair, no
+       overlap with the SHAI / GILGEOUS-ALEXANDER lines below. -->
+  <text x="${COL_R_X}" y="200" font-size="20" font-weight="700" fill="${TEXT_DIM}" letter-spacing="4">${esc(pick.matchup.toUpperCase())}</text>
+  <text x="${COL_R_X}" y="222" font-size="13" font-weight="600" fill="${TEXT_VERY_DIM}" letter-spacing="3">${esc(formatTipTime(pick.gameDate))}</text>
 
-  <!-- Player FIRST NAME (right column) -->
-  <text x="${COL_R_X}" y="${FIRST_NAME_Y + 50}" font-size="32" font-weight="700" fill="${TEXT_DIM}" letter-spacing="5" filter="url(#distress)">${esc(firstName)}</text>
+  <!-- Player FIRST NAME (right column) — crisp, no distress so it
+       doesn't look ragged at small sizes. -->
+  <text x="${COL_R_X}" y="${FIRST_NAME_Y + 50}" font-size="30" font-weight="700" fill="${TEXT_DIM}" letter-spacing="6">${esc(firstName).toUpperCase()}</text>
 
-  <!-- Player LAST NAME — dominant element in the right column -->
+  <!-- Player LAST NAME — dominant element in the right column. Distress
+       stays here (it's the focal element, like PropKitchen's silver
+       silkscreen type). -->
   ${lastName
     ? `<text x="${COL_R_X}" y="${LAST_NAME_Y + RIGHT_LAST_NAME_FS}" font-size="${RIGHT_LAST_NAME_FS}" font-weight="900" fill="${TEXT_WHITE}" letter-spacing="-2" filter="url(#distress)">${esc(lastName)}</text>`
     : ""}
 
   <!-- Team-color underline accent under the name -->
-  <rect x="${COL_R_X}" y="${LAST_NAME_Y + RIGHT_LAST_NAME_FS + 14}" width="120" height="6" fill="${team.primary}"/>
+  <rect x="${COL_R_X}" y="${LAST_NAME_Y + RIGHT_LAST_NAME_FS + 16}" width="100" height="4" fill="${team.primary}"/>
 
-  <!-- Pick line — "OVER 24.5 / PTS" in the right column, color-coded -->
-  <text x="${COL_R_X}" y="${RIGHT_PICK_Y}" font-size="${RIGHT_PICK_FS}" font-weight="900" fill="${sideColor}" letter-spacing="-2" filter="url(#distress)">${esc(pickLine1)}</text>
-  <text x="${COL_R_X}" y="${RIGHT_PICK_Y + RIGHT_PICK_FS * 0.92}" font-size="${RIGHT_PICK_FS * 0.7}" font-weight="900" fill="${sideColor}" letter-spacing="3">${esc(pickLine2)}</text>
+  <!-- Pick line — crisp green/red, no distress, lets the typography
+       read clean at small sizes. -->
+  <text x="${COL_R_X}" y="${RIGHT_PICK_Y}" font-size="${RIGHT_PICK_FS}" font-weight="900" fill="${sideColor}" letter-spacing="-2">${esc(pickLine1)}</text>
+  <text x="${COL_R_X}" y="${RIGHT_PICK_Y + RIGHT_PICK_FS * 0.92}" font-size="${Math.floor(RIGHT_PICK_FS * 0.65)}" font-weight="900" fill="${sideColor}" letter-spacing="4">${esc(pickLine2)}</text>
 
   <!-- Stat panel (right column lower half) -->
   <g>
