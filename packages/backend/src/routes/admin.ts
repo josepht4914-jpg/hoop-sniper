@@ -784,16 +784,19 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
   // tweet text + base64 image for each pick so the admin can sanity-check
   // before the next scheduled fire. Body: { count?: number }
   app.post("/digest/preview", async (request) => {
-    const body = (request.body ?? {}) as { count?: number };
+    const body = (request.body ?? {}) as { count?: number; includeStartedGames?: boolean };
     const count = Math.max(1, Math.min(5, body.count ?? 3));
     const { selectTopPicks } = await import("../services/social/pickSelector");
-    const { renderPickCard } = await import("../services/social/cardRenderer");
+    const { renderHeroPickCard } = await import("../services/social/heroCardRenderer");
     const { generateTweetText } = await import("../services/social/tweetCopy");
-    const picks = await selectTopPicks(prisma, { count });
+    const picks = await selectTopPicks(prisma, {
+      count,
+      includeStartedGames: body.includeStartedGames ?? false,
+    });
     const previews = await Promise.all(
       picks.map(async (pick) => {
         const [imagePng, tweetText] = await Promise.all([
-          renderPickCard(pick).catch((err) => {
+          renderHeroPickCard(pick).catch((err) => {
             request.log?.error({ digest: "preview-render-failed", err: (err as Error).message });
             return null;
           }),
