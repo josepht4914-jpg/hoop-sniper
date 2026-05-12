@@ -28,6 +28,7 @@
 
 import type { BestBet, BestGameBet } from "../bestBets/computeBestBets";
 import { SITE_BEST_BETS_HOST_PATH } from "./brand";
+import { RESVG_FONT_CONFIG } from "./fontConfig";
 
 const WIDTH = 1080;
 const HEIGHT = 1920;
@@ -87,7 +88,7 @@ export async function renderReelFrame(input: ReelInput): Promise<Buffer> {
   const resvg = new Resvg(svg, {
     fitTo: { mode: "width", value: WIDTH },
     background: BG,
-    font: { loadSystemFonts: true },
+    font: RESVG_FONT_CONFIG,
   });
   return resvg.render().asPng();
 }
@@ -302,7 +303,7 @@ export async function renderGameReelFrame(input: GameReelInput): Promise<Buffer>
   const resvg = new Resvg(svg, {
     fitTo: { mode: "width", value: WIDTH },
     background: BG,
-    font: { loadSystemFonts: true },
+    font: RESVG_FONT_CONFIG,
   });
   return resvg.render().asPng();
 }
