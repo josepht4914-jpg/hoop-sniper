@@ -5,7 +5,7 @@ import { analyzeMatchup, refreshSavedBookLines } from "../services/analytics/mat
 import { fetchUnderdogNba, getLinesForGame } from "../services/lines/sportsbookLines";
 import { getCalibrationSummary } from "../services/analytics/calibration";
 import { getSourceAccuracy } from "../services/consensus/expertSourceAccuracy";
-import { computeBestBets } from "../services/bestBets/computeBestBets";
+import { getOrComputeSnapshot } from "../services/bestBets/bestBetsSnapshot";
 import { filterClosedPlayoffSeries as filterClosedPlayoffSeriesShared } from "../services/playoffSeries";
 import { prewarmGameAnalysisCache } from "./picks";
 
@@ -640,15 +640,34 @@ export async function gamesRoutes(app: FastifyInstance): Promise<void> {
   });
 
   // GET /api/games/best-bets — curated top picks across tonight's slate.
-  // Delegates to the shared `computeBestBets` service so the daily 2pm
-  // CT email job (services/social/bestBetsEmail.ts) ranks bets the
-  // exact same way the page does. See computeBestBets.ts for the full
-  // quality-over-quantity gate + signal-stack scoring.
-  app.get("/best-bets", async () => {
-    // computeBestBets fires multiple prisma calls; wrap the whole
-    // helper so a Neon cold-start P1001 anywhere inside is retried
-    // rather than 500'd to the user.
-    return withRetry(() => computeBestBets(prisma));
+  // Reads from daily_best_bet_snapshots so repeated requests within the
+  // same Central-time calendar day return the SAME picks (was a real
+  // user-reported bug — picks shifted between page reloads because
+  // computeBestBets ran on each request against shifting upstream
+  // inputs). The 2pm CT email scheduler is the authoritative writer;
+  // a missing snapshot triggers a route-side live compute + write.
+  // See bestBetsSnapshot.ts for the full read/write contract.
+  app.get("/best-bets", async (_req, reply) => {
+    const snap = await withRetry(() =>
+      getOrComputeSnapshot(prisma, { logger: app.log }),
+    );
+    // 5-minute browser cache when we served from the snapshot table —
+    // the row won't change again today unless the scheduler or admin
+    // overwrites it. No-store when we fell back to live compute so the
+    // next request hits the route, sees the freshly-written row, and
+    // upgrades to the cached path.
+    if (snap.cached) {
+      reply.header("Cache-Control", "public, max-age=300");
+    } else {
+      reply.header("Cache-Control", "no-store");
+    }
+    return {
+      ...snap.result,
+      _source: snap.source,
+      _cached: snap.cached,
+      _slateDate: snap.slateDate,
+      _schemaMissing: snap.schemaMissing,
+    };
   });
 
   // GET /api/games/:id/lines — fetch live sportsbook lines (PrizePicks for
