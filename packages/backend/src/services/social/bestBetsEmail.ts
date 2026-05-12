@@ -64,6 +64,12 @@ export interface FireBestBetsResult {
   // still the contract; everything below is best-effort exposure.
   tweetStatus?: "sent" | "skipped" | "failed";
   tweetId?: string;
+  tweetReason?: string;
+  // True when X was skipped specifically because the API tier blocks
+  // media upload (Free-tier 402 CreditsDepleted). Different from a
+  // generic skip — the operator sees this in the result email and
+  // knows the fix is "upgrade to Basic" not "investigate logs".
+  tweetMediaBlocked?: boolean;
   blueskyStatus?: "sent" | "skipped" | "failed";
   blueskyUri?: string;
   // Which copy variant fired tonight (v-a / v-b / v-c). Stamped on
@@ -141,6 +147,8 @@ export async function fireBestBetsEmail(
 
     let tweetStatus: "sent" | "skipped" | "failed" = "skipped";
     let tweetId: string | undefined;
+    let tweetReason: string | undefined;
+    let tweetMediaBlocked = false;
     let blueskyStatus: "sent" | "skipped" | "failed" = "skipped";
     let blueskyUri: string | undefined;
 
@@ -189,8 +197,35 @@ export async function fireBestBetsEmail(
       if (tw.status === "fulfilled") {
         tweetStatus = tw.value.status;
         tweetId = tw.value.id;
+        tweetReason = tw.value.reason;
+        tweetMediaBlocked = tw.value.mediaBlocked === true;
+        if (tweetMediaBlocked) {
+          logger?.error({
+            bestBetsEmail: "tweet-media-blocked",
+            reason: tw.value.reason,
+            hint: "Twitter API tier blocks media upload (Free=402 CreditsDepleted). Upgrade to Basic ($100/mo) at developer.x.com to fix.",
+          });
+          // Fire a SEPARATE alert email so the operator sees the X
+          // outage in their inbox the same day, not buried in logs.
+          // Best-effort — a failure to send the alert doesn't change
+          // the overall cron status.
+          try {
+            await sendEmail({
+              to: recipient,
+              subject: "ALERT: PropEdge X (Twitter) post skipped — API tier blocks media",
+              html: renderXBlockedAlertHtml(tw.value.reason ?? "media-upload-blocked"),
+              text: renderXBlockedAlertText(tw.value.reason ?? "media-upload-blocked"),
+            });
+          } catch (alertErr) {
+            logger?.error({
+              bestBetsEmail: "x-blocked-alert-failed",
+              err: (alertErr as Error).message,
+            });
+          }
+        }
       } else {
         tweetStatus = "failed";
+        tweetReason = tw.reason?.message;
         logger?.error({ bestBetsEmail: "tweet-error", err: tw.reason?.message });
       }
       if (bsk.status === "fulfilled") {
@@ -208,6 +243,8 @@ export async function fireBestBetsEmail(
       pickCount,
       tweetStatus,
       tweetId,
+      tweetReason,
+      tweetMediaBlocked,
       blueskyStatus,
       blueskyUri,
       variant: rendered?.variant,
@@ -232,7 +269,12 @@ async function fireTweet(
   prisma: PrismaClient,
   logger: Logger | undefined,
   imageBuffers: Buffer[] = [],
-): Promise<{ status: "sent" | "skipped" | "failed"; id?: string }> {
+): Promise<{
+  status: "sent" | "skipped" | "failed";
+  id?: string;
+  reason?: string;
+  mediaBlocked?: boolean;
+}> {
   // If the video pipeline produced slide images, attach up to 4 to
   // the tweet. Twitter's engagement boost for image-attached tweets
   // is well-documented (~2-3× retweets vs text-only).
@@ -255,7 +297,12 @@ async function fireTweet(
   else if (r.status === "failed")
     logger?.error({ bestBetsEmail: "tweet-failed", reason: r.reason });
   else logger?.info({ bestBetsEmail: "tweet-skipped", reason: r.reason });
-  return { status: r.status, id: r.tweetId };
+  return {
+    status: r.status,
+    id: r.tweetId,
+    reason: r.reason,
+    mediaBlocked: r.mediaBlocked === true,
+  };
 }
 
 async function fireBluesky(
@@ -390,6 +437,49 @@ export function startBestBetsEmailScheduler(
 // --------------------------------------------------------------------
 // Rendering — plain text + HTML.
 // --------------------------------------------------------------------
+
+// Operator-facing alert when the daily X post was skipped because
+// the Twitter API tier blocks media upload. Plain prose, no brand
+// styling — it's a system alert, not a marketing email.
+function renderXBlockedAlertHtml(reason: string): string {
+  return `<!DOCTYPE html><html><body style="font-family:-apple-system,Segoe UI,Roboto,sans-serif;font-size:15px;line-height:1.5;color:#0b0e16;max-width:560px;margin:24px auto;padding:0 16px;">
+  <h2 style="font-size:18px;margin:0 0 12px;">X (Twitter) post skipped today</h2>
+  <p>Today's daily post shipped on Bluesky, IG, and email. X was <strong>skipped</strong> because the Twitter API tier doesn't allow media upload, and the post requires its image to look right.</p>
+  <p><strong>Error from Twitter:</strong></p>
+  <pre style="background:#f4f4f8;padding:10px;border-radius:6px;font-size:13px;white-space:pre-wrap;">${escapeHtmlAlert(reason)}</pre>
+  <p><strong>Fix:</strong> upgrade the API project to <a href="https://developer.x.com/en/portal/products/basic">Basic tier ($100/mo)</a> at developer.x.com. Media upload is gated behind Basic; Free tier returns 402 CreditsDepleted on any image POST.</p>
+  <p>Until that's fixed, X will keep skipping. Bluesky/IG/email are unaffected.</p>
+  <p style="color:#6c7691;font-size:12px;margin-top:24px;">PropEdge · automated alert</p>
+  </body></html>`;
+}
+
+function renderXBlockedAlertText(reason: string): string {
+  return [
+    "PropEdge — X (Twitter) post skipped today",
+    "",
+    "Today's daily post shipped on Bluesky, IG, and email. X was SKIPPED because the Twitter API tier blocks media upload.",
+    "",
+    `Error from Twitter: ${reason}`,
+    "",
+    "Fix: upgrade the API project to Basic tier ($100/mo) at developer.x.com.",
+    "Media upload is gated behind Basic; Free tier returns 402 CreditsDepleted on any image POST.",
+    "",
+    "Until then, X will keep skipping. Bluesky/IG/email are unaffected.",
+  ].join("\n");
+}
+
+function escapeHtmlAlert(s: string): string {
+  return s.replace(/[&<>"']/g, (c) => {
+    switch (c) {
+      case "&": return "&amp;";
+      case "<": return "&lt;";
+      case ">": return "&gt;";
+      case '"': return "&quot;";
+      case "'": return "&#39;";
+      default: return c;
+    }
+  });
+}
 
 function renderText(
   top: BestBet[],
