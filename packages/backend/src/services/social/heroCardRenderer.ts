@@ -119,16 +119,25 @@ export async function renderHeroPickCard(pick: SelectedPick): Promise<Buffer> {
   // installed. Deferring keeps the failure scoped to this render path.
   const { Resvg } = await import("@resvg/resvg-js");
 
-  // NBA CDN serves multiple sizes from the same path; the rest of the
-  // app uses 260x190 but for the hero we upgrade to 1040x760 so the
-  // image has the resolution to fill ~720px on canvas without blurring.
+  // Player image resolution chain:
+  //   1. Hand-curated action photo at assets/players/{slug}.png
+  //      (full-body, in-game; replaces the NBA-CDN headshot. Drop one
+  //      in to upgrade a player's card from headshot to action shot.)
+  //   2. NBA CDN headshot at 1040x760 (the rest of the app's default;
+  //      head-and-chest only, not ideal but always available).
+  const localPlayerImage = loadLocalPlayerImage(pick.player);
   const headshotUrl = pick.player.headshotUrl?.replace(/260x190/, "1040x760") ?? null;
   const [headshotDataUrl, teamLogoDataUrl] = await Promise.all([
-    headshotUrl ? fetchHeadshotDataUrl(headshotUrl) : Promise.resolve(null),
+    localPlayerImage
+      ? Promise.resolve(localPlayerImage)
+      : headshotUrl
+        ? fetchHeadshotDataUrl(headshotUrl)
+        : Promise.resolve(null),
     fetchTeamLogoDataUrl(pick.player.teamAbbr),
   ]);
+  const playerImageIsAction = localPlayerImage !== null;
 
-  const svg = buildHeroSvg(pick, headshotDataUrl, teamLogoDataUrl);
+  const svg = buildHeroSvg(pick, headshotDataUrl, teamLogoDataUrl, playerImageIsAction);
   const resvg = new Resvg(svg, {
     fitTo: { mode: "width", value: WIDTH },
     background: BG_DARK,
@@ -137,10 +146,48 @@ export async function renderHeroPickCard(pick: SelectedPick): Promise<Buffer> {
   return Buffer.from(resvg.render().asPng());
 }
 
+// Looks up a hand-curated action photo for this player at
+// assets/players/{playerSlug}.png. Slug = first-name-last-name lowercased,
+// non-alphanumerics → hyphens (so "Shai Gilgeous-Alexander" → "shai-gilgeous-alexander").
+// Returns null when no asset exists — the caller falls through to the NBA CDN headshot.
+// In-memory cache: re-render same player without re-reading disk.
+const localPlayerImageCache = new Map<string, string | null>();
+function loadLocalPlayerImage(player: { id: string; name: string }): string | null {
+  const slug = playerSlug(player.name);
+  if (localPlayerImageCache.has(slug)) return localPlayerImageCache.get(slug) ?? null;
+  const candidates = [
+    path.join(__dirname, "assets", "players", `${slug}.png`),
+    path.join(__dirname, "assets", "players", `${slug}.jpg`),
+    path.join(__dirname, "assets", "players", `${player.id}.png`),
+    path.join(__dirname, "assets", "players", `${player.id}.jpg`),
+  ];
+  for (const p of candidates) {
+    try {
+      const buf = readFileSync(p);
+      const ext = p.endsWith(".jpg") ? "jpeg" : "png";
+      const dataUrl = `data:image/${ext};base64,${buf.toString("base64")}`;
+      localPlayerImageCache.set(slug, dataUrl);
+      return dataUrl;
+    } catch {
+      // try next candidate
+    }
+  }
+  localPlayerImageCache.set(slug, null);
+  return null;
+}
+
+function playerSlug(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
 function buildHeroSvg(
   pick: SelectedPick,
   headshotDataUrl: string | null,
   teamLogoDataUrl: string | null,
+  playerImageIsAction: boolean,
 ): string {
   const team = TEAM_COLORS[pick.player.teamAbbr?.toUpperCase() ?? ""] ?? {
     primary: ACCENT_VIOLET,
@@ -177,59 +224,81 @@ function buildHeroSvg(
     ? pick.recentGames.reduce((s, g) => s + g.value, 0) / pick.recentGames.length
     : pick.modelMid;
 
-  // Headshot placement — matches the PropKitchen LeBron reference: player
-  // anchored to the RIGHT side of the canvas, body fills the right ~60%,
-  // headshot top extends near the top of the card so the name can overlap
-  // the upper edge of the player.
-  const HEAD_BOX_X = 440;
-  const HEAD_BOX_Y = 200;
-  const HEAD_BOX_W = 700;
-  const HEAD_BOX_H = 980;
+  // v5 layout (user feedback "image left big, chart right, logo bigger"):
+  //
+  //   Top:    BIG PropEdge wordmark banner (~140px tall, full width)
+  //   Left:   player image fills ~620px wide × ~900px tall, anchored
+  //           to the left edge. Body extends past the bottom canvas
+  //           edge for the poster bleed effect when an action-photo
+  //           asset is present.
+  //   Right:  vertical info column — player name (top), pick line,
+  //           and the stat panel + last-N chart stacked.
+  //
+  // When the player image is an action photo (from assets/players/),
+  // we let it fill the box and don't apply the team-color overlay
+  // (those photos are already in-game). Headshots get the dramatization.
+  const HEAD_BOX_X = 0;
+  const HEAD_BOX_Y = playerImageIsAction ? 160 : 200;
+  const HEAD_BOX_W = playerImageIsAction ? 660 : 620;
+  const HEAD_BOX_H = playerImageIsAction ? 1190 : 1000;
   const HEAD_CENTER_X = HEAD_BOX_X + HEAD_BOX_W / 2;
   const HEAD_CENTER_Y = HEAD_BOX_Y + HEAD_BOX_H / 2;
+  // Right-column info layout. Everything name + pick line + chart lives
+  // in this column.
+  const COL_R_X = 680;
+  const COL_R_W = WIDTH - COL_R_X - 40; // 360px wide
 
-  // Wrap the headshot in three stacked layers for cinematic depth:
-  //   1. Underlying glow halo behind the head (radial, team-color)
-  //   2. The image itself with drop-shadow + saturation crank filter
-  //   3. A team-color duotone overlay at multiply blend so the image
-  //      takes on the team palette instead of looking like a stock photo
+  // Image element. Action photos (assets/players/) get a softer
+  // treatment — just a drop shadow — since they're already in-game and
+  // dramatic. NBA-CDN headshots get the saturate+contrast crank +
+  // team-color rim halo to lift them out of headshot territory.
   const headshotEl = headshotDataUrl
-    ? `
-      <!-- Rim-light halo behind the head -->
-      <ellipse cx="${HEAD_CENTER_X}" cy="${HEAD_BOX_Y + 280}" rx="380" ry="320" fill="${team.primary}" opacity="0.55" filter="url(#rimGlow)"/>
-      <!-- The headshot itself -->
-      <image href="${esc(headshotDataUrl)}" x="${HEAD_BOX_X}" y="${HEAD_BOX_Y}" width="${HEAD_BOX_W}" height="${HEAD_BOX_H}" preserveAspectRatio="xMidYMin slice" filter="url(#headshotDramatize)"/>
-      <!-- Team-color tint, multiply blend, masked to the image bounds -->
-      <rect x="${HEAD_BOX_X}" y="${HEAD_BOX_Y}" width="${HEAD_BOX_W}" height="${HEAD_BOX_H}" fill="${team.primary}" opacity="0.12" style="mix-blend-mode:overlay"/>
-    `
+    ? playerImageIsAction
+      ? `
+        <!-- Subtle backing wash for image edges -->
+        <rect x="${HEAD_BOX_X}" y="${HEAD_BOX_Y}" width="${HEAD_BOX_W}" height="${HEAD_BOX_H}" fill="${team.primary}" opacity="0.05"/>
+        <!-- Full action photo, fills the box left-aligned, bleeds bottom -->
+        <image href="${esc(headshotDataUrl)}" x="${HEAD_BOX_X}" y="${HEAD_BOX_Y}" width="${HEAD_BOX_W}" height="${HEAD_BOX_H}" preserveAspectRatio="xMidYMid slice"/>
+        `
+      : `
+        <!-- Rim-light halo behind the headshot -->
+        <ellipse cx="${HEAD_CENTER_X}" cy="${HEAD_BOX_Y + 320}" rx="320" ry="340" fill="${team.primary}" opacity="0.55" filter="url(#rimGlow)"/>
+        <!-- Headshot with dramatization filter -->
+        <image href="${esc(headshotDataUrl)}" x="${HEAD_BOX_X}" y="${HEAD_BOX_Y}" width="${HEAD_BOX_W}" height="${HEAD_BOX_H}" preserveAspectRatio="xMidYMin slice" filter="url(#headshotDramatize)"/>
+        <!-- Team-color tint overlay -->
+        <rect x="${HEAD_BOX_X}" y="${HEAD_BOX_Y}" width="${HEAD_BOX_W}" height="${HEAD_BOX_H}" fill="${team.primary}" opacity="0.10" style="mix-blend-mode:overlay"/>
+        `
     : `<g><circle cx="${HEAD_CENTER_X}" cy="${HEAD_BOX_Y + 260}" r="220" fill="${BG_DEEP}" stroke="${team.primary}" stroke-width="6"/><text x="${HEAD_CENTER_X}" y="${HEAD_BOX_Y + 300}" font-size="180" font-weight="900" fill="${TEXT_DIM}" text-anchor="middle">${esc(initials(pick.player.name))}</text></g>`;
 
   const teamLogoEl = teamLogoDataUrl
     ? `<image href="${esc(teamLogoDataUrl)}" x="60" y="60" width="80" height="80" preserveAspectRatio="xMidYMid meet" opacity="0.95"/>`
     : "";
 
-  // Title block layout. Last name is the giant poster element; first
-  // name is a smaller superscript over it. Y positions chosen so the
-  // headshot can overlap the title's right edge.
-  const FIRST_NAME_Y = 200;
-  const LAST_NAME_Y = FIRST_NAME_Y + lastNameFontSize + 4;
-  const PICK_Y = LAST_NAME_Y + 90;
+  // Player name + pick line live in the RIGHT column (image takes left).
+  // Auto-shrink last name font to fit the 360px column WITHOUT distress
+  // displacement pushing the rightmost glyph off-canvas. Conservative
+  // divisor (640) so 18-char names like "GILGEOUS-ALEXANDER" land at
+  // ~36px and stay within column bounds even with the displacement
+  // filter adding 4px of jitter per edge.
+  const RIGHT_LAST_NAME_FS = lastName
+    ? Math.max(36, Math.min(88, Math.floor(640 / Math.max(lastName.length, 6))))
+    : 88;
+  const FIRST_NAME_Y = 220;
+  const LAST_NAME_Y = FIRST_NAME_Y + 48;
+  const RIGHT_PICK_Y = LAST_NAME_Y + RIGHT_LAST_NAME_FS + 60;
+  const RIGHT_PICK_FS = 64;
 
-  // Compact stat panel matching the PropKitchen LeBron reference:
-  // bottom-left corner, ~480x340 box containing the LINE/MODEL/AVG/EDGE
-  // row at the top and the last-7 bar chart underneath. NOT a full-width
-  // strip — it sits in a corner so the player image dominates the right
-  // and the mascot wordmark gets the opposite corner.
-  const PANEL_X = 50;
-  const PANEL_Y = 980;
-  const PANEL_W = 540;
-  const PANEL_H = 340;
-  // Chart sits in the lower portion of the panel.
+  // Stat panel — sits in the RIGHT column below the pick line.
+  // Contains LINE/MODEL/AVG/EDGE 2x2 grid + last-N chart underneath.
+  const PANEL_X = COL_R_X;
+  const PANEL_Y = 720;
+  const PANEL_W = COL_R_W;
+  const PANEL_H = 540;
   const CHART_GAMES = pick.recentGames.slice(0, 7).reverse(); // oldest → newest
-  const CHART_X = PANEL_X + 24;
-  const CHART_Y = PANEL_Y + 130;
-  const CHART_W = PANEL_W - 48;
-  const CHART_H = 180;
+  const CHART_X = PANEL_X + 18;
+  const CHART_Y = PANEL_Y + 250;
+  const CHART_W = PANEL_W - 36;
+  const CHART_H = 270;
   const chartSvg = buildLastNChart(CHART_GAMES, pick.bookLine, pick.side, sideColor, CHART_X, CHART_Y, CHART_W, CHART_H, team);
 
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -249,6 +318,12 @@ function buildHeroSvg(
       <stop offset="100%" stop-color="${team.primary}"/>
     </linearGradient>
     <linearGradient id="bottomFade" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="${BG_DARK}" stop-opacity="0"/>
+      <stop offset="100%" stop-color="${BG_DARK}" stop-opacity="0.95"/>
+    </linearGradient>
+    <!-- Horizontal fade from the right edge of the player image into
+         the dark canvas, so the right column reads cleanly. -->
+    <linearGradient id="leftEdgeFade" x1="0" y1="0" x2="1" y2="0">
       <stop offset="0%" stop-color="${BG_DARK}" stop-opacity="0"/>
       <stop offset="100%" stop-color="${BG_DARK}" stop-opacity="0.95"/>
     </linearGradient>
@@ -352,77 +427,78 @@ function buildHeroSvg(
     <circle cx="1020" cy="580" r="2" fill="${TEXT_WHITE}"/>
   </g>
 
-  <!-- Top accent bar (team-color gradient) -->
-  <rect width="${WIDTH}" height="10" fill="url(#topBar)"/>
+  <!-- BIG PropEdge masthead across the TOP. User flagged the prior
+       corner logo as "so small that no one is going to notice it" —
+       this version is the brand banner: 160px tall black band, BIG
+       typographic PROPEDGE rendered at 76px so it dominates regardless
+       of which PNG asset is loaded. The logo PNG sits to the LEFT of
+       the wordmark when available; the bar-chart icon makes the brand
+       feel like an analytics product. -->
+  <rect x="0" y="0" width="${WIDTH}" height="160" fill="#000000" opacity="0.78"/>
+  <rect x="0" y="0" width="${WIDTH}" height="6" fill="${team.primary}"/>
+  ${LOGO_DATA_URL
+    ? `<image href="${esc(LOGO_DATA_URL)}" x="${WIDTH / 2 - 230}" y="32" width="96" height="96" preserveAspectRatio="xMidYMid meet"/>`
+    : ""}
+  <text x="${WIDTH / 2 + (LOGO_DATA_URL ? 40 : 0)}" y="108" font-size="76" font-weight="900" fill="${TEXT_WHITE}" letter-spacing="6" text-anchor="middle">PROPEDGE</text>
 
-  <!-- Headshot — rendered BEHIND the title text z-order so the player
-       name overlaps the player image for the poster-collision feel. -->
+  <!-- Team-color band under the masthead -->
+  <rect x="0" y="160" width="${WIDTH}" height="4" fill="${team.primary}" opacity="0.9"/>
+
+  <!-- Player image fills the LEFT side, full canvas height. Bleeds past
+       bottom for the poster effect when an action photo asset is present. -->
   ${headshotEl}
 
-  <!-- Bottom fade — softer now since the stat panel is corner-only and
-       the wordmark is opposite-corner; we just want a little darkening
-       under the player's lower extent so the chart legends read. -->
-  <rect x="0" y="950" width="${WIDTH}" height="400" fill="url(#bottomFade)"/>
+  <!-- Soft right-edge fade on the image so the right column reads
+       cleanly even when the player image bleeds wider than expected. -->
+  <rect x="${HEAD_BOX_X + HEAD_BOX_W - 40}" y="${HEAD_BOX_Y}" width="80" height="${HEAD_BOX_H}" fill="url(#leftEdgeFade)"/>
 
-  <!-- Team logo (top-left) -->
-  ${teamLogoEl}
+  <!-- Team logo (top-left of image area, tucked above the photo) -->
+  ${teamLogoDataUrl ? `<image href="${esc(teamLogoDataUrl)}" x="30" y="160" width="64" height="64" preserveAspectRatio="xMidYMid meet" opacity="0.9"/>` : ""}
 
-  <!-- Matchup label (top-right, opposite the team logo) -->
-  <text x="${WIDTH - 60}" y="110" font-size="26" font-weight="700" fill="${TEXT_DIM}" letter-spacing="6" text-anchor="end">${esc(pick.matchup.toUpperCase())}</text>
-  <text x="${WIDTH - 60}" y="138" font-size="18" font-weight="500" fill="${TEXT_VERY_DIM}" letter-spacing="3" text-anchor="end">${esc(formatTipTime(pick.gameDate))}</text>
+  <!-- Matchup + tip time (right column header) -->
+  <text x="${COL_R_X}" y="190" font-size="22" font-weight="700" fill="${TEXT_DIM}" letter-spacing="4">${esc(pick.matchup.toUpperCase())}</text>
+  <text x="${COL_R_X}" y="216" font-size="14" font-weight="500" fill="${TEXT_VERY_DIM}" letter-spacing="3">${esc(formatTipTime(pick.gameDate))}</text>
 
-  <!-- Player FIRST NAME — smaller, sits over the giant last name -->
-  <text x="60" y="${FIRST_NAME_Y}" font-size="56" font-weight="700" fill="${TEXT_DIM}" letter-spacing="6" filter="url(#distress)">${esc(firstName)}</text>
+  <!-- Player FIRST NAME (right column) -->
+  <text x="${COL_R_X}" y="${FIRST_NAME_Y + 50}" font-size="32" font-weight="700" fill="${TEXT_DIM}" letter-spacing="5" filter="url(#distress)">${esc(firstName)}</text>
 
-  <!-- Player LAST NAME — distressed silver, dominant poster element -->
+  <!-- Player LAST NAME — dominant element in the right column -->
   ${lastName
-    ? `<text x="60" y="${LAST_NAME_Y}" font-size="${lastNameFontSize}" font-weight="900" fill="${TEXT_WHITE}" letter-spacing="-4" filter="url(#distress)">${esc(lastName)}</text>`
+    ? `<text x="${COL_R_X}" y="${LAST_NAME_Y + RIGHT_LAST_NAME_FS}" font-size="${RIGHT_LAST_NAME_FS}" font-weight="900" fill="${TEXT_WHITE}" letter-spacing="-2" filter="url(#distress)">${esc(lastName)}</text>`
     : ""}
 
-  <!-- Distressed underline accent under the name in team color -->
-  <rect x="60" y="${LAST_NAME_Y + 18}" width="220" height="8" fill="${team.primary}" filter="url(#distress)"/>
+  <!-- Team-color underline accent under the name -->
+  <rect x="${COL_R_X}" y="${LAST_NAME_Y + RIGHT_LAST_NAME_FS + 14}" width="120" height="6" fill="${team.primary}"/>
 
-  <!-- Pick line — "OVER 24.5" / "POINTS" in green or red -->
-  <text x="60" y="${PICK_Y}" font-size="${pickFontSize}" font-weight="900" fill="${sideColor}" letter-spacing="-3" filter="url(#distress)">${esc(pickLine1)}</text>
-  <text x="60" y="${PICK_Y + pickLineHeight}" font-size="${pickFontSize}" font-weight="900" fill="${sideColor}" letter-spacing="-3" filter="url(#distress)">${esc(pickLine2)}</text>
+  <!-- Pick line — "OVER 24.5 / PTS" in the right column, color-coded -->
+  <text x="${COL_R_X}" y="${RIGHT_PICK_Y}" font-size="${RIGHT_PICK_FS}" font-weight="900" fill="${sideColor}" letter-spacing="-2" filter="url(#distress)">${esc(pickLine1)}</text>
+  <text x="${COL_R_X}" y="${RIGHT_PICK_Y + RIGHT_PICK_FS * 0.92}" font-size="${RIGHT_PICK_FS * 0.7}" font-weight="900" fill="${sideColor}" letter-spacing="3">${esc(pickLine2)}</text>
 
-  <!-- Compact stat panel — bottom-left corner per PropKitchen LeBron
-       reference. Contains the LINE/MODEL/AVG/EDGE row up top, then the
-       last-7 bar chart underneath. Both inside ONE bordered box so the
-       receipts read as a unit, not a strip. -->
+  <!-- Stat panel (right column lower half) -->
   <g>
     <!-- Panel bg with team-color left stripe -->
     <rect x="${PANEL_X}" y="${PANEL_Y}" width="${PANEL_W}" height="${PANEL_H}" rx="14" fill="#04060c" opacity="0.92"/>
     <rect x="${PANEL_X}" y="${PANEL_Y}" width="8" height="${PANEL_H}" fill="${team.primary}"/>
 
-    <!-- LINE / MODEL / L7 AVG / EDGE row (top of panel) -->
-    <text x="${PANEL_X + 28}" y="${PANEL_Y + 36}" font-size="11" font-weight="700" fill="${TEXT_VERY_DIM}" letter-spacing="3">LINE</text>
-    <text x="${PANEL_X + 28}" y="${PANEL_Y + 76}" font-size="32" font-weight="900" fill="${TEXT_WHITE}">${pick.bookLine.toFixed(1)}</text>
+    <!-- LINE / MODEL / AVG / EDGE — 2x2 grid (column is too narrow for one row) -->
+    <text x="${PANEL_X + 24}" y="${PANEL_Y + 38}" font-size="11" font-weight="700" fill="${TEXT_VERY_DIM}" letter-spacing="3">LINE</text>
+    <text x="${PANEL_X + 24}" y="${PANEL_Y + 78}" font-size="32" font-weight="900" fill="${TEXT_WHITE}">${pick.bookLine.toFixed(1)}</text>
 
-    <text x="${PANEL_X + 160}" y="${PANEL_Y + 36}" font-size="11" font-weight="700" fill="${TEXT_VERY_DIM}" letter-spacing="3">MODEL</text>
-    <text x="${PANEL_X + 160}" y="${PANEL_Y + 76}" font-size="32" font-weight="900" fill="${TEXT_WHITE}">${pick.modelMid.toFixed(1)}</text>
+    <text x="${PANEL_X + 200}" y="${PANEL_Y + 38}" font-size="11" font-weight="700" fill="${TEXT_VERY_DIM}" letter-spacing="3">MODEL</text>
+    <text x="${PANEL_X + 200}" y="${PANEL_Y + 78}" font-size="32" font-weight="900" fill="${TEXT_WHITE}">${pick.modelMid.toFixed(1)}</text>
 
-    <text x="${PANEL_X + 290}" y="${PANEL_Y + 36}" font-size="11" font-weight="700" fill="${TEXT_VERY_DIM}" letter-spacing="3">L${pick.recentGames.length || 0} AVG</text>
-    <text x="${PANEL_X + 290}" y="${PANEL_Y + 76}" font-size="32" font-weight="900" fill="${TEXT_WHITE}">${recentAvg.toFixed(1)}</text>
+    <text x="${PANEL_X + 24}" y="${PANEL_Y + 130}" font-size="11" font-weight="700" fill="${TEXT_VERY_DIM}" letter-spacing="3">L${pick.recentGames.length || 0} AVG</text>
+    <text x="${PANEL_X + 24}" y="${PANEL_Y + 170}" font-size="32" font-weight="900" fill="${TEXT_WHITE}">${recentAvg.toFixed(1)}</text>
 
-    <text x="${PANEL_X + 420}" y="${PANEL_Y + 36}" font-size="11" font-weight="700" fill="${TEXT_VERY_DIM}" letter-spacing="3">EDGE</text>
-    <text x="${PANEL_X + 420}" y="${PANEL_Y + 76}" font-size="32" font-weight="900" fill="${sideColor}">${pick.edge >= 0 ? "+" : ""}${pick.edge.toFixed(1)}</text>
+    <text x="${PANEL_X + 200}" y="${PANEL_Y + 130}" font-size="11" font-weight="700" fill="${TEXT_VERY_DIM}" letter-spacing="3">EDGE</text>
+    <text x="${PANEL_X + 200}" y="${PANEL_Y + 170}" font-size="32" font-weight="900" fill="${sideColor}">${pick.edge >= 0 ? "+" : ""}${pick.edge.toFixed(1)}</text>
 
-    <!-- Divider -->
-    <line x1="${PANEL_X + 24}" y1="${PANEL_Y + 110}" x2="${PANEL_X + PANEL_W - 24}" y2="${PANEL_Y + 110}" stroke="${team.primary}" stroke-width="1" opacity="0.4"/>
+    <!-- Divider above chart -->
+    <line x1="${PANEL_X + 18}" y1="${PANEL_Y + 210}" x2="${PANEL_X + PANEL_W - 18}" y2="${PANEL_Y + 210}" stroke="${team.primary}" stroke-width="1" opacity="0.4"/>
   </g>
 
-  <!-- Last-7 bar chart inside the panel. -->
+  <!-- Last-N bar chart inside the right panel. -->
   ${chartSvg}
-
-  <!-- Footer: PropEdge wordmark in the BOTTOM-RIGHT corner, mirroring
-       PropKitchen's mascot-corner treatment. Opposite the stat panel
-       so the canvas is balanced. -->
-  ${WORDMARK_DATA_URL
-    ? `<image href="${esc(WORDMARK_DATA_URL)}" x="${WIDTH - 240}" y="${HEIGHT - 70}" width="180" height="28" preserveAspectRatio="xMidYMid meet"/>`
-    : LOGO_DATA_URL
-      ? `<image href="${esc(LOGO_DATA_URL)}" x="${WIDTH - 84}" y="${HEIGHT - 76}" width="48" height="36" preserveAspectRatio="xMidYMid meet"/>`
-      : `<text x="${WIDTH - 50}" y="${HEIGHT - 44}" font-size="22" font-weight="900" fill="${TEXT_WHITE}" letter-spacing="5" text-anchor="end">PROPEDGE</text>`}
 </svg>`;
 }
 
