@@ -822,20 +822,41 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
   });
 
   // POST /api/admin/digest/send — manually send a digest email right now.
-  // Body: { recipient?: string; count?: number; dryRun?: boolean }
-  // Defaults: recipient = process.env.DAILY_DIGEST_RECIPIENT, count = 3.
-  // Use this to test the full pipeline (Resend send included) any time.
+  // Body: { recipient?, count?, dryRun?, autoPostTweets?, autoPostBluesky? }
+  // Defaults:
+  //   recipient        = process.env.DAILY_DIGEST_RECIPIENT
+  //   count            = 3
+  //   dryRun           = false
+  //   autoPostTweets   = process.env.DAILY_DIGEST_AUTOPOST_TWEETS === "true"
+  //   autoPostBluesky  = process.env.DAILY_DIGEST_AUTOPOST_BLUESKY === "true"
+  //
+  // Why expose the autopost flags as body params: the daily scheduler reads
+  // them from env, but the manual /digest/send fire previously dropped them
+  // on the floor, so a one-off admin trigger couldn't post to X or Bluesky
+  // even with the env vars set. Now: body overrides env, env is the default.
   app.post("/digest/send", async (request) => {
-    const body = (request.body ?? {}) as { recipient?: string; count?: number; dryRun?: boolean };
+    const body = (request.body ?? {}) as {
+      recipient?: string;
+      count?: number;
+      dryRun?: boolean;
+      autoPostTweets?: boolean;
+      autoPostBluesky?: boolean;
+    };
     const recipient = body.recipient ?? process.env.DAILY_DIGEST_RECIPIENT;
     if (!recipient) {
       return { error: true, message: "No recipient (set DAILY_DIGEST_RECIPIENT or pass recipient in body)" };
     }
     const { fireDailyDigest } = await import("../services/social/dailyDigest");
+    const autoPostTweets =
+      body.autoPostTweets ?? process.env.DAILY_DIGEST_AUTOPOST_TWEETS === "true";
+    const autoPostBluesky =
+      body.autoPostBluesky ?? process.env.DAILY_DIGEST_AUTOPOST_BLUESKY === "true";
     const result = await fireDailyDigest(prisma, {
       recipient,
       count: body.count ?? 3,
       dryRun: body.dryRun ?? false,
+      autoPostTweets,
+      autoPostBluesky,
       logger: app.log,
     });
     return { data: result };
