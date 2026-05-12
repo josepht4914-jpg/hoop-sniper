@@ -119,12 +119,21 @@ export function templateAnalytical(pick: SelectedPick): string {
   const edgeAbs = Math.abs(pick.modelMid - pick.bookLine);
   lines.push(`Model: ${pick.modelMid.toFixed(1)}, line lags by ${edgeSign}${edgeAbs.toFixed(1)}`);
 
-  // Line 4: synthesis (deterministic — pull the highest-magnitude factor)
-  const topFactor = (pick.factors ?? [])
-    .filter((f) => f.detail && Math.abs(f.delta) > 0.3)
-    .sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta))[0];
+  // Line 4: opponent / matchup angle. Prefer a factor whose label or
+  // detail mentions the matchup or defense, so the post reads like a
+  // PropKitchen Harper post (which always includes the opponent
+  // context). Falls back to the highest-magnitude factor when no
+  // matchup-specific factor is present.
+  const factors = (pick.factors ?? []).filter((f) => f.detail && Math.abs(f.delta) > 0.3);
+  const matchupFactor = factors.find((f) =>
+    /matchup|defense|vs |allows|opponent|rim|paint|zone/i.test(`${f.label} ${f.detail}`),
+  );
+  const topFactor = matchupFactor ?? factors.sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta))[0];
   if (topFactor) {
-    const detail = topFactor.detail.replace(/[—–]/g, ",");
+    // Normalize em-dash/en-dash + surrounding whitespace into a clean
+    // ", " separator. Previous version replaced just the dash and left
+    // its flanking spaces, producing " , " which read as a typo.
+    const detail = topFactor.detail.replace(/\s*[—–]\s*/g, ", ");
     lines.push(detail.length > 100 ? detail.slice(0, 99) + "." : detail);
   }
 
