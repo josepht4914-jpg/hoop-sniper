@@ -262,6 +262,12 @@ export async function postTweetThread(
 
   const postedIds: string[] = [];
   let prevId: string | undefined = undefined;
+  // Twitter Free tier returns HTTP 402 "CreditsDepleted" on media
+  // uploads since paid tier is required for image attachments. When
+  // we hit that on the very first tweet, switch the entire thread to
+  // text-only and keep going rather than failing the whole post.
+  // Empty card on Free tier is still better than nothing.
+  let mediaUploadAvailable = true;
 
   try {
     for (let i = 0; i < tweets.length; i++) {
@@ -269,12 +275,31 @@ export async function postTweetThread(
       const body =
         t.text.length > MAX_TWEET_LEN ? t.text.slice(0, MAX_TWEET_LEN - 1) + "…" : t.text;
 
-      // Upload images for this tweet (if any).
+      // Upload images for this tweet (if any) AND if the API tier
+      // hasn't already failed us on a media upload earlier in the
+      // thread. On 402 from the FIRST media upload, we degrade to
+      // text-only for the rest of the thread.
       const mediaIds: string[] = [];
-      if (t.images && t.images.length > 0) {
+      if (mediaUploadAvailable && t.images && t.images.length > 0) {
         for (const img of t.images.slice(0, 4)) {
-          const { mediaId } = await uploadTwitterImage(img, config);
-          mediaIds.push(mediaId);
+          try {
+            const { mediaId } = await uploadTwitterImage(img, config);
+            mediaIds.push(mediaId);
+          } catch (uploadErr) {
+            const msg = (uploadErr as Error).message;
+            // 402 (CreditsDepleted) on Free tier, 403 with permission
+            // errors, or 429 rate-limit on media: degrade to text-only
+            // rather than crashing the thread. Anything else propagates.
+            if (/twitter media upload (402|403|429)/.test(msg)) {
+              // eslint-disable-next-line no-console
+              console.warn(
+                `[twitter] Media upload blocked (${msg.slice(0, 80)}). Falling back to text-only for the rest of the thread.`,
+              );
+              mediaUploadAvailable = false;
+              break;
+            }
+            throw uploadErr;
+          }
         }
       }
 

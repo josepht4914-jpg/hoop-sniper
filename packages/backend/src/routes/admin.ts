@@ -8,6 +8,8 @@ import {
   getRecentSourceHealth,
   getSourceHealthSummary,
 } from "../services/consensus/expertConsensus";
+import { isMissingTableError } from "../services/util/schemaErrors";
+import { writeSnapshot } from "../services/bestBets/bestBetsSnapshot";
 
 type StatKind = "points" | "rebounds" | "assists" | "threes" | "pra";
 
@@ -885,6 +887,26 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     return { data: result };
   });
 
+  // POST /api/admin/best-bets/recompute-snapshot — force-overwrite
+  // today's daily_best_bet_snapshots row with a freshly-computed
+  // ranking. Use when injury news drops late and the 2pm scheduler's
+  // snapshot is now wrong. Does NOT fire socials/email — just refreshes
+  // what the BestBetsPage reads. Returns the new pick + game-bet
+  // counts so the admin UI can confirm what landed.
+  app.post("/best-bets/recompute-snapshot", async () => {
+    const out = await writeSnapshot(prisma, "admin-recompute", {
+      logger: app.log,
+    });
+    return {
+      data: {
+        slateDate: out.slateDate,
+        pickCount: out.result.data.length,
+        gameBetCount: out.result.gameBets.length,
+        schemaMissing: out.schemaMissing ?? false,
+      },
+    };
+  });
+
   // --- Educational slideshows (TikTok / IG carousel queue) ---
   // The slideshow pipeline produces 6-8 slide PNGs per topic, ready to
   // post manually to TikTok / IG until the platform APIs come through.
@@ -1725,21 +1747,10 @@ function round1(n: number): number {
   return Math.round(n * 10) / 10;
 }
 
-// Detects the specific Prisma error raised when a model's underlying
-// table doesn't exist in the DB yet. Two ways this surfaces:
-//   - Prisma's typed error code P2021 ("relation does not exist") —
-//     newer client versions
-//   - Raw Postgres error code 42P01 surfaced through the message
-//     when the typed error wrapping fails
-// We check both. Used by the admin GET handlers to fall back to an
-// empty-data response with a diagnostic hint instead of a 500.
-function isMissingTableError(err: unknown): boolean {
-  if (err == null) return false;
-  const e = err as { code?: string; message?: string };
-  if (e.code === "P2021") return true;
-  const msg = (e.message ?? "").toLowerCase();
-  return msg.includes("does not exist") && msg.includes("relation");
-}
+// Re-export the shared missing-table predicate so the existing call
+// sites in this file keep working unchanged. The implementation lives
+// in services/util/schemaErrors.ts now that a second caller
+// (bestBetsSnapshot) needs the same check.
 
 // Base URL of the deployed backend, used to build preview URLs for
 // the admin "fire now" endpoint's asset links. Falls back to the

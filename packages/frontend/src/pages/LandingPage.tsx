@@ -413,7 +413,7 @@ function Hero() {
         <p className="lp-sub">
           A calibrated NBA prop model that learns from yesterday&apos;s
           misses to sharpen tonight&apos;s lines. Minutes-aware, matchup-aware,
-          lineup-aware — and every pick ships with the full factor stack
+          lineup-aware, and every pick ships with the full factor stack
           so you see exactly why the model rates it an edge before risking
           a unit.
         </p>
@@ -574,7 +574,7 @@ function ProductPreview() {
         Every pick comes with the math behind it.
       </h2>
       <p className="lp-section-sub">
-        No black boxes. Click any pick to see the full factor stack — minutes
+        No black boxes. Click any pick to see the full factor stack: minutes
         projection, matchup grades, defender history, lineup-aware splits, expert
         consensus. You decide what to bet; we hand you the receipts.
       </p>
@@ -582,7 +582,7 @@ function ProductPreview() {
         <ProductFeatureCard
           icon={<IconChart />}
           title="Model accuracy, in public"
-          desc="Every pick the model emits gets reconciled against the actual stat line. The hit rate is published — wins AND losses visible. No cherry-picked screenshots, no curated highlights."
+          desc="Every pick the model emits gets reconciled against the actual stat line. The hit rate is published: wins AND losses visible. No cherry-picked screenshots, no curated highlights."
         />
         <ProductFeatureCard
           icon={<IconLayers />}
@@ -621,12 +621,12 @@ function Differentiators() {
   const rows = [
     {
       label: "Same-pick everywhere?",
-      us: "No — picks differ by book line. We compare the model to YOUR line.",
-      them: "Yes — generic 'over' calls regardless of line",
+      us: "No. Picks differ by book line. We compare the model to YOUR line.",
+      them: "Yes, generic 'over' calls regardless of line",
     },
     {
       label: "Show model accuracy publicly?",
-      us: "Yes — every pick reconciled against the actual stat",
+      us: "Yes, every pick reconciled against the actual stat",
       them: "Cherry-picked highlights only",
     },
     {
@@ -652,7 +652,7 @@ function Differentiators() {
       <p className="lp-section-sub">
         Most pick services are vibes wrapped in confidence. We built the
         opposite: every projection comes with its receipts so you can argue the
-        edge with anyone — your own model included.
+        edge with anyone, your own model included.
       </p>
       <div className="lp-diff-table">
         <div className="lp-diff-header">
@@ -686,7 +686,7 @@ function HowItWorks() {
     {
       n: "02",
       title: "The model projects",
-      body: "Calibrated baseline + a stack of distinct empirical factors per player-stat (defender history, lineup-aware splits, scenario-matched baselines, schedule context, market signal, and more). Each factor's weight is tuned by reconciled history — factors that don't predict reality get shrunk to zero.",
+      body: "Calibrated baseline + a stack of distinct empirical factors per player-stat (defender history, lineup-aware splits, scenario-matched baselines, schedule context, market signal, and more). Each factor's weight is tuned by reconciled history. Factors that don't predict reality get shrunk to zero.",
     },
     {
       n: "03",
@@ -970,7 +970,7 @@ function Pricing({
 
         <p className="lp-price-note">
           {isYearly
-            ? "$143.88 billed today, then once a year. Cancel anytime in one click from your account settings — access continues until your renewal date."
+            ? "$143.88 billed today, then once a year. Cancel anytime in one click from your account settings; access continues until your renewal date."
             : "7 days free, then $14.99/month. Cancel inside 7 days and you pay $0. Cancel anytime after in one click."}
         </p>
       </div>
@@ -1027,7 +1027,7 @@ function FinalCTA() {
       <div className="lp-finalcta-inner">
         <h2>Ready to see the math?</h2>
         <p>
-          3 days on us. No charge. No contract. If the picks don&apos;t move the
+          7 days on us. No charge. No contract. If the picks don&apos;t move the
           needle, cancel and you pay nothing.
         </p>
         <PrimaryTrialCta className="lp-cta-primary" arrow />
