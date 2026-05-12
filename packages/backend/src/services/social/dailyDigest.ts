@@ -18,7 +18,7 @@
 
 import type { PrismaClient } from "@prisma/client";
 import { selectTopPicks, type SelectedPick } from "./pickSelector";
-import { renderPickCard } from "./cardRenderer";
+import { renderHeroPickCard } from "./heroCardRenderer";
 import { generateTweetText } from "./tweetCopy";
 import { generateLongFormAnalysis } from "./longFormAnalysis";
 import { sendEmail } from "./emailClient";
@@ -103,7 +103,11 @@ export async function fireDailyDigest(
   const built = await Promise.all(
     picks.map(async (pick, i) => {
       const [imagePng, tweetText, analysis] = await Promise.all([
-        renderPickCard(pick).catch(() => null),
+        renderHeroPickCard(pick).catch((err) => {
+          // eslint-disable-next-line no-console
+          console.warn("[dailyDigest] heroCardRenderer failed:", (err as Error).message);
+          return null;
+        }),
         generateTweetText(pick),
         generateLongFormAnalysis(pick),
       ]);
