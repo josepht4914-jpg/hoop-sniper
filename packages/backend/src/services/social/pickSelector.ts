@@ -168,10 +168,17 @@ export async function selectTopPicks(
   // 2) Recent picks for dedupe — don't pitch the same player two days in
   //    a row. We dedupe on player (cross-stat) since pitching the same guy
   //    on different props on consecutive days reads as repetitive too.
+  //
+  // Only "sent" rows count toward dedupe. "skipped" rows (dry-runs from
+  // admin previews + the digest scheduler's no-op dry-runs) and "failed"
+  // rows (Resend / API failures that never reached an audience) shouldn't
+  // burn a pick's eligibility for the actual next-day post. Previous
+  // behaviour included "skipped" which made repeated /digest/send dry-runs
+  // leave the next live fire with zero picks.
   const recentPicks = await prisma.dailyPick.findMany({
     where: {
       emailedAt: { gte: new Date(now.getTime() - dedupeWindowDays * 86_400_000) },
-      status: { in: ["sent", "skipped"] },
+      status: "sent",
     },
     select: { playerId: true, stat: true, gameId: true },
   });
