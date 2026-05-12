@@ -216,37 +216,33 @@ function buildHeroSvg(
   // Pick line — "OVER 24.5" on one line, "POINTS" on the next.
   const pickLine1 = `${sideLabel} ${pick.bookLine.toFixed(1)}`;
   const pickLine2 = pick.statLabel.toUpperCase();
-  const pickFontSize = 110;
-  const pickLineHeight = pickFontSize * 0.92;
+  // v8: matches PropKitchen LeBron reference. Player on RIGHT, typography
+  // on LEFT, stat panel bottom-left, mascot bottom-right. Pick size 130
+  // so it fits inside the 480px left column without overflowing into the
+  // player image area on the right.
+  const pickFontSize = 130;
+  const pickLineHeight = pickFontSize * 0.85;
 
   // Recent log average (used in slim bottom strip — model vs line vs recent).
   const recentAvg = pick.recentGames.length > 0
     ? pick.recentGames.reduce((s, g) => s + g.value, 0) / pick.recentGames.length
     : pick.modelMid;
 
-  // v5 layout (user feedback "image left big, chart right, logo bigger"):
-  //
-  //   Top:    BIG PropEdge wordmark banner (~140px tall, full width)
-  //   Left:   player image fills ~620px wide × ~900px tall, anchored
-  //           to the left edge. Body extends past the bottom canvas
-  //           edge for the poster bleed effect when an action-photo
-  //           asset is present.
-  //   Right:  vertical info column — player name (top), pick line,
-  //           and the stat panel + last-N chart stacked.
-  //
-  // When the player image is an action photo (from assets/players/),
-  // we let it fill the box and don't apply the team-color overlay
-  // (those photos are already in-game). Headshots get the dramatization.
-  const HEAD_BOX_X = 0;
-  const HEAD_BOX_Y = playerImageIsAction ? 160 : 200;
-  const HEAD_BOX_W = playerImageIsAction ? 660 : 620;
-  const HEAD_BOX_H = playerImageIsAction ? 1190 : 1000;
+  // v8 layout — PropKitchen LeBron reference, literal:
+  //   Player image: RIGHT half (full canvas height, bleeds bottom).
+  //   Typography:   LEFT half top — first name, then HUGE last name,
+  //                 then HUGE pick line, then "POINTS".
+  //   Team logo:    LEFT center (circular badge, just below pick text).
+  //   Stat panel:   BOTTOM-LEFT corner (~470x460 — avatar header +
+  //                 LINE/ODDS/AVG row + bar chart + active filters).
+  //   Mascot:       BOTTOM-RIGHT corner (PropEdge logo + wordmark).
+  //   Lightning:    BEHIND the player's head/shoulders on the right.
+  const HEAD_BOX_X = 540;
+  const HEAD_BOX_Y = 0;
+  const HEAD_BOX_W = 540;
+  const HEAD_BOX_H = HEIGHT;
   const HEAD_CENTER_X = HEAD_BOX_X + HEAD_BOX_W / 2;
   const HEAD_CENTER_Y = HEAD_BOX_Y + HEAD_BOX_H / 2;
-  // Right-column info layout. Everything name + pick line + chart lives
-  // in this column.
-  const COL_R_X = 680;
-  const COL_R_W = WIDTH - COL_R_X - 40; // 360px wide
 
   // Image element. Action photos (assets/players/) get a softer
   // treatment — just a drop shadow — since they're already in-game and
@@ -274,31 +270,31 @@ function buildHeroSvg(
     ? `<image href="${esc(teamLogoDataUrl)}" x="60" y="60" width="80" height="80" preserveAspectRatio="xMidYMid meet" opacity="0.95"/>`
     : "";
 
-  // Player name + pick line live in the RIGHT column (image takes left).
-  // Auto-shrink last name font to fit the 360px column WITHOUT distress
-  // displacement pushing the rightmost glyph off-canvas. Conservative
-  // divisor (640) so 18-char names like "GILGEOUS-ALEXANDER" land at
-  // ~36px and stay within column bounds even with the displacement
-  // filter adding 4px of jitter per edge.
-  const RIGHT_LAST_NAME_FS = lastName
-    ? Math.max(36, Math.min(88, Math.floor(640 / Math.max(lastName.length, 6))))
-    : 88;
-  const FIRST_NAME_Y = 220;
-  const LAST_NAME_Y = FIRST_NAME_Y + 48;
-  const RIGHT_PICK_Y = LAST_NAME_Y + RIGHT_LAST_NAME_FS + 60;
-  const RIGHT_PICK_FS = 64;
+  // Left-column typography. Auto-scaled so long names fit inside the
+  // LEFT half (~480px wide) without crashing into the player image.
+  // 18-char "GILGEOUS-ALEXANDER" must fit — that drives the min font.
+  const LEFT_LAST_NAME_FS = lastName
+    ? Math.max(44, Math.min(110, Math.floor(800 / Math.max(lastName.length, 6))))
+    : 110;
+  const FIRST_NAME_FS = Math.max(32, Math.min(48, Math.floor(LEFT_LAST_NAME_FS * 0.4)));
+  // Explicit baseline Y positions to prevent typography overlap. Each
+  // text element's BASELINE (where SVG positions text by default) is
+  // separated by enough margin to fit the font size plus descent.
+  const FIRST_NAME_Y = 100;
+  const LAST_NAME_Y = FIRST_NAME_Y + 90;
+  const PICK1_Y = LAST_NAME_Y + 200;
+  const PICK2_Y = PICK1_Y + 130;
 
-  // Stat panel — sits in the RIGHT column below the pick line.
-  // Contains LINE/MODEL/AVG/EDGE 2x2 grid + last-N chart underneath.
-  const PANEL_X = COL_R_X;
-  const PANEL_Y = 720;
-  const PANEL_W = COL_R_W;
-  const PANEL_H = 540;
+  // Stat panel — BOTTOM-LEFT corner per reference.
+  const PANEL_X = 50;
+  const PANEL_Y = 850;
+  const PANEL_W = 470;
+  const PANEL_H = 460;
   const CHART_GAMES = pick.recentGames.slice(0, 7).reverse(); // oldest → newest
-  const CHART_X = PANEL_X + 18;
-  const CHART_Y = PANEL_Y + 250;
-  const CHART_W = PANEL_W - 36;
-  const CHART_H = 270;
+  const CHART_X = PANEL_X + 24;
+  const CHART_Y = PANEL_Y + 200;
+  const CHART_W = PANEL_W - 48;
+  const CHART_H = 220;
   const chartSvg = buildLastNChart(CHART_GAMES, pick.bookLine, pick.side, sideColor, CHART_X, CHART_Y, CHART_W, CHART_H, team);
 
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -338,6 +334,54 @@ function buildHeroSvg(
     <filter id="distress" x="-2%" y="-2%" width="104%" height="104%">
       <feTurbulence type="fractalNoise" baseFrequency="0.85" numOctaves="2" seed="9" result="noise"/>
       <feDisplacementMap in="SourceGraphic" in2="noise" scale="1.8"/>
+    </filter>
+
+    <!-- Chrome silver gradient — v8.2: softer middle-band so letters
+         remain readable. Previous version had near-black at 50-55%
+         which broke "G" → "C" visual at distance. -->
+    <linearGradient id="chromeSilver" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="35%" stop-color="#e2e5ec"/>
+      <stop offset="50%" stop-color="#8a8e98"/>
+      <stop offset="55%" stop-color="#6a6e78"/>
+      <stop offset="62%" stop-color="#a5a9b3"/>
+      <stop offset="85%" stop-color="#f0f2f7"/>
+      <stop offset="100%" stop-color="#c4c8d1"/>
+    </linearGradient>
+
+    <!-- Chrome green gradient — same dramatic 7-stop curve as silver -->
+    <linearGradient id="chromeGreenOver" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#d4ffe6"/>
+      <stop offset="25%" stop-color="#5cf5a8"/>
+      <stop offset="50%" stop-color="#066a32"/>
+      <stop offset="55%" stop-color="#033d1d"/>
+      <stop offset="62%" stop-color="#28d684"/>
+      <stop offset="85%" stop-color="#a5ffce"/>
+      <stop offset="100%" stop-color="#0f6b3a"/>
+    </linearGradient>
+
+    <!-- Chrome red gradient — same 7-stop curve for UNDER picks -->
+    <linearGradient id="chromeRedUnder" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffd4d4"/>
+      <stop offset="25%" stop-color="#ff7a7a"/>
+      <stop offset="50%" stop-color="#5a0a0a"/>
+      <stop offset="55%" stop-color="#3a0505"/>
+      <stop offset="62%" stop-color="#ff4848"/>
+      <stop offset="85%" stop-color="#ffb0b0"/>
+      <stop offset="100%" stop-color="#7a1818"/>
+    </linearGradient>
+
+    <!-- Inner shadow filter for the chrome typography. Creates the
+         "carved" 3D effect — letters look like polished metal sitting
+         on the canvas rather than flat colored text. -->
+    <filter id="chromeShadow" x="-5%" y="-5%" width="110%" height="115%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="3" result="blur"/>
+      <feOffset in="blur" dx="0" dy="6" result="off"/>
+      <feComponentTransfer in="off" result="shadow"><feFuncA type="linear" slope="0.7"/></feComponentTransfer>
+      <feMerge>
+        <feMergeNode in="shadow"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
     </filter>
 
     <!-- Lightning glow: soft outer bloom for the bolt strokes. Three
@@ -407,93 +451,98 @@ function buildHeroSvg(
   <!-- Layer 3: stadium spotlight cone -->
   <rect width="${WIDTH}" height="${HEIGHT}" fill="url(#spotlight)"/>
 
-  <!-- Lightning bolts + sparks removed (design-review finding D1/D2:
-       even confined to the left half, the boltGlow filter's stdDev=6
-       bloom bleeds past the player edge into the right column, and the
-       polylines themselves read as "AI Slop decorative elements" rather
-       than purposeful design. The team-color radial gradient already
-       provides atmosphere; the player photo is the focal element. No
-       wavy/electric decoration needed.) -->
-
-  <!-- BIG PropEdge masthead across the TOP. User flagged the prior
-       corner logo as "so small that no one is going to notice it" —
-       this version is the brand banner: 160px tall black band, BIG
-       typographic PROPEDGE rendered at 76px so it dominates regardless
-       of which PNG asset is loaded. The logo PNG sits to the LEFT of
-       the wordmark when available; the bar-chart icon makes the brand
-       feel like an analytics product. -->
-  <rect x="0" y="0" width="${WIDTH}" height="160" fill="#000000" opacity="0.78"/>
-  <rect x="0" y="0" width="${WIDTH}" height="6" fill="${team.primary}"/>
-  ${LOGO_DATA_URL
-    ? `<image href="${esc(LOGO_DATA_URL)}" x="${WIDTH / 2 - 230}" y="32" width="96" height="96" preserveAspectRatio="xMidYMid meet"/>`
-    : ""}
-  <text x="${WIDTH / 2 + (LOGO_DATA_URL ? 40 : 0)}" y="108" font-size="76" font-weight="900" fill="${TEXT_WHITE}" letter-spacing="6" text-anchor="middle">PROPEDGE</text>
-
-  <!-- Team-color band under the masthead -->
-  <rect x="0" y="160" width="${WIDTH}" height="4" fill="${team.primary}" opacity="0.9"/>
-
-  <!-- Player image fills the LEFT side, full canvas height. Bleeds past
-       bottom for the poster effect when an action photo asset is present. -->
-  ${headshotEl}
-
-  <!-- Soft right-edge fade on the image so the right column reads
-       cleanly even when the player image bleeds wider than expected. -->
-  <rect x="${HEAD_BOX_X + HEAD_BOX_W - 40}" y="${HEAD_BOX_Y}" width="80" height="${HEAD_BOX_H}" fill="url(#leftEdgeFade)"/>
-
-  <!-- Team logo INSIDE the masthead band (top-right of it), cleanly
-       separated from the player image. Was previously tucked under the
-       masthead at x=30, y=160 — which crashed into the photo edge. -->
-  ${teamLogoDataUrl ? `<image href="${esc(teamLogoDataUrl)}" x="30" y="36" width="92" height="92" preserveAspectRatio="xMidYMid meet" opacity="0.95"/>` : ""}
-
-  <!-- Matchup + tip time (right column header). Single tight pair, no
-       overlap with the SHAI / GILGEOUS-ALEXANDER lines below. -->
-  <text x="${COL_R_X}" y="200" font-size="20" font-weight="700" fill="${TEXT_DIM}" letter-spacing="4">${esc(pick.matchup.toUpperCase())}</text>
-  <text x="${COL_R_X}" y="222" font-size="13" font-weight="600" fill="${TEXT_VERY_DIM}" letter-spacing="3">${esc(formatTipTime(pick.gameDate))}</text>
-
-  <!-- Player FIRST NAME (right column) — crisp, no distress so it
-       doesn't look ragged at small sizes. -->
-  <text x="${COL_R_X}" y="${FIRST_NAME_Y + 50}" font-size="30" font-weight="700" fill="${TEXT_DIM}" letter-spacing="6">${esc(firstName).toUpperCase()}</text>
-
-  <!-- Player LAST NAME — dominant element in the right column. Distress
-       stays here (it's the focal element, like PropKitchen's silver
-       silkscreen type). -->
-  ${lastName
-    ? `<text x="${COL_R_X}" y="${LAST_NAME_Y + RIGHT_LAST_NAME_FS}" font-size="${RIGHT_LAST_NAME_FS}" font-weight="900" fill="${TEXT_WHITE}" letter-spacing="-2" filter="url(#distress)">${esc(lastName)}</text>`
-    : ""}
-
-  <!-- Team-color underline accent under the name -->
-  <rect x="${COL_R_X}" y="${LAST_NAME_Y + RIGHT_LAST_NAME_FS + 16}" width="100" height="4" fill="${team.primary}"/>
-
-  <!-- Pick line — crisp green/red, no distress, lets the typography
-       read clean at small sizes. -->
-  <text x="${COL_R_X}" y="${RIGHT_PICK_Y}" font-size="${RIGHT_PICK_FS}" font-weight="900" fill="${sideColor}" letter-spacing="-2">${esc(pickLine1)}</text>
-  <text x="${COL_R_X}" y="${RIGHT_PICK_Y + RIGHT_PICK_FS * 0.92}" font-size="${Math.floor(RIGHT_PICK_FS * 0.65)}" font-weight="900" fill="${sideColor}" letter-spacing="4">${esc(pickLine2)}</text>
-
-  <!-- Stat panel (right column lower half) -->
-  <g>
-    <!-- Panel bg with team-color left stripe -->
-    <rect x="${PANEL_X}" y="${PANEL_Y}" width="${PANEL_W}" height="${PANEL_H}" rx="14" fill="#04060c" opacity="0.92"/>
-    <rect x="${PANEL_X}" y="${PANEL_Y}" width="8" height="${PANEL_H}" fill="${team.primary}"/>
-
-    <!-- LINE / MODEL / AVG / EDGE — 2x2 grid (column is too narrow for one row) -->
-    <text x="${PANEL_X + 24}" y="${PANEL_Y + 38}" font-size="11" font-weight="700" fill="${TEXT_VERY_DIM}" letter-spacing="3">LINE</text>
-    <text x="${PANEL_X + 24}" y="${PANEL_Y + 78}" font-size="32" font-weight="900" fill="${TEXT_WHITE}">${pick.bookLine.toFixed(1)}</text>
-
-    <text x="${PANEL_X + 200}" y="${PANEL_Y + 38}" font-size="11" font-weight="700" fill="${TEXT_VERY_DIM}" letter-spacing="3">MODEL</text>
-    <text x="${PANEL_X + 200}" y="${PANEL_Y + 78}" font-size="32" font-weight="900" fill="${TEXT_WHITE}">${pick.modelMid.toFixed(1)}</text>
-
-    <text x="${PANEL_X + 24}" y="${PANEL_Y + 130}" font-size="11" font-weight="700" fill="${TEXT_VERY_DIM}" letter-spacing="3">L${pick.recentGames.length || 0} AVG</text>
-    <text x="${PANEL_X + 24}" y="${PANEL_Y + 170}" font-size="32" font-weight="900" fill="${TEXT_WHITE}">${recentAvg.toFixed(1)}</text>
-
-    <text x="${PANEL_X + 200}" y="${PANEL_Y + 130}" font-size="11" font-weight="700" fill="${TEXT_VERY_DIM}" letter-spacing="3">EDGE</text>
-    <text x="${PANEL_X + 200}" y="${PANEL_Y + 170}" font-size="32" font-weight="900" fill="${sideColor}">${pick.edge >= 0 ? "+" : ""}${pick.edge.toFixed(1)}</text>
-
-    <!-- Divider above chart -->
-    <line x1="${PANEL_X + 18}" y1="${PANEL_Y + 210}" x2="${PANEL_X + PANEL_W - 18}" y2="${PANEL_Y + 210}" stroke="${team.primary}" stroke-width="1" opacity="0.4"/>
+  <!-- DRAMATIC lightning — strictly RIGHT half (x > 540), so it sits
+       behind/around the player image and never crosses into the left
+       typography. The body of the player occludes the bolts where
+       they overlap; what bleeds out in the top corners and around the
+       shoulders is the "energy" the reference has. -->
+  <g filter="url(#boltGlow)">
+    <polyline points="1060,20 1000,140 1060,260 990,380 1050,500" fill="none" stroke="${TEXT_WHITE}" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" opacity="0.9"/>
+    <polyline points="880,-10 920,140 870,260 940,360 880,500" fill="none" stroke="${team.secondary}" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity="0.85"/>
+    <polyline points="720,40 760,180 700,320 780,440 720,580" fill="none" stroke="${TEXT_WHITE}" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" opacity="0.8"/>
+    <polyline points="980,80 1020,240 960,380 1010,520" fill="none" stroke="${team.secondary}" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" opacity="0.7"/>
+    <polyline points="800,200 840,340 790,480 850,620" fill="none" stroke="${TEXT_WHITE}" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" opacity="0.6"/>
   </g>
 
-  <!-- Last-N bar chart inside the right panel. -->
+  <!-- Arena spotlight cones from above, like stage lights pointing
+       down toward the player. -->
+  <g opacity="0.45">
+    <ellipse cx="780" cy="0" rx="240" ry="260" fill="${TEXT_WHITE}" filter="url(#rimGlow)"/>
+    <ellipse cx="980" cy="0" rx="180" ry="200" fill="${TEXT_WHITE}" filter="url(#rimGlow)"/>
+  </g>
+
+  <!-- Player image fills the RIGHT half (x>=540), full canvas height.
+       Bleeds past the bottom for the poster effect. -->
+  ${headshotEl}
+
+  <!-- Left-edge soft fade so player image dissolves into the typography
+       background rather than hard-cutting. -->
+  <rect x="${HEAD_BOX_X}" y="0" width="60" height="${HEIGHT}" fill="url(#leftEdgeFade)" style="transform:scaleX(-1);transform-origin:${HEAD_BOX_X + 30}px center" opacity="0.7"/>
+
+  <!-- LEFT COLUMN TYPOGRAPHY — PropKitchen reference style:
+       Player FIRST NAME small at top, then HUGE chrome-silver LAST NAME,
+       then HUGE chrome-colored "OVER 21.5" pick line, then "POINTS". -->
+
+  <!-- First name (small, dim, top-left) -->
+  <text x="50" y="${FIRST_NAME_Y + FIRST_NAME_FS - 10}" font-size="${FIRST_NAME_FS}" font-weight="800" fill="${TEXT_DIM}" letter-spacing="4" filter="url(#distress)">${esc(firstName)}</text>
+
+  <!-- LAST NAME — chrome silver gradient, dimensional, the dominant
+       silver-foil element from the reference. -->
+  ${lastName
+    ? `<text x="50" y="${LAST_NAME_Y + LEFT_LAST_NAME_FS}" font-size="${LEFT_LAST_NAME_FS}" font-weight="900" fill="url(#chromeSilver)" stroke="#3a3d45" stroke-width="2" letter-spacing="-3" filter="url(#distress)">${esc(lastName)}</text>`
+    : ""}
+
+  <!-- Pick line 1 ("OVER 24.5") — chrome green/red gradient, HUGE -->
+  <text x="50" y="${PICK1_Y}" font-size="${pickFontSize}" font-weight="900" fill="url(#${pick.side === "over" ? "chromeGreenOver" : "chromeRedUnder"})" stroke="${pick.side === "over" ? "#0a4d2a" : "#5a0a0a"}" stroke-width="2" letter-spacing="-4" filter="url(#distress)">${esc(pickLine1)}</text>
+
+  <!-- Pick line 2 ("POINTS") — same gradient, smaller -->
+  <text x="50" y="${PICK2_Y}" font-size="${Math.floor(pickFontSize * 0.55)}" font-weight="900" fill="url(#${pick.side === "over" ? "chromeGreenOver" : "chromeRedUnder"})" stroke="${pick.side === "over" ? "#0a4d2a" : "#5a0a0a"}" stroke-width="1.5" letter-spacing="2" filter="url(#distress)">${esc(pickLine2)}</text>
+
+  <!-- Team logo CIRCULAR badge sitting between pick line and stat panel
+       (mid-left), matching the Lakers logo placement in the reference. -->
+  ${teamLogoDataUrl ? `
+    <g transform="translate(380, 760)">
+      <circle cx="0" cy="0" r="80" fill="#04060c" stroke="${team.primary}" stroke-width="4"/>
+      <image href="${esc(teamLogoDataUrl)}" x="-65" y="-65" width="130" height="130" preserveAspectRatio="xMidYMid meet"/>
+    </g>
+  ` : ""}
+
+  <!-- BOTTOM-LEFT STAT PANEL — PropKitchen reference style:
+       black with team-color thin border, contains avatar + name +
+       LINE/ODDS/AVG row + bar chart + active filters. -->
+  <g>
+    <rect x="${PANEL_X}" y="${PANEL_Y}" width="${PANEL_W}" height="${PANEL_H}" rx="18" fill="#04060c" stroke="${pick.side === "over" ? "#22e08a" : "#ff4d4d"}" stroke-width="2" opacity="0.97"/>
+
+    <!-- LINE / ODDS / AVG row (top of panel) -->
+    <text x="${PANEL_X + 28}" y="${PANEL_Y + 34}" font-size="13" font-weight="700" fill="${TEXT_VERY_DIM}" letter-spacing="3">LINE</text>
+    <text x="${PANEL_X + 28}" y="${PANEL_Y + 68}" font-size="22" font-weight="900" fill="${sideColor}">○ ${pick.bookLine.toFixed(1)} ${pick.statLabel}</text>
+
+    <text x="${PANEL_X + 240}" y="${PANEL_Y + 34}" font-size="13" font-weight="700" fill="${TEXT_VERY_DIM}" letter-spacing="3">MODEL</text>
+    <text x="${PANEL_X + 240}" y="${PANEL_Y + 68}" font-size="22" font-weight="900" fill="${TEXT_WHITE}">${pick.modelMid.toFixed(1)}</text>
+
+    <text x="${PANEL_X + 350}" y="${PANEL_Y + 34}" font-size="13" font-weight="700" fill="${TEXT_VERY_DIM}" letter-spacing="3">AVG</text>
+    <text x="${PANEL_X + 350}" y="${PANEL_Y + 68}" font-size="22" font-weight="900" fill="${TEXT_WHITE}">${recentAvg.toFixed(1)}</text>
+
+    <!-- Divider above chart -->
+    <line x1="${PANEL_X + 24}" y1="${PANEL_Y + 95}" x2="${PANEL_X + PANEL_W - 24}" y2="${PANEL_Y + 95}" stroke="#1f2330" stroke-width="1"/>
+
+    <!-- Active Filters row at the bottom of the panel -->
+    <text x="${PANEL_X + 28}" y="${PANEL_Y + PANEL_H - 18}" font-size="12" font-weight="700" fill="${TEXT_VERY_DIM}" letter-spacing="2">${esc(pick.matchup.toUpperCase())} · ${esc(formatTipTime(pick.gameDate))}</text>
+  </g>
+
+  <!-- Last-N bar chart inside the stat panel. -->
   ${chartSvg}
+
+  <!-- BOTTOM-RIGHT MASCOT/BRANDING — PropEdge analogue to PK chef hat:
+       circular badge with the bar-chart logo, "PROPEDGE" text below.
+       Mirrors PropKitchen's bottom-right corner treatment. -->
+  <g transform="translate(900, 1150)">
+    <!-- Outer ring with team-color accent -->
+    <circle cx="0" cy="0" r="90" fill="#04060c" stroke="${team.primary}" stroke-width="3"/>
+    ${LOGO_DATA_URL ? `<image href="${esc(LOGO_DATA_URL)}" x="-70" y="-70" width="140" height="140" preserveAspectRatio="xMidYMid meet"/>` : ""}
+    <!-- Wordmark below the circle -->
+    <text x="0" y="125" font-size="20" font-weight="900" fill="${TEXT_WHITE}" letter-spacing="3" text-anchor="middle">PROPEDGE</text>
+  </g>
 </svg>`;
 }
 
