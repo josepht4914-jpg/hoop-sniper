@@ -17,10 +17,10 @@
 
 import type { PrismaClient } from "@prisma/client";
 import {
-  computeBestBets,
   type BestBet,
   type BestGameBet,
 } from "../bestBets/computeBestBets";
+import { writeSnapshot } from "../bestBets/bestBetsSnapshot";
 import { sendEmail } from "./emailClient";
 import { postTweet, postTweetWithImages } from "./twitterClient";
 import { postBluesky, postBlueskyWithImages } from "./blueskyClient";
@@ -93,7 +93,16 @@ export async function fireBestBetsEmail(
   // admin endpoint) — this function still does its own catch around
   // the send so a Resend failure is reported as a structured result
   // rather than thrown.
-  const result = await computeBestBets(prisma);
+  //
+  // 2pm CT job is the AUTHORITATIVE writer of daily_best_bet_snapshots.
+  // writeSnapshot computes fresh AND upserts today's row so the
+  // BestBetsPage route reads exactly what this email/socials shipped
+  // (was the user-reported bug: picks shifted between page reloads
+  // because every request recomputed independently of the email job).
+  const { result } = await writeSnapshot(prisma, "scheduler", {
+    logger,
+    now,
+  });
   // Page shows player props as the primary list, game lines below.
   // "Top 3" mirrors that priority: take the top 3 player picks; if
   // fewer than 3 exist, supplement from game-line bets in score order

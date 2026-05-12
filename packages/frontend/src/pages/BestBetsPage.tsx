@@ -77,7 +77,7 @@ export function BestBetsPage(): JSX.Element {
           <h1 className="lfg-page-title">Today&apos;s Best Bets</h1>
           <p className="lfg-page-lead">
             Curated to picks where the model has a strong edge AND at least one
-            independent source — sharp line movement or expert articles — agrees.
+            independent source (sharp line movement or expert articles) agrees.
             Books at +EV alone don&apos;t make the list. Quality over quantity.
           </p>
         </div>
@@ -506,25 +506,32 @@ function BestBetCard({ bet, rank }: { bet: BestBet; rank: number }): JSX.Element
               <SignalChip
                 label="↗ sharp"
                 tone="success"
-                title="Sportsbook line moved toward our pick since first capture — sharp money is on the same side."
+                title="Sportsbook line moved toward our pick since first capture. Sharp money is on the same side."
               />
             )}
-            {bet.expertAgree >= 2 && (
+            {bet.expertAgree >= 1 && (
               <SignalChip
                 label={`✓ ${bet.expertAgree} expert${bet.expertAgree > 1 ? "s" : ""}`}
-                tone="success"
+                tone={bet.expertAgree >= 2 ? "success" : "info"}
                 title={
                   bet.expertTopRationale
-                    ? `${bet.expertAgree} independent expert sources agree. Top take: "${bet.expertTopRationale}"`
-                    : `${bet.expertAgree} independent expert sources picked the same side as the model.`
+                    ? `${bet.expertAgree} independent expert source${bet.expertAgree > 1 ? "s" : ""} agree. Top take: "${bet.expertTopRationale}"`
+                    : `${bet.expertAgree} independent expert source${bet.expertAgree > 1 ? "s" : ""} picked the same side as the model.`
                 }
+              />
+            )}
+            {bet.expertAgree === 0 && bet.expertDisagree === 0 && (
+              <SignalChip
+                label="model-only"
+                tone="info"
+                title="No expert coverage scraped for this slate yet. Pick is on the model's edge alone."
               />
             )}
             {bet.expertDisagree > 0 && (
               <SignalChip
                 label={`· ${bet.expertDisagree} fade`}
                 tone="warn"
-                title={`${bet.expertDisagree} expert sources took the opposite side — minority view but worth noting.`}
+                title={`${bet.expertDisagree} expert sources took the opposite side. Minority view but worth noting.`}
               />
             )}
           </div>
