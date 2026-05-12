@@ -27,6 +27,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { SlideContent, VizSpec } from "./educationalSlideshow";
 import { SITE_HOST } from "./brand";
+import { RESVG_FONT_CONFIG } from "./fontConfig";
 
 const WIDTH = 1080;
 const HEIGHT = 1920;
@@ -97,7 +98,7 @@ export async function renderSlide(
   const resvg = new Resvg(svg, {
     fitTo: { mode: "width", value: WIDTH },
     background: BG,
-    font: { loadSystemFonts: true },
+    font: RESVG_FONT_CONFIG,
   });
   return Buffer.from(resvg.render().asPng());
 }
