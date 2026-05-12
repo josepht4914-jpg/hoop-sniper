@@ -50,14 +50,17 @@ async function main(): Promise<void> {
     last10: 23.1,
     last5: 21.8,
     last3: 20.0,
+    // Real recent-5 from the user: 23, 22, 18, 31, 43. Padded to 7 with
+    // two prior games so the chart matches what we'd actually fetch from
+    // PlayerGameLog in prod.
     recentGames: [
-      { value: 21, label: "05/09 @MIN" },
-      { value: 19, label: "05/07 MIN" },
-      { value: 26, label: "05/05 @MIN" },
-      { value: 22, label: "05/01 NOP" },
-      { value: 18, label: "04/29 NOP" },
-      { value: 24, label: "04/27 @NOP" },
-      { value: 23, label: "04/24 @NOP" },
+      { value: 28, label: "earlier" },
+      { value: 25, label: "earlier" },
+      { value: 23, label: "G-5" },
+      { value: 22, label: "G-4" },
+      { value: 18, label: "G-3" },
+      { value: 31, label: "G-2" },
+      { value: 43, label: "G-1" },
     ],
   };
 
