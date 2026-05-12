@@ -841,6 +841,10 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       dryRun?: boolean;
       autoPostTweets?: boolean;
       autoPostBluesky?: boolean;
+      // When true: also consider games that have already tipped tonight
+      // (within the last 4 hours). Default false to preserve the
+      // scheduler's behaviour of only posting picks for unopened slates.
+      includeStartedGames?: boolean;
     };
     const recipient = body.recipient ?? process.env.DAILY_DIGEST_RECIPIENT;
     if (!recipient) {
@@ -857,6 +861,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       dryRun: body.dryRun ?? false,
       autoPostTweets,
       autoPostBluesky,
+      includeStartedGames: body.includeStartedGames ?? false,
       logger: app.log,
     });
     return { data: result };
