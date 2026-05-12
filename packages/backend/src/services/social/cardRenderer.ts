@@ -27,6 +27,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { SelectedPick } from "./pickSelector";
 import { SITE_HOST } from "./brand";
+import { RESVG_FONT_CONFIG } from "./fontConfig";
 
 const WIDTH = 1200;
 // Bumped from 700 to 760 so the wider/taller WHY THE EDGE chips can render
@@ -81,7 +82,7 @@ export async function renderPickCard(pick: SelectedPick): Promise<Buffer> {
   const resvg = new Resvg(svg, {
     fitTo: { mode: "width", value: WIDTH },
     background: BG,
-    font: { loadSystemFonts: true },
+    font: RESVG_FONT_CONFIG,
   });
   return Buffer.from(resvg.render().asPng());
 }

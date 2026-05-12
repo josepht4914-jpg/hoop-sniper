@@ -18,6 +18,7 @@
 // dep (used by cardRenderer + reelRenderer) so no new native install.
 
 import type { Scene } from "./reelStoryboard";
+import { RESVG_FONT_CONFIG } from "./fontConfig";
 
 const W = 1080;
 const H = 1920;
