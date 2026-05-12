@@ -40,6 +40,13 @@ export interface PostTweetResult {
   status: "sent" | "skipped" | "failed";
   tweetId?: string;
   reason?: string;
+  // True when we aborted because the API tier blocks media upload
+  // (Free-tier 402 CreditsDepleted, 403 perms, 429 media-rate-limit).
+  // Lets the caller (best-bets email + admin UI) raise a loud "X is
+  // skipping because of billing tier" alert separate from generic
+  // post failures. Different from `failed` because this is a known
+  // billing gate, not a transient outage.
+  mediaBlocked?: boolean;
 }
 
 export function loadTwitterConfig(): TwitterConfig | null {
@@ -168,8 +175,28 @@ export async function postTweetWithImages(
   try {
     const mediaIds: string[] = [];
     for (const img of images) {
-      const { mediaId } = await uploadTwitterImage(img, config);
-      mediaIds.push(mediaId);
+      try {
+        const { mediaId } = await uploadTwitterImage(img, config);
+        mediaIds.push(mediaId);
+      } catch (uploadErr) {
+        const msg = (uploadErr as Error).message;
+        // 402 (Free-tier CreditsDepleted), 403 perms, or 429 media-rate
+        // limit is a billing/tier gate, not a transient outage. Hard
+        // skip — a text-only post hurts the brand more than no post.
+        // Operator sees `mediaBlocked: true` and knows to upgrade tier.
+        if (/twitter media upload (402|403|429)/.test(msg)) {
+          // eslint-disable-next-line no-console
+          console.warn(
+            `[twitter] Media upload blocked (${msg.slice(0, 120)}). Skipping the post entirely — fix the API tier to re-enable.`,
+          );
+          return {
+            status: "skipped",
+            reason: `media-upload-blocked: ${msg.slice(0, 200)}`,
+            mediaBlocked: true,
+          };
+        }
+        throw uploadErr;
+      }
     }
 
     const auth = buildOAuth1Header({
@@ -230,6 +257,12 @@ export interface PostThreadResult {
   // to delete them to avoid orphaned half-threads. We return them
   // so caller can decide.
   partial?: boolean;
+  // True when we aborted because Twitter API tier blocks media upload
+  // (Free-tier 402 CreditsDepleted, 403 perms, 429 media-rate-limit).
+  // Surfaced through the result email + admin UI so the operator
+  // knows to upgrade the API tier to fix it. Different from `failed`
+  // because this is a known billing gate, not a transient outage.
+  mediaBlocked?: boolean;
 }
 
 export async function postTweetThread(
@@ -263,11 +296,12 @@ export async function postTweetThread(
   const postedIds: string[] = [];
   let prevId: string | undefined = undefined;
   // Twitter Free tier returns HTTP 402 "CreditsDepleted" on media
-  // uploads since paid tier is required for image attachments. When
-  // we hit that on the very first tweet, switch the entire thread to
-  // text-only and keep going rather than failing the whole post.
-  // Empty card on Free tier is still better than nothing.
-  let mediaUploadAvailable = true;
+  // uploads — paid Basic tier is required for image attachments. A
+  // text-only thread on X looks bad next to the image-rich Bluesky/IG
+  // post, so we'd rather post NOTHING than degrade. On the first
+  // media-upload failure, abort the whole thread, return a structured
+  // `skipped` with a `mediaBlocked: true` flag so the caller can flag
+  // it loudly in the result email + admin UI.
 
   try {
     for (let i = 0; i < tweets.length; i++) {
@@ -275,28 +309,33 @@ export async function postTweetThread(
       const body =
         t.text.length > MAX_TWEET_LEN ? t.text.slice(0, MAX_TWEET_LEN - 1) + "…" : t.text;
 
-      // Upload images for this tweet (if any) AND if the API tier
-      // hasn't already failed us on a media upload earlier in the
-      // thread. On 402 from the FIRST media upload, we degrade to
-      // text-only for the rest of the thread.
+      // Upload images for this tweet (if any). On 402/403/429 from any
+      // media upload we abort the whole thread — no text-only fallback.
+      // The caller surfaces `mediaBlocked: true` to the operator so
+      // they know to upgrade tier.
       const mediaIds: string[] = [];
-      if (mediaUploadAvailable && t.images && t.images.length > 0) {
+      if (t.images && t.images.length > 0) {
         for (const img of t.images.slice(0, 4)) {
           try {
             const { mediaId } = await uploadTwitterImage(img, config);
             mediaIds.push(mediaId);
           } catch (uploadErr) {
             const msg = (uploadErr as Error).message;
-            // 402 (CreditsDepleted) on Free tier, 403 with permission
-            // errors, or 429 rate-limit on media: degrade to text-only
-            // rather than crashing the thread. Anything else propagates.
+            // 402 (CreditsDepleted) on Free tier, 403 permission errors,
+            // 429 rate-limit on media: this is a known billing/tier
+            // gate, not a transient failure. Bail the thread.
             if (/twitter media upload (402|403|429)/.test(msg)) {
               // eslint-disable-next-line no-console
               console.warn(
-                `[twitter] Media upload blocked (${msg.slice(0, 80)}). Falling back to text-only for the rest of the thread.`,
+                `[twitter] Media upload blocked (${msg.slice(0, 120)}). Skipping the X thread entirely — fix the API tier to re-enable.`,
               );
-              mediaUploadAvailable = false;
-              break;
+              return {
+                status: "skipped",
+                reason: `media-upload-blocked: ${msg.slice(0, 200)}`,
+                mediaBlocked: true,
+                tweetIds: postedIds,
+                partial: postedIds.length > 0,
+              };
             }
             throw uploadErr;
           }
