@@ -74,13 +74,23 @@ export async function fireDailyDigest(
     // Fires in parallel with the Twitter thread when both flags are on;
     // one platform failing doesn't block the other.
     autoPostBluesky?: boolean;
+    // Pass-through to selectTopPicks: when true, in-progress games (already
+    // tipped) are still eligible and the past-cutoff widens to 4h. Used by
+    // admin manual fires that need to ship a deck after the slate started,
+    // e.g. an operator running the post at 9pm ET when the 9am CT cron
+    // missed its window.
+    includeStartedGames?: boolean;
     logger?: { info: (...a: unknown[]) => void; error: (...a: unknown[]) => void };
   },
 ): Promise<FireResult> {
   const count = opts.count ?? 3;
   const scheduledFor = opts.scheduledFor ?? new Date();
 
-  const picks = await selectTopPicks(prisma, { count, dedupeWindowDays: 5 });
+  const picks = await selectTopPicks(prisma, {
+    count,
+    dedupeWindowDays: 5,
+    includeStartedGames: opts.includeStartedGames ?? false,
+  });
   if (picks.length === 0) {
     opts.logger?.info({ digest: "skip", reason: "no-picks" });
     return { status: "skipped", reason: "no-picks" };

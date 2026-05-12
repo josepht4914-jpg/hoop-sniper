@@ -129,6 +129,13 @@ export interface SelectorOptions {
   dedupeWindowDays?: number;
   // Override "now" for testing.
   now?: Date;
+  // Allow games that have already tipped (homeScore !== null) when true.
+  // The default flow targets pre-tip posting where the prop window is still
+  // open; setting this true relaxes the filter so admin can fire a post
+  // mid-action (for content marketing) or after a delayed scheduler run.
+  // When true, the past-cutoff also widens from 30min to 4h to catch games
+  // that started earlier the same evening.
+  includeStartedGames?: boolean;
 }
 
 export async function selectTopPicks(
@@ -139,19 +146,21 @@ export async function selectTopPicks(
   const horizonHours = options.horizonHours ?? 36;
   const dedupeWindowDays = options.dedupeWindowDays ?? 5;
   const now = options.now ?? new Date();
+  const includeStartedGames = options.includeStartedGames ?? false;
 
-  // 1) Upcoming games inside the horizon. We INCLUDE games whose tip-off is
-  //    earlier today but that haven't started yet (homeScore null) — but we
-  //    don't want games that are already in progress, since the prop window
-  //    has effectively closed by then. Best heuristic without a tipoff field
-  //    is "homeScore is null AND game.date is in the future or within 30min".
+  // 1) Upcoming games inside the horizon. Default flow excludes in-progress
+  //    games (homeScore not null) since the prop window has effectively
+  //    closed by then. When includeStartedGames is set, we widen the
+  //    past-cutoff and drop the homeScore filter so games tipping in the
+  //    last few hours are eligible — used for one-off admin fires at
+  //    evening hours when the day's slate is already mid-action.
   const horizon = new Date(now.getTime() + horizonHours * 3_600_000);
-  const cutoffPast = new Date(now.getTime() - 30 * 60_000); // 30min grace
+  const pastGraceMs = includeStartedGames ? 4 * 3_600_000 : 30 * 60_000;
+  const cutoffPast = new Date(now.getTime() - pastGraceMs);
   const games = await prisma.game.findMany({
-    where: {
-      date: { gte: cutoffPast, lte: horizon },
-      homeScore: null,
-    },
+    where: includeStartedGames
+      ? { date: { gte: cutoffPast, lte: horizon } }
+      : { date: { gte: cutoffPast, lte: horizon }, homeScore: null },
     include: {
       homeTeam: { select: { abbreviation: true } },
       awayTeam: { select: { abbreviation: true } },
