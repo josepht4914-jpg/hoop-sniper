@@ -304,12 +304,15 @@ function buildHeroSvg(
   return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${HEIGHT}" viewBox="0 0 ${WIDTH} ${HEIGHT}" font-family="${FONT_FAMILY}">
   <defs>
-    <!-- Background gradient: deep navy at the edges, team-color glow
-         in the center-right where the headshot sits. -->
-    <radialGradient id="teamGlow" cx="70%" cy="40%" r="80%">
-      <stop offset="0%" stop-color="${team.primary}" stop-opacity="0.55"/>
-      <stop offset="35%" stop-color="${team.primary}" stop-opacity="0.18"/>
-      <stop offset="75%" stop-color="${BG_DEEP}" stop-opacity="0.95"/>
+    <!-- Background gradient: deep navy with a SUBTLE team-color wash
+         behind the player area only. v7 design-review feedback:
+         previous 0.55 opacity primary at the gradient center was
+         making the right column background muddy. Now caps at 0.30
+         and is anchored center-LEFT (35%) so it sits behind the
+         player photo, not under the right column. -->
+    <radialGradient id="teamGlow" cx="35%" cy="50%" r="70%">
+      <stop offset="0%" stop-color="${team.primary}" stop-opacity="0.30"/>
+      <stop offset="50%" stop-color="${team.primary}" stop-opacity="0.08"/>
       <stop offset="100%" stop-color="${BG_DARK}" stop-opacity="1"/>
     </radialGradient>
     <linearGradient id="topBar" x1="0" y1="0" x2="1" y2="0">
@@ -404,24 +407,13 @@ function buildHeroSvg(
   <!-- Layer 3: stadium spotlight cone -->
   <rect width="${WIDTH}" height="${HEIGHT}" fill="url(#spotlight)"/>
 
-  <!-- Lightning bolts — CONFINED to the LEFT half (x < 640) so they
-       only sit behind the player image and never cross over the right
-       column where the name + pick line + stats live. Cleaner read
-       than the prior version where bolts crossed the title text.
-       Confined to upper portion (y < 700) so they don't compete with
-       the chart in the lower-right either. -->
-  <g filter="url(#boltGlow)">
-    <polyline points="60,180 110,300 70,400 140,520 90,640" fill="none" stroke="${TEXT_WHITE}" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.75"/>
-    <polyline points="260,200 220,320 290,420 230,560" fill="none" stroke="${TEXT_WHITE}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.55"/>
-    <polyline points="460,220 420,360 490,460 430,600" fill="none" stroke="${team.secondary}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.5"/>
-  </g>
-
-  <!-- A few sparks, also LEFT-half only, kept sparse for clean read. -->
-  <g opacity="0.6">
-    <circle cx="180" cy="240" r="2" fill="${TEXT_WHITE}"/>
-    <circle cx="380" cy="340" r="2" fill="${team.secondary}"/>
-    <circle cx="540" cy="420" r="2" fill="${TEXT_WHITE}"/>
-  </g>
+  <!-- Lightning bolts + sparks removed (design-review finding D1/D2:
+       even confined to the left half, the boltGlow filter's stdDev=6
+       bloom bleeds past the player edge into the right column, and the
+       polylines themselves read as "AI Slop decorative elements" rather
+       than purposeful design. The team-color radial gradient already
+       provides atmosphere; the player photo is the focal element. No
+       wavy/electric decoration needed.) -->
 
   <!-- BIG PropEdge masthead across the TOP. User flagged the prior
        corner logo as "so small that no one is going to notice it" —
@@ -607,11 +599,13 @@ function buildLastNChart(
 
   return `
     <g>
-      <!-- No own bg panel — the parent stat panel provides it. -->
+      <!-- Chart header: LAST 7 on left, "LINE 24.5" callout on right.
+           Keeps numbers OFF the bars so the chart reads at a glance. -->
       <text x="${x}" y="${y - 4}" font-size="11" font-weight="700" fill="#aab1c5" letter-spacing="3">LAST ${games.length}</text>
-      <!-- Book line, dashed, full chart width. Strongest visual receipt -->
-      <line x1="${x + padL}" y1="${lineY.toFixed(1)}" x2="${x + w - padR - 24}" y2="${lineY.toFixed(1)}" stroke="${sideColor}" stroke-width="2" stroke-dasharray="7 5" opacity="0.95"/>
-      <text x="${x + w - padR - 20}" y="${(lineY + 4).toFixed(1)}" font-size="12" font-weight="900" fill="${sideColor}">${bookLine.toFixed(1)}</text>
+      <text x="${x + w}" y="${y - 4}" font-size="11" font-weight="700" fill="${sideColor}" letter-spacing="3" text-anchor="end">LINE ${bookLine.toFixed(1)}</text>
+      <!-- Book line, dashed, full chart width. No inline number — the
+           value is in the header callout above so it can't crowd a bar. -->
+      <line x1="${x + padL}" y1="${lineY.toFixed(1)}" x2="${x + w - padR}" y2="${lineY.toFixed(1)}" stroke="${sideColor}" stroke-width="2" stroke-dasharray="6 5" opacity="0.9"/>
       ${bars}
     </g>`;
 }
