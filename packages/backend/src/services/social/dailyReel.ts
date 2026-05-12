@@ -19,6 +19,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { computeBestBets, type BestBet } from "../bestBets/computeBestBets";
+import { SITE_BEST_BETS_HOST_PATH } from "./brand";
 import { buildStoryboard } from "./reelStoryboard";
 import { renderScene, renderSceneSquare } from "./reelMultiFrame";
 import { encodeMultiSceneMp4 } from "./reelEncoder";
@@ -218,7 +219,7 @@ function buildCaption(heroes: BestBet[], _gameBets: unknown[]): string {
     );
   }
   lines.push("");
-  lines.push("Full breakdown + factor stack: propedge.app/best-bets");
+  lines.push(`Full breakdown + factor stack: ${SITE_BEST_BETS_HOST_PATH}`);
   lines.push("");
   lines.push("#NBA #NBAPicks #NBAProps #PropBets #Reels");
   return lines.join("\n");

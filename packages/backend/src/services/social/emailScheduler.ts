@@ -7,6 +7,24 @@
 // Disabled with EMAIL_SCHEDULER_ENABLED=false. Recipient + send-time are
 // env-driven (DAILY_DIGEST_RECIPIENT / DAILY_DIGEST_HOUR_CT).
 //
+// Auto-posting: opt-in per platform. Default is OFF for both since
+// posting is irreversible (enabling means posts go out without further
+// human review).
+//   DAILY_DIGEST_AUTOPOST_TWEETS=true   → chained X thread (one tweet per
+//                                         pick with card image + a link
+//                                         reply). Requires TWITTER_API_KEY
+//                                         / TWITTER_API_SECRET /
+//                                         TWITTER_ACCESS_TOKEN /
+//                                         TWITTER_ACCESS_TOKEN_SECRET.
+//   DAILY_DIGEST_AUTOPOST_BLUESKY=true  → chained Bluesky thread (same
+//                                         shape). Requires BLUESKY_HANDLE
+//                                         + BLUESKY_APP_PASSWORD (app-
+//                                         password from
+//                                         bsky.app/settings/app-passwords,
+//                                         NOT the main account password).
+// Twitter and Bluesky fire in parallel; one platform failing doesn't
+// block the other.
+//
 // Within a single process we use an in-memory Set to dedupe the same
 // (date, slot) firing — and we also check the daily_picks table at fire
 // time so a process restart doesn't re-send the same morning's email.
@@ -71,11 +89,21 @@ export function startEmailScheduler(
       // identifier so we can still tell whether the same recipient
       // received the same digest twice without exposing the address.
       const recipientId = `*${recipient.split("@")[1] ?? "unknown"}`;
-      logger?.info({ digest: "tick", hourCt, recipient: recipientId });
+      const autoPostTweets = process.env.DAILY_DIGEST_AUTOPOST_TWEETS === "true";
+      const autoPostBluesky = process.env.DAILY_DIGEST_AUTOPOST_BLUESKY === "true";
+      logger?.info({
+        digest: "tick",
+        hourCt,
+        recipient: recipientId,
+        autoPostTweets,
+        autoPostBluesky,
+      });
       await fireDailyDigest(prisma, {
         recipient,
         scheduledFor,
         logger,
+        autoPostTweets,
+        autoPostBluesky,
       });
     } catch (err) {
       logger?.error({ digest: "scheduler-error", err: (err as Error).message });

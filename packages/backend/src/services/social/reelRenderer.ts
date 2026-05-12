@@ -27,6 +27,7 @@
 // asset small and rendering deterministic.
 
 import type { BestBet, BestGameBet } from "../bestBets/computeBestBets";
+import { SITE_BEST_BETS_HOST_PATH } from "./brand";
 
 const WIDTH = 1080;
 const HEIGHT = 1920;
@@ -223,7 +224,7 @@ function buildSvg(input: ReelInput, headshotDataUrl: string | null): string {
   ${supportSvg}
 
   <!-- Footer CTA -->
-  <text x="${WIDTH / 2}" y="${HEIGHT - 80}" font-size="32" font-weight="800" letter-spacing="2" fill="${ACCENT}" text-anchor="middle">propedge.app/best-bets</text>
+  <text x="${WIDTH / 2}" y="${HEIGHT - 80}" font-size="32" font-weight="800" letter-spacing="2" fill="${ACCENT}" text-anchor="middle">${SITE_BEST_BETS_HOST_PATH}</text>
   <text x="${WIDTH / 2}" y="${HEIGHT - 40}" font-size="22" font-weight="500" fill="${TEXT_DIM}" text-anchor="middle">Full factor breakdown · 7-day free trial</text>
 </svg>`;
 }
@@ -294,7 +295,7 @@ export async function renderGameReelFrame(input: GameReelInput): Promise<Buffer>
     </g>
   </g>
 
-  <text x="${WIDTH / 2}" y="${HEIGHT - 80}" font-size="32" font-weight="800" letter-spacing="2" fill="${ACCENT}" text-anchor="middle">propedge.app/best-bets</text>
+  <text x="${WIDTH / 2}" y="${HEIGHT - 80}" font-size="32" font-weight="800" letter-spacing="2" fill="${ACCENT}" text-anchor="middle">${SITE_BEST_BETS_HOST_PATH}</text>
   <text x="${WIDTH / 2}" y="${HEIGHT - 40}" font-size="22" font-weight="500" fill="${TEXT_DIM}" text-anchor="middle">Full factor breakdown · 7-day free trial</text>
 </svg>`;
 
