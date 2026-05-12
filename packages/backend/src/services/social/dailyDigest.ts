@@ -20,11 +20,14 @@ import type { PrismaClient } from "@prisma/client";
 import { selectTopPicks, type SelectedPick } from "./pickSelector";
 import { renderHeroPickCard } from "./heroCardRenderer";
 import { generateTweetText } from "./tweetCopy";
+import { generateAnalyticalTweetText } from "./analyticalTweetCopy";
 import { generateLongFormAnalysis } from "./longFormAnalysis";
 import { sendEmail } from "./emailClient";
 import { SITE_HOST, SITE_URL } from "./brand";
 import { postTweetThread, type ThreadTweet } from "./twitterClient";
 import { postBlueskyThread, type ThreadBskyPost } from "./blueskyClient";
+import { pickArchetypeForDate, type PostArchetype } from "./postArchetype";
+import { tryGenerateMoneyFlex } from "./moneyFlexCopy";
 
 export interface FireResult {
   status: "sent" | "skipped" | "failed";
@@ -80,11 +83,21 @@ export async function fireDailyDigest(
     // e.g. an operator running the post at 9pm ET when the 9am CT cron
     // missed its window.
     includeStartedGames?: boolean;
+    // Override the daily archetype rotation. Useful for the admin
+    // preview / fire endpoints when the operator wants to pick a voice
+    // for a specific fire. When unset, pickArchetypeForDate decides.
+    archetype?: PostArchetype;
     logger?: { info: (...a: unknown[]) => void; error: (...a: unknown[]) => void };
   },
 ): Promise<FireResult> {
   const count = opts.count ?? 3;
   const scheduledFor = opts.scheduledFor ?? new Date();
+  // Daily archetype rotation. The three voices are loud-capper /
+  // analytical / money-flex — see postArchetype.ts for the rationale.
+  // Money-flex falls back to loud-capper when yesterday didn't land
+  // enough hits to brag about.
+  const archetype: PostArchetype = opts.archetype ?? pickArchetypeForDate(scheduledFor);
+  opts.logger?.info({ digest: "archetype", archetype });
 
   const picks = await selectTopPicks(prisma, {
     count,
@@ -95,6 +108,29 @@ export async function fireDailyDigest(
     opts.logger?.info({ digest: "skip", reason: "no-picks" });
     return { status: "skipped", reason: "no-picks" };
   }
+
+  // Archetype-aware tweet text generator. Money-flex is special: it
+  // produces ONE post for the whole fire (a profit-flex summary of
+  // yesterday), not one post per pick. If money-flex is eligible we
+  // build it once outside the per-pick loop and short-circuit the
+  // thread fan-out below.
+  let moneyFlex: { text: string } | null = null;
+  let effectiveArchetype: PostArchetype = archetype;
+  if (archetype === "money-flex") {
+    moneyFlex = await tryGenerateMoneyFlex(prisma, scheduledFor);
+    if (!moneyFlex) {
+      // Yesterday's hits didn't qualify (< 2 winners). Fall back to the
+      // loud-capper voice rather than skipping the whole day — the user
+      // gets a normal pick post on a non-flex day.
+      effectiveArchetype = "loud-capper";
+      opts.logger?.info({ digest: "money-flex-fallback", reason: "<2 hits yesterday" });
+    } else {
+      opts.logger?.info({ digest: "money-flex-eligible", textLen: moneyFlex.text.length });
+    }
+  }
+  const tweetGenerator = effectiveArchetype === "analytical"
+    ? generateAnalyticalTweetText
+    : generateTweetText;
 
   // Render cards + tweet text + long-form analysis in parallel for each
   // pick. Three Claude Haiku calls per pick (tweet copy + analysis +
@@ -108,7 +144,7 @@ export async function fireDailyDigest(
           console.warn("[dailyDigest] heroCardRenderer failed:", (err as Error).message);
           return null;
         }),
-        generateTweetText(pick),
+        tweetGenerator(pick),
         generateLongFormAnalysis(pick),
       ]);
       return { pick, imagePng, tweetText, analysis, index: i };
@@ -172,12 +208,21 @@ export async function fireDailyDigest(
   // opt-in via its own flag. One platform's failure doesn't block the
   // other. dryRun is honored independently per platform (logs the plan,
   // no API call).
+  //
+  // Money-flex day: post the single profit-flex summary instead of the
+  // per-pick thread. The picks themselves still got built + emailed —
+  // we just don't pitch tonight's picks on socials because yesterday's
+  // brag is the post for the day.
   const [twitter, bluesky] = await Promise.all([
     opts.autoPostTweets
-      ? postPicksAsThread(built, !!opts.dryRun, opts.logger)
+      ? moneyFlex
+        ? postSingleAsTweet(moneyFlex.text, built[0]?.imagePng ?? null, !!opts.dryRun, opts.logger)
+        : postPicksAsThread(built, !!opts.dryRun, opts.logger)
       : Promise.resolve<FireResult["twitter"]>(undefined),
     opts.autoPostBluesky
-      ? postPicksAsBlueskyThread(built, !!opts.dryRun, opts.logger)
+      ? moneyFlex
+        ? postSingleAsBluesky(moneyFlex.text, built[0]?.imagePng ?? null, !!opts.dryRun, opts.logger)
+        : postPicksAsBlueskyThread(built, !!opts.dryRun, opts.logger)
       : Promise.resolve<FireResult["bluesky"]>(undefined),
   ]);
 
@@ -289,6 +334,69 @@ async function postPicksAsBlueskyThread(
     });
   } else {
     logger?.error({ digest: "bluesky-failed", reason: result.reason, partial: result.partial });
+  }
+  return {
+    status: result.status,
+    rootUri: result.rootUri,
+    postUris: result.postUris,
+    reason: result.reason,
+    partial: result.partial,
+  };
+}
+
+// Single-post Twitter publisher for the money-flex archetype. Posts ONE
+// tweet (the profit-flex summary) instead of a thread. Re-uses the first
+// pick's hero card as the attached image so the post still has visual
+// presence; brag posts without an image get half the engagement on X.
+async function postSingleAsTweet(
+  text: string,
+  imagePng: Buffer | null,
+  dryRun: boolean,
+  logger?: { info: (...a: unknown[]) => void; error: (...a: unknown[]) => void },
+): Promise<FireResult["twitter"]> {
+  if (dryRun) {
+    logger?.info({ digest: "twitter-dry-run-flex", textLen: text.length });
+    return { status: "skipped", reason: "dry-run" };
+  }
+  const thread: ThreadTweet[] = [
+    { text, images: imagePng ? [imagePng] : undefined },
+  ];
+  const result = await postTweetThread(thread);
+  if (result.status === "sent") {
+    logger?.info({ digest: "twitter-sent-flex", leadTweetId: result.leadTweetId });
+  } else {
+    logger?.error({ digest: "twitter-flex-failed", reason: result.reason });
+  }
+  return {
+    status: result.status,
+    leadTweetId: result.leadTweetId,
+    leadUrl: result.leadUrl,
+    tweetIds: result.tweetIds,
+    reason: result.reason,
+    partial: result.partial,
+  };
+}
+
+// Bluesky equivalent of postSingleAsTweet. Same single-post-with-image
+// shape.
+async function postSingleAsBluesky(
+  text: string,
+  imagePng: Buffer | null,
+  dryRun: boolean,
+  logger?: { info: (...a: unknown[]) => void; error: (...a: unknown[]) => void },
+): Promise<FireResult["bluesky"]> {
+  if (dryRun) {
+    logger?.info({ digest: "bluesky-dry-run-flex", textLen: text.length });
+    return { status: "skipped", reason: "dry-run" };
+  }
+  const thread: ThreadBskyPost[] = [
+    { text, images: imagePng ? [imagePng] : undefined },
+  ];
+  const result = await postBlueskyThread(thread);
+  if (result.status === "sent") {
+    logger?.info({ digest: "bluesky-sent-flex", rootUri: result.rootUri });
+  } else {
+    logger?.error({ digest: "bluesky-flex-failed", reason: result.reason });
   }
   return {
     status: result.status,
