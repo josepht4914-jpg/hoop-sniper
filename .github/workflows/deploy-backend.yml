@@ -184,7 +184,12 @@ jobs:
           MISSING=""
           # Pairs of (camelCase property, PascalCase model name).
           # Extend whenever a new model is added that the runtime queries.
-          for SPEC in "redditDraft:RedditDraft" "socialPost:SocialPost"; do
+          # May 2026: added dailyBestBetSnapshot after a deploy shipped a
+          # client missing the new snapshot model — /best-bets crashed
+          # with "Cannot read findUnique of undefined". The runtime
+          # schemaErrors helper now also catches that TypeError shape,
+          # but blocking the deploy is the cheaper fix.
+          for SPEC in "redditDraft:RedditDraft" "socialPost:SocialPost" "dailyBestBetSnapshot:DailyBestBetSnapshot"; do
             CAMEL="${SPEC%:*}"
             PASCAL="${SPEC#*:}"
             if ! grep -q "${PASCAL}Delegate" "$INDEX"; then
