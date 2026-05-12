@@ -23,11 +23,43 @@
 // path simple and deterministic. The cardRenderer.ts / reelRenderer.ts
 // both do the same.
 
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import type { SlideContent, VizSpec } from "./educationalSlideshow";
 import { SITE_HOST } from "./brand";
 
 const WIDTH = 1080;
 const HEIGHT = 1920;
+
+// Brand logo PNG — read once at module load, base64-encoded, inlined as
+// a data URL in the SVG header. The canonical mark is the bar-chart
+// app-icon (cyan-purple gradient on navy badge). Don't reach for the
+// previously-used hand-drawn SVG markings — they don't match the brand.
+const LOGO_DATA_URL: string = (() => {
+  try {
+    const buf = readFileSync(path.join(__dirname, "assets", "propedge-logo.png"));
+    return `data:image/png;base64,${buf.toString("base64")}`;
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.warn("[slideRenderer] propedge-logo.png missing:", (err as Error).message);
+    return "";
+  }
+})();
+
+// Brand wordmark PNG (bars + PROPEDGE wordmark + NBA MODEL PICKS
+// tagline) — used as the centered hero on the CTA slide instead of
+// rendering the text manually. Larger / fuller visual treatment that
+// matches the landing-page lockup.
+const WORDMARK_DATA_URL: string = (() => {
+  try {
+    const buf = readFileSync(path.join(__dirname, "assets", "propedge-wordmark.png"));
+    return `data:image/png;base64,${buf.toString("base64")}`;
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.warn("[slideRenderer] propedge-wordmark.png missing:", (err as Error).message);
+    return "";
+  }
+})();
 
 const BG = "#0b0e16";
 const BG_GRAD_END = "#1a2138";
@@ -239,10 +271,16 @@ function wrapFrame(opts: FrameOpts): string {
 
   <rect width="${WIDTH}" height="${HEIGHT}" fill="url(#glow)"/>
 
-  <!-- Header strip -->
-  <text x="60" y="90" font-size="32" font-weight="900" fill="${TEXT}"
+  <!-- Header strip: real PropEdge logo PNG (bar-chart app-icon) +
+       PROPEDGE wordmark text + topic label. Logo is inlined via base64
+       so the render is self-contained. Falls back to a plain rect if
+       the asset is missing. -->
+  ${LOGO_DATA_URL
+    ? `<image href="${LOGO_DATA_URL}" x="60" y="50" width="60" height="60" preserveAspectRatio="xMidYMid meet"/>`
+    : `<rect x="60" y="50" width="60" height="60" rx="12" fill="${PANEL_BORDER}"/>`}
+  <text x="135" y="92" font-size="32" font-weight="900" fill="${TEXT}"
     letter-spacing="4">PROPEDGE</text>
-  <text x="60" y="135" font-size="20" font-weight="600"
+  <text x="135" y="125" font-size="18" font-weight="600"
     fill="${TEXT_VERY_DIM}" letter-spacing="3">${escText(opts.topicLabel.toUpperCase())}</text>
   ${slotEl}
 

@@ -23,6 +23,8 @@
 // the rest of the API stays online and only social-card generation
 // returns a 500 — much better than a full server crash.
 
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import type { SelectedPick } from "./pickSelector";
 import { SITE_HOST } from "./brand";
 
@@ -44,6 +46,28 @@ const TEXT_VERY_DIM = "#6c7691";
 const BORDER = "#2a2f44";
 const OVER_GREEN = "#36c896";
 const UNDER_RED = "#ff6b6b";
+
+// Brand logo — the canonical app-icon style (bar chart inside a navy
+// rounded square). Read from disk once at module load, base64-encoded,
+// embedded inline as a data URL so the SVG render is self-contained and
+// doesn't depend on the renderer reaching out for assets at run time.
+// Previously this header rendered a hand-drawn SVG chevron-piercing-a-
+// line mark that didn't match the actual brand identity (the bars).
+// May 2026: switched to the real PNG so social cards match the favicon,
+// landing page, and store badges.
+const LOGO_DATA_URL: string = (() => {
+  try {
+    const buf = readFileSync(path.join(__dirname, "assets", "propedge-logo.png"));
+    return `data:image/png;base64,${buf.toString("base64")}`;
+  } catch (err) {
+    // Don't crash module load if the asset's missing — fall back to an
+    // empty string and the SVG will render a placeholder rect in its
+    // place. Logged so the missing-asset case is visible in deploys.
+    // eslint-disable-next-line no-console
+    console.warn("[cardRenderer] propedge-logo.png missing:", (err as Error).message);
+    return "";
+  }
+})();
 
 export async function renderPickCard(pick: SelectedPick): Promise<Buffer> {
   // Lazy import — see comment at top of file. Loading the native
@@ -110,15 +134,15 @@ function buildSvg(pick: SelectedPick, headshotDataUrl: string | null): string {
   <!-- Top accent bar -->
   <rect x="0" y="0" width="${WIDTH}" height="6" fill="url(#accentGrad)"/>
 
-  <!-- Header band: PropEdge logo + wordmark left, matchup + tip-time right.
-       Logo is an upward chevron piercing a dashed prop line — visual story
-       of "edge over the line" that ties to the bar chart below. -->
-  <g transform="translate(60, 35)">
-    <rect width="40" height="40" rx="10" fill="url(#accentGrad)"/>
-    <line x1="8" y1="24" x2="32" y2="24" stroke="#ffffff" stroke-width="1.6" opacity="0.55" stroke-dasharray="3,2" stroke-linecap="round"/>
-    <path d="M 11 30 L 16 24 L 20 11 L 24 24 L 29 30" stroke="#ffffff" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
-  </g>
-  <text x="115" y="62" font-family="Inter, Arial, sans-serif" font-size="22" font-weight="800" fill="${TEXT}" letter-spacing="1">PROPEDGE</text>
+  <!-- Header band: PropEdge logo (real PNG app-icon, bar-chart in navy
+       badge) + wordmark on the left, matchup + tip-time on the right.
+       Logo is inlined via base64 so the render is self-contained. The
+       previous hand-drawn chevron-piercing-line mark didn't match the
+       brand identity. -->
+  ${LOGO_DATA_URL
+    ? `<image href="${LOGO_DATA_URL}" x="60" y="32" width="48" height="48" preserveAspectRatio="xMidYMid meet"/>`
+    : `<rect x="60" y="32" width="48" height="48" rx="10" fill="${BORDER}"/>`}
+  <text x="120" y="62" font-family="Inter, Arial, sans-serif" font-size="24" font-weight="800" fill="${TEXT}" letter-spacing="1">PROPEDGE</text>
   <text x="${WIDTH - 60}" y="62" font-family="Inter, Arial, sans-serif" font-size="20" font-weight="500" fill="${TEXT_DIM}" text-anchor="end">${escapeText(pick.matchup)} · ${escapeText(formatTipTime(pick.gameDate))}</text>
 
   <!-- Player headshot ring -->
