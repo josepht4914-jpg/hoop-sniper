@@ -827,6 +827,33 @@ model SlideshowSlide {
   @@map("slideshow_slides")
 }
 
+// Daily snapshot of the curated best-bets ranking. Pinned per Central-
+// time calendar day so /best-bets shows stable picks across reloads
+// (previously: every request fired a fresh computeBestBets and several
+// upstream inputs — matchupAnalysis.playerProjections, expert_picks,
+// book lines — mutated during the day, causing visible re-ranking).
+//
+// One row per slateDate. JSON payload holds the full BestBetsResult
+// shape (data + gameBets + totals). One-row-+-JSON over a relational
+// fan-out because (a) callers only ever read the whole result, never
+// individual picks, (b) the shape is already JSON-typed TS interfaces
+// with no Prisma joins inside, (c) one row per day is trivial scale.
+model DailyBestBetSnapshot {
+  id           String   @id @default(cuid())
+  slateDate    String   @unique @db.VarChar(10) @map("slate_date") // YYYY-MM-DD CT
+  payload      Json
+  computedAt   DateTime @default(now()) @map("computed_at")
+  // "scheduler" (2pm CT email job) | "route-fallback" (first read of
+  // the day before scheduler ran) | "admin-recompute" (manual force).
+  // Lets us answer "why is today's snapshot stale?" from a single col.
+  source       String   @db.VarChar(20)
+  pickCount    Int      @map("pick_count")
+  gameBetCount Int      @map("game_bet_count")
+
+  @@index([slateDate])
+  @@map("daily_best_bet_snapshots")
+}
+
 // (Markets / drift / bot models removed — predictions-only product. Old
 // tables remain in the database until the next migration prunes them.)
 

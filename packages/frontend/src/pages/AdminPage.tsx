@@ -2082,7 +2082,11 @@ function SocialVariantsPanel({ token }: { token: string }) {
     try {
       const res = await fetch(`${API_BASE}/api/admin/social-preview/send`, {
         method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({}),
       });
       const json = (await res.json()) as {
         data?: { sentTo: string; reelAttached: boolean };
@@ -2111,7 +2115,11 @@ function SocialVariantsPanel({ token }: { token: string }) {
     try {
       const res = await fetch(`${API_BASE}/api/admin/social-fire-now`, {
         method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({}),
       });
       const json = (await res.json()) as {
         data?: {
