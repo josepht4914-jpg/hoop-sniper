@@ -21,6 +21,7 @@ import { selectTopPicks, type SelectedPick } from "./pickSelector";
 import { renderHeroPickCard } from "./heroCardRenderer";
 import { generateTweetText } from "./tweetCopy";
 import { generateAnalyticalTweetText } from "./analyticalTweetCopy";
+import { generateLongFormThread } from "./longFormThreadCopy";
 import { generateLongFormAnalysis } from "./longFormAnalysis";
 import { sendEmail } from "./emailClient";
 import { SITE_HOST, SITE_URL } from "./brand";
@@ -213,16 +214,32 @@ export async function fireDailyDigest(
   // per-pick thread. The picks themselves still got built + emailed —
   // we just don't pitch tonight's picks on socials because yesterday's
   // brag is the post for the day.
+  // Long-form archetype: deep PropKitchen-style thread (4-5 tweets)
+  // about the TOP pick only. Generated once here, then attached to
+  // the lead tweet as the image. The other picks still appear in the
+  // email body — long-form just narrows the social post to one player.
+  const longFormThread =
+    effectiveArchetype === "long-form" && built.length > 0
+      ? await generateLongFormThread(built[0].pick).catch((err) => {
+          opts.logger?.error({ digest: "long-form-failed", err: (err as Error).message });
+          return null;
+        })
+      : null;
+
   const [twitter, bluesky] = await Promise.all([
     opts.autoPostTweets
       ? moneyFlex
         ? postSingleAsTweet(moneyFlex.text, built[0]?.imagePng ?? null, !!opts.dryRun, opts.logger)
-        : postPicksAsThread(built, !!opts.dryRun, opts.logger)
+        : longFormThread
+          ? postLongFormThreadAsTweets(longFormThread, built[0]?.imagePng ?? null, !!opts.dryRun, opts.logger)
+          : postPicksAsThread(built, !!opts.dryRun, opts.logger)
       : Promise.resolve<FireResult["twitter"]>(undefined),
     opts.autoPostBluesky
       ? moneyFlex
         ? postSingleAsBluesky(moneyFlex.text, built[0]?.imagePng ?? null, !!opts.dryRun, opts.logger)
-        : postPicksAsBlueskyThread(built, !!opts.dryRun, opts.logger)
+        : longFormThread
+          ? postLongFormThreadAsBluesky(longFormThread, built[0]?.imagePng ?? null, !!opts.dryRun, opts.logger)
+          : postPicksAsBlueskyThread(built, !!opts.dryRun, opts.logger)
       : Promise.resolve<FireResult["bluesky"]>(undefined),
   ]);
 
@@ -397,6 +414,100 @@ async function postSingleAsBluesky(
     logger?.info({ digest: "bluesky-sent-flex", rootUri: result.rootUri });
   } else {
     logger?.error({ digest: "bluesky-flex-failed", reason: result.reason });
+  }
+  return {
+    status: result.status,
+    rootUri: result.rootUri,
+    postUris: result.postUris,
+    reason: result.reason,
+    partial: result.partial,
+  };
+}
+
+// Long-form archetype publisher (Twitter). Takes the N-paragraph thread
+// from longFormThreadCopy.ts and posts it as a chained Twitter thread.
+// The lead tweet carries the hero card image; the rest are text-only
+// since the content IS the focus, not the visual. Closes with a link
+// reply for site traffic — same SITE_URL isolation pattern as the
+// per-pick path to dodge X's external-link reach penalty.
+async function postLongFormThreadAsTweets(
+  threadTweets: string[],
+  leadImagePng: Buffer | null,
+  dryRun: boolean,
+  logger?: { info: (...a: unknown[]) => void; error: (...a: unknown[]) => void },
+): Promise<FireResult["twitter"]> {
+  if (threadTweets.length === 0) {
+    return { status: "skipped", reason: "long-form generator returned empty thread" };
+  }
+  const thread: ThreadTweet[] = threadTweets.map((text, i) => ({
+    text,
+    images: i === 0 && leadImagePng ? [leadImagePng] : undefined,
+  }));
+  thread.push({ text: `Full breakdown + factor stack 👇\n${SITE_URL}` });
+
+  if (dryRun) {
+    logger?.info({
+      digest: "twitter-dry-run-longform",
+      threadLength: thread.length,
+      firstTweetPreview: thread[0].text.slice(0, 80),
+    });
+    return { status: "skipped", reason: "dry-run" };
+  }
+
+  const result = await postTweetThread(thread);
+  if (result.status === "sent") {
+    logger?.info({
+      digest: "twitter-sent-longform",
+      leadTweetId: result.leadTweetId,
+      tweetCount: result.tweetIds?.length,
+    });
+  } else {
+    logger?.error({ digest: "twitter-longform-failed", reason: result.reason });
+  }
+  return {
+    status: result.status,
+    leadTweetId: result.leadTweetId,
+    leadUrl: result.leadUrl,
+    tweetIds: result.tweetIds,
+    reason: result.reason,
+    partial: result.partial,
+  };
+}
+
+// Bluesky equivalent of postLongFormThreadAsTweets. Same chained-thread
+// structure with image on the lead post only.
+async function postLongFormThreadAsBluesky(
+  threadTweets: string[],
+  leadImagePng: Buffer | null,
+  dryRun: boolean,
+  logger?: { info: (...a: unknown[]) => void; error: (...a: unknown[]) => void },
+): Promise<FireResult["bluesky"]> {
+  if (threadTweets.length === 0) {
+    return { status: "skipped", reason: "long-form generator returned empty thread" };
+  }
+  const thread: ThreadBskyPost[] = threadTweets.map((text, i) => ({
+    text,
+    images: i === 0 && leadImagePng ? [leadImagePng] : undefined,
+  }));
+  thread.push({ text: `Full breakdown + factor stack 👇\n${SITE_URL}` });
+
+  if (dryRun) {
+    logger?.info({
+      digest: "bluesky-dry-run-longform",
+      threadLength: thread.length,
+    });
+    return { status: "skipped", reason: "dry-run" };
+  }
+
+  const result = await postBlueskyThread(thread);
+  if (result.status === "sent") {
+    logger?.info({
+      digest: "bluesky-sent-longform",
+      rootUri: result.rootUri,
+      postCount: result.postUris?.length,
+    });
+  } else {
+    logger?.error({ digest: "bluesky-longform-failed", reason: result.reason });
   }
   return {
     status: result.status,
