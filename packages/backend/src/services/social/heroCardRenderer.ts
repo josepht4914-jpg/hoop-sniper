@@ -177,17 +177,32 @@ function buildHeroSvg(
     ? pick.recentGames.reduce((s, g) => s + g.value, 0) / pick.recentGames.length
     : pick.modelMid;
 
-  // Headshot placement — big box anchored to lower-right. NBA CDN
-  // 1040x760 has the head roughly centered in the top portion, so we
-  // anchor the image so the player's torso fills the lower-right band.
-  const HEAD_BOX_X = 360;
-  const HEAD_BOX_Y = 300;
-  const HEAD_BOX_W = 760;
-  const HEAD_BOX_H = 760;
+  // Headshot placement — v3 pushes it BIGGER and farther right than v2.
+  // NBA CDN 1040x760 head is centered in the upper portion, so anchoring
+  // with xMidYMin slice fills the box top-down: face stays prominent,
+  // jersey/body extends down past the canvas mid-line.
+  const HEAD_BOX_X = 300;
+  const HEAD_BOX_Y = 240;
+  const HEAD_BOX_W = 880;
+  const HEAD_BOX_H = 980;
+  const HEAD_CENTER_X = HEAD_BOX_X + HEAD_BOX_W / 2;
+  const HEAD_CENTER_Y = HEAD_BOX_Y + HEAD_BOX_H / 2;
 
+  // Wrap the headshot in three stacked layers for cinematic depth:
+  //   1. Underlying glow halo behind the head (radial, team-color)
+  //   2. The image itself with drop-shadow + saturation crank filter
+  //   3. A team-color duotone overlay at multiply blend so the image
+  //      takes on the team palette instead of looking like a stock photo
   const headshotEl = headshotDataUrl
-    ? `<image href="${esc(headshotDataUrl)}" x="${HEAD_BOX_X}" y="${HEAD_BOX_Y}" width="${HEAD_BOX_W}" height="${HEAD_BOX_H}" preserveAspectRatio="xMidYMin slice" filter="url(#headshotShadow)"/>`
-    : `<g><circle cx="${HEAD_BOX_X + HEAD_BOX_W / 2}" cy="${HEAD_BOX_Y + 260}" r="200" fill="${BG_DEEP}" stroke="${team.primary}" stroke-width="4"/><text x="${HEAD_BOX_X + HEAD_BOX_W / 2}" y="${HEAD_BOX_Y + 290}" font-size="160" font-weight="900" fill="${TEXT_DIM}" text-anchor="middle">${esc(initials(pick.player.name))}</text></g>`;
+    ? `
+      <!-- Rim-light halo behind the head -->
+      <ellipse cx="${HEAD_CENTER_X}" cy="${HEAD_BOX_Y + 280}" rx="380" ry="320" fill="${team.primary}" opacity="0.55" filter="url(#rimGlow)"/>
+      <!-- The headshot itself -->
+      <image href="${esc(headshotDataUrl)}" x="${HEAD_BOX_X}" y="${HEAD_BOX_Y}" width="${HEAD_BOX_W}" height="${HEAD_BOX_H}" preserveAspectRatio="xMidYMin slice" filter="url(#headshotDramatize)"/>
+      <!-- Team-color tint, multiply blend, masked to the image bounds -->
+      <rect x="${HEAD_BOX_X}" y="${HEAD_BOX_Y}" width="${HEAD_BOX_W}" height="${HEAD_BOX_H}" fill="${team.primary}" opacity="0.12" style="mix-blend-mode:overlay"/>
+    `
+    : `<g><circle cx="${HEAD_CENTER_X}" cy="${HEAD_BOX_Y + 260}" r="220" fill="${BG_DEEP}" stroke="${team.primary}" stroke-width="6"/><text x="${HEAD_CENTER_X}" y="${HEAD_BOX_Y + 300}" font-size="180" font-weight="900" fill="${TEXT_DIM}" text-anchor="middle">${esc(initials(pick.player.name))}</text></g>`;
 
   const teamLogoEl = teamLogoDataUrl
     ? `<image href="${esc(teamLogoDataUrl)}" x="60" y="60" width="80" height="80" preserveAspectRatio="xMidYMid meet" opacity="0.95"/>`
@@ -200,8 +215,20 @@ function buildHeroSvg(
   const LAST_NAME_Y = FIRST_NAME_Y + lastNameFontSize + 4;
   const PICK_Y = LAST_NAME_Y + 90;
 
-  // Slim bottom stat strip Y. Above the wordmark, below the headshot.
-  const STRIP_Y = 1210;
+  // Last-N games bar chart — small, tight, sits above the stat strip.
+  // Visual receipt only (no labels in the image); colors and bar heights
+  // tell the story. Red = pick LOSER on that game (e.g. UNDER pick and
+  // player went OVER the line), green = pick WINNER. Dashed line across
+  // shows the book line for direct comparison.
+  const CHART_GAMES = pick.recentGames.slice(0, 7).reverse(); // oldest → newest left-to-right
+  const CHART_X = 60;
+  const CHART_Y = 1090;
+  const CHART_W = 960;
+  const CHART_H = 110;
+  const chartSvg = buildLastNChart(CHART_GAMES, pick.bookLine, pick.side, sideColor, CHART_X, CHART_Y, CHART_W, CHART_H, team);
+
+  // Slim bottom stat strip Y. Pushed down to make room for the chart.
+  const STRIP_Y = 1220;
 
   return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${HEIGHT}" viewBox="0 0 ${WIDTH} ${HEIGHT}" font-family="${FONT_FAMILY}">
@@ -247,16 +274,33 @@ function buildHeroSvg(
       </feMerge>
     </filter>
 
-    <!-- Headshot drop-shadow: long soft shadow under the player so the
-         cutout feels lifted off the canvas instead of pasted on. -->
-    <filter id="headshotShadow" x="-10%" y="-10%" width="120%" height="120%">
-      <feGaussianBlur in="SourceAlpha" stdDeviation="12"/>
-      <feOffset dx="0" dy="14"/>
-      <feComponentTransfer><feFuncA type="linear" slope="0.55"/></feComponentTransfer>
+    <!-- v3 headshot dramatization. Layered: saturation crank +
+         contrast bump via color matrix, then a long soft drop shadow,
+         then an inner rim-light pulled from the alpha. The cumulative
+         effect lifts a flat NBA-CDN headshot into "movie poster lit"
+         territory without needing a different image source. -->
+    <filter id="headshotDramatize" x="-15%" y="-15%" width="130%" height="130%">
+      <!-- Saturate + contrast bump so the jersey reads -->
+      <feColorMatrix type="matrix" in="SourceGraphic" result="punched" values="
+        1.15 0    0    0    -0.05
+        0    1.15 0    0    -0.05
+        0    0    1.15 0    -0.05
+        0    0    0    1    0"/>
+      <!-- Long soft drop shadow -->
+      <feGaussianBlur in="SourceAlpha" stdDeviation="18" result="shadowBlur"/>
+      <feOffset in="shadowBlur" dx="0" dy="22" result="shadowOffset"/>
+      <feComponentTransfer in="shadowOffset" result="shadowFaded"><feFuncA type="linear" slope="0.6"/></feComponentTransfer>
       <feMerge>
-        <feMergeNode/>
-        <feMergeNode in="SourceGraphic"/>
+        <feMergeNode in="shadowFaded"/>
+        <feMergeNode in="punched"/>
       </feMerge>
+    </filter>
+
+    <!-- Rim-light halo: soft team-color glow that sits BEHIND the
+         headshot. Big stdDev so the bloom is wide and feels like a
+         stage spotlight rather than a hard ring. -->
+    <filter id="rimGlow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="55"/>
     </filter>
 
     <!-- Spotlight cone from above the headshot. Stadium-light vibe. -->
@@ -339,9 +383,15 @@ function buildHeroSvg(
   <text x="60" y="${PICK_Y}" font-size="${pickFontSize}" font-weight="900" fill="${sideColor}" letter-spacing="-3" filter="url(#distress)">${esc(pickLine1)}</text>
   <text x="60" y="${PICK_Y + pickLineHeight}" font-size="${pickFontSize}" font-weight="900" fill="${sideColor}" letter-spacing="-3" filter="url(#distress)">${esc(pickLine2)}</text>
 
+  <!-- Last-N games bar chart. Small, tight, sits ABOVE the stat strip.
+       Bars colored by pick-result vs the book line: green = pick would
+       have won that night, red = pick would have lost. Dashed line is
+       the book line for direct visual reference. Receipts in the image
+       without crashing back into dashboard territory. -->
+  ${chartSvg}
+
   <!-- Slim bottom stat strip. Diagonal-grunge bg, four big numbers:
-       LINE / MODEL / L-N AVG / EDGE. No bar chart in the image, the data
-       receipts live in the tweet text. -->
+       LINE / MODEL / L-N AVG / EDGE. -->
   <g transform="translate(60, ${STRIP_Y})">
     <rect x="0" y="0" width="960" height="92" fill="url(#grungeStripes)" rx="6"/>
     <rect x="0" y="0" width="960" height="92" fill="${BG_DEEP}" opacity="0.65" rx="6"/>
@@ -360,12 +410,13 @@ function buildHeroSvg(
     <text x="740" y="74" font-size="36" font-weight="900" fill="${sideColor}">${pick.edge >= 0 ? "+" : ""}${pick.edge.toFixed(1)}</text>
   </g>
 
-  <!-- Footer: PropEdge wordmark or fallback -->
+  <!-- Footer: PropEdge wordmark or fallback. Tight to the bottom edge
+       since the stat strip extends to ~1312. -->
   ${WORDMARK_DATA_URL
-    ? `<image href="${esc(WORDMARK_DATA_URL)}" x="${WIDTH / 2 - 120}" y="1310" width="240" height="40" preserveAspectRatio="xMidYMid meet"/>`
+    ? `<image href="${esc(WORDMARK_DATA_URL)}" x="${WIDTH / 2 - 70}" y="1322" width="140" height="22" preserveAspectRatio="xMidYMid meet"/>`
     : LOGO_DATA_URL
-      ? `<image href="${esc(LOGO_DATA_URL)}" x="${WIDTH / 2 - 30}" y="1300" width="60" height="40" preserveAspectRatio="xMidYMid meet"/>`
-      : `<text x="${WIDTH / 2}" y="1335" font-size="28" font-weight="900" fill="${TEXT_WHITE}" letter-spacing="6" text-anchor="middle">PROPEDGE</text>`}
+      ? `<image href="${esc(LOGO_DATA_URL)}" x="${WIDTH / 2 - 16}" y="1320" width="32" height="24" preserveAspectRatio="xMidYMid meet"/>`
+      : `<text x="${WIDTH / 2}" y="1338" font-size="20" font-weight="900" fill="${TEXT_WHITE}" letter-spacing="6" text-anchor="middle">PROPEDGE</text>`}
 </svg>`;
 }
 
@@ -417,6 +468,73 @@ function esc(s: string): string {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&apos;");
+}
+
+// Last-N-games visual receipt. Renders bars for each recent game
+// colored by whether the pick would have won (cleared the line in our
+// direction). Dashed horizontal at the book line for direct visual
+// comparison. Sits tight at the bottom of the card — small, doesn't
+// pull focus from the headshot + typography.
+function buildLastNChart(
+  games: Array<{ value: number; label: string }>,
+  bookLine: number,
+  side: "over" | "under",
+  sideColor: string,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  team: { primary: string; secondary: string },
+): string {
+  if (games.length === 0) {
+    return `<text x="${x + w / 2}" y="${y + h / 2}" font-size="16" font-weight="600" fill="#6c7691" text-anchor="middle" letter-spacing="3">NO RECENT LOG DATA</text>`;
+  }
+  // Y scale: tallest bar = max(values, bookLine) * 1.18 so the highest
+  // game and the line both have visual headroom.
+  const maxVal = Math.max(...games.map((g) => g.value), bookLine) * 1.18;
+  if (maxVal <= 0) return "";
+  // Inner padding so the bars and the line don't kiss the edges.
+  const padL = 20;
+  const padR = 20;
+  const padT = 6;
+  const padB = 14;
+  const innerW = w - padL - padR;
+  const innerH = h - padT - padB;
+  const slotW = innerW / games.length;
+  const barW = Math.max(20, slotW * 0.62);
+  const lineY = y + padT + innerH - (bookLine / maxVal) * innerH;
+
+  let bars = "";
+  for (let i = 0; i < games.length; i++) {
+    const g = games[i];
+    const slotCenter = x + padL + slotW * (i + 0.5);
+    const bx = slotCenter - barW / 2;
+    const bh = Math.max(2, (g.value / maxVal) * innerH);
+    const by = y + padT + innerH - bh;
+    // Pick winner = (side=over AND value > line) OR (side=under AND value < line).
+    const win = (side === "over" && g.value > bookLine) || (side === "under" && g.value < bookLine);
+    const fill = win ? "#22e08a" : "#ff5050";
+    bars += `<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="3" fill="${fill}" opacity="0.92"/>`;
+    // Tiny value label above each bar so the chart reads as receipts
+    // not just colored blocks.
+    bars += `<text x="${slotCenter.toFixed(1)}" y="${(by - 4).toFixed(1)}" font-size="13" font-weight="700" fill="#f4f6fb" text-anchor="middle">${Math.round(g.value)}</text>`;
+  }
+
+  return `
+    <g>
+      <!-- BG panel: nearly opaque so the chart reads cleanly even when it
+           overlaps the lower edge of the headshot/jersey. Same trick as
+           the title overlapping the head — the layered occlusion is part
+           of the poster aesthetic. -->
+      <rect x="${x}" y="${y - 20}" width="${w}" height="${h + 24}" rx="10" fill="#04060c" opacity="0.88"/>
+      <rect x="${x}" y="${y - 20}" width="6" height="${h + 24}" fill="${team.primary}"/>
+      <!-- Tiny header label, INSIDE the panel now so it's not behind the jersey -->
+      <text x="${x + padL}" y="${y - 4}" font-size="11" font-weight="700" fill="#aab1c5" letter-spacing="3">LAST ${games.length}</text>
+      <!-- Book line, dashed, full chart width. Strongest visual receipt -->
+      <line x1="${x + padL}" y1="${lineY.toFixed(1)}" x2="${x + w - padR - 28}" y2="${lineY.toFixed(1)}" stroke="${sideColor}" stroke-width="2.5" stroke-dasharray="9 6" opacity="0.95"/>
+      <text x="${x + w - padR - 22}" y="${(lineY + 4).toFixed(1)}" font-size="13" font-weight="900" fill="${sideColor}">${bookLine.toFixed(1)}</text>
+      ${bars}
+    </g>`;
 }
 
 function initials(name: string): string {
