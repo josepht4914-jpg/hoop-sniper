@@ -177,13 +177,13 @@ function buildHeroSvg(
     ? pick.recentGames.reduce((s, g) => s + g.value, 0) / pick.recentGames.length
     : pick.modelMid;
 
-  // Headshot placement — v3 pushes it BIGGER and farther right than v2.
-  // NBA CDN 1040x760 head is centered in the upper portion, so anchoring
-  // with xMidYMin slice fills the box top-down: face stays prominent,
-  // jersey/body extends down past the canvas mid-line.
-  const HEAD_BOX_X = 300;
-  const HEAD_BOX_Y = 240;
-  const HEAD_BOX_W = 880;
+  // Headshot placement — matches the PropKitchen LeBron reference: player
+  // anchored to the RIGHT side of the canvas, body fills the right ~60%,
+  // headshot top extends near the top of the card so the name can overlap
+  // the upper edge of the player.
+  const HEAD_BOX_X = 440;
+  const HEAD_BOX_Y = 200;
+  const HEAD_BOX_W = 700;
   const HEAD_BOX_H = 980;
   const HEAD_CENTER_X = HEAD_BOX_X + HEAD_BOX_W / 2;
   const HEAD_CENTER_Y = HEAD_BOX_Y + HEAD_BOX_H / 2;
@@ -215,20 +215,22 @@ function buildHeroSvg(
   const LAST_NAME_Y = FIRST_NAME_Y + lastNameFontSize + 4;
   const PICK_Y = LAST_NAME_Y + 90;
 
-  // Last-N games bar chart — small, tight, sits above the stat strip.
-  // Visual receipt only (no labels in the image); colors and bar heights
-  // tell the story. Red = pick LOSER on that game (e.g. UNDER pick and
-  // player went OVER the line), green = pick WINNER. Dashed line across
-  // shows the book line for direct comparison.
-  const CHART_GAMES = pick.recentGames.slice(0, 7).reverse(); // oldest → newest left-to-right
-  const CHART_X = 60;
-  const CHART_Y = 1090;
-  const CHART_W = 960;
-  const CHART_H = 110;
+  // Compact stat panel matching the PropKitchen LeBron reference:
+  // bottom-left corner, ~480x340 box containing the LINE/MODEL/AVG/EDGE
+  // row at the top and the last-7 bar chart underneath. NOT a full-width
+  // strip — it sits in a corner so the player image dominates the right
+  // and the mascot wordmark gets the opposite corner.
+  const PANEL_X = 50;
+  const PANEL_Y = 980;
+  const PANEL_W = 540;
+  const PANEL_H = 340;
+  // Chart sits in the lower portion of the panel.
+  const CHART_GAMES = pick.recentGames.slice(0, 7).reverse(); // oldest → newest
+  const CHART_X = PANEL_X + 24;
+  const CHART_Y = PANEL_Y + 130;
+  const CHART_W = PANEL_W - 48;
+  const CHART_H = 180;
   const chartSvg = buildLastNChart(CHART_GAMES, pick.bookLine, pick.side, sideColor, CHART_X, CHART_Y, CHART_W, CHART_H, team);
-
-  // Slim bottom stat strip Y. Pushed down to make room for the chart.
-  const STRIP_Y = 1220;
 
   return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${HEIGHT}" viewBox="0 0 ${WIDTH} ${HEIGHT}" font-family="${FONT_FAMILY}">
@@ -357,9 +359,10 @@ function buildHeroSvg(
        name overlaps the player image for the poster-collision feel. -->
   ${headshotEl}
 
-  <!-- Bottom fade gradient — darkens the lower portion of the headshot
-       so the slim stat strip + wordmark are legible against the body. -->
-  <rect x="0" y="900" width="${WIDTH}" height="450" fill="url(#bottomFade)"/>
+  <!-- Bottom fade — softer now since the stat panel is corner-only and
+       the wordmark is opposite-corner; we just want a little darkening
+       under the player's lower extent so the chart legends read. -->
+  <rect x="0" y="950" width="${WIDTH}" height="400" fill="url(#bottomFade)"/>
 
   <!-- Team logo (top-left) -->
   ${teamLogoEl}
@@ -383,40 +386,43 @@ function buildHeroSvg(
   <text x="60" y="${PICK_Y}" font-size="${pickFontSize}" font-weight="900" fill="${sideColor}" letter-spacing="-3" filter="url(#distress)">${esc(pickLine1)}</text>
   <text x="60" y="${PICK_Y + pickLineHeight}" font-size="${pickFontSize}" font-weight="900" fill="${sideColor}" letter-spacing="-3" filter="url(#distress)">${esc(pickLine2)}</text>
 
-  <!-- Last-N games bar chart. Small, tight, sits ABOVE the stat strip.
-       Bars colored by pick-result vs the book line: green = pick would
-       have won that night, red = pick would have lost. Dashed line is
-       the book line for direct visual reference. Receipts in the image
-       without crashing back into dashboard territory. -->
-  ${chartSvg}
+  <!-- Compact stat panel — bottom-left corner per PropKitchen LeBron
+       reference. Contains the LINE/MODEL/AVG/EDGE row up top, then the
+       last-7 bar chart underneath. Both inside ONE bordered box so the
+       receipts read as a unit, not a strip. -->
+  <g>
+    <!-- Panel bg with team-color left stripe -->
+    <rect x="${PANEL_X}" y="${PANEL_Y}" width="${PANEL_W}" height="${PANEL_H}" rx="14" fill="#04060c" opacity="0.92"/>
+    <rect x="${PANEL_X}" y="${PANEL_Y}" width="8" height="${PANEL_H}" fill="${team.primary}"/>
 
-  <!-- Slim bottom stat strip. Diagonal-grunge bg, four big numbers:
-       LINE / MODEL / L-N AVG / EDGE. -->
-  <g transform="translate(60, ${STRIP_Y})">
-    <rect x="0" y="0" width="960" height="92" fill="url(#grungeStripes)" rx="6"/>
-    <rect x="0" y="0" width="960" height="92" fill="${BG_DEEP}" opacity="0.65" rx="6"/>
-    <rect x="0" y="0" width="6" height="92" fill="${team.primary}"/>
+    <!-- LINE / MODEL / L7 AVG / EDGE row (top of panel) -->
+    <text x="${PANEL_X + 28}" y="${PANEL_Y + 36}" font-size="11" font-weight="700" fill="${TEXT_VERY_DIM}" letter-spacing="3">LINE</text>
+    <text x="${PANEL_X + 28}" y="${PANEL_Y + 76}" font-size="32" font-weight="900" fill="${TEXT_WHITE}">${pick.bookLine.toFixed(1)}</text>
 
-    <text x="30" y="32" font-size="14" font-weight="700" fill="${TEXT_VERY_DIM}" letter-spacing="3">LINE</text>
-    <text x="30" y="74" font-size="36" font-weight="900" fill="${TEXT_WHITE}">${pick.bookLine.toFixed(1)}</text>
+    <text x="${PANEL_X + 160}" y="${PANEL_Y + 36}" font-size="11" font-weight="700" fill="${TEXT_VERY_DIM}" letter-spacing="3">MODEL</text>
+    <text x="${PANEL_X + 160}" y="${PANEL_Y + 76}" font-size="32" font-weight="900" fill="${TEXT_WHITE}">${pick.modelMid.toFixed(1)}</text>
 
-    <text x="280" y="32" font-size="14" font-weight="700" fill="${TEXT_VERY_DIM}" letter-spacing="3">MODEL</text>
-    <text x="280" y="74" font-size="36" font-weight="900" fill="${TEXT_WHITE}">${pick.modelMid.toFixed(1)}</text>
+    <text x="${PANEL_X + 290}" y="${PANEL_Y + 36}" font-size="11" font-weight="700" fill="${TEXT_VERY_DIM}" letter-spacing="3">L${pick.recentGames.length || 0} AVG</text>
+    <text x="${PANEL_X + 290}" y="${PANEL_Y + 76}" font-size="32" font-weight="900" fill="${TEXT_WHITE}">${recentAvg.toFixed(1)}</text>
 
-    <text x="500" y="32" font-size="14" font-weight="700" fill="${TEXT_VERY_DIM}" letter-spacing="3">L${pick.recentGames.length || 0} AVG</text>
-    <text x="500" y="74" font-size="36" font-weight="900" fill="${TEXT_WHITE}">${recentAvg.toFixed(1)}</text>
+    <text x="${PANEL_X + 420}" y="${PANEL_Y + 36}" font-size="11" font-weight="700" fill="${TEXT_VERY_DIM}" letter-spacing="3">EDGE</text>
+    <text x="${PANEL_X + 420}" y="${PANEL_Y + 76}" font-size="32" font-weight="900" fill="${sideColor}">${pick.edge >= 0 ? "+" : ""}${pick.edge.toFixed(1)}</text>
 
-    <text x="740" y="32" font-size="14" font-weight="700" fill="${TEXT_VERY_DIM}" letter-spacing="3">EDGE</text>
-    <text x="740" y="74" font-size="36" font-weight="900" fill="${sideColor}">${pick.edge >= 0 ? "+" : ""}${pick.edge.toFixed(1)}</text>
+    <!-- Divider -->
+    <line x1="${PANEL_X + 24}" y1="${PANEL_Y + 110}" x2="${PANEL_X + PANEL_W - 24}" y2="${PANEL_Y + 110}" stroke="${team.primary}" stroke-width="1" opacity="0.4"/>
   </g>
 
-  <!-- Footer: PropEdge wordmark or fallback. Tight to the bottom edge
-       since the stat strip extends to ~1312. -->
+  <!-- Last-7 bar chart inside the panel. -->
+  ${chartSvg}
+
+  <!-- Footer: PropEdge wordmark in the BOTTOM-RIGHT corner, mirroring
+       PropKitchen's mascot-corner treatment. Opposite the stat panel
+       so the canvas is balanced. -->
   ${WORDMARK_DATA_URL
-    ? `<image href="${esc(WORDMARK_DATA_URL)}" x="${WIDTH / 2 - 70}" y="1322" width="140" height="22" preserveAspectRatio="xMidYMid meet"/>`
+    ? `<image href="${esc(WORDMARK_DATA_URL)}" x="${WIDTH - 240}" y="${HEIGHT - 70}" width="180" height="28" preserveAspectRatio="xMidYMid meet"/>`
     : LOGO_DATA_URL
-      ? `<image href="${esc(LOGO_DATA_URL)}" x="${WIDTH / 2 - 16}" y="1320" width="32" height="24" preserveAspectRatio="xMidYMid meet"/>`
-      : `<text x="${WIDTH / 2}" y="1338" font-size="20" font-weight="900" fill="${TEXT_WHITE}" letter-spacing="6" text-anchor="middle">PROPEDGE</text>`}
+      ? `<image href="${esc(LOGO_DATA_URL)}" x="${WIDTH - 84}" y="${HEIGHT - 76}" width="48" height="36" preserveAspectRatio="xMidYMid meet"/>`
+      : `<text x="${WIDTH - 50}" y="${HEIGHT - 44}" font-size="22" font-weight="900" fill="${TEXT_WHITE}" letter-spacing="5" text-anchor="end">PROPEDGE</text>`}
 </svg>`;
 }
 
@@ -522,17 +528,11 @@ function buildLastNChart(
 
   return `
     <g>
-      <!-- BG panel: nearly opaque so the chart reads cleanly even when it
-           overlaps the lower edge of the headshot/jersey. Same trick as
-           the title overlapping the head — the layered occlusion is part
-           of the poster aesthetic. -->
-      <rect x="${x}" y="${y - 20}" width="${w}" height="${h + 24}" rx="10" fill="#04060c" opacity="0.88"/>
-      <rect x="${x}" y="${y - 20}" width="6" height="${h + 24}" fill="${team.primary}"/>
-      <!-- Tiny header label, INSIDE the panel now so it's not behind the jersey -->
-      <text x="${x + padL}" y="${y - 4}" font-size="11" font-weight="700" fill="#aab1c5" letter-spacing="3">LAST ${games.length}</text>
+      <!-- No own bg panel — the parent stat panel provides it. -->
+      <text x="${x}" y="${y - 4}" font-size="11" font-weight="700" fill="#aab1c5" letter-spacing="3">LAST ${games.length}</text>
       <!-- Book line, dashed, full chart width. Strongest visual receipt -->
-      <line x1="${x + padL}" y1="${lineY.toFixed(1)}" x2="${x + w - padR - 28}" y2="${lineY.toFixed(1)}" stroke="${sideColor}" stroke-width="2.5" stroke-dasharray="9 6" opacity="0.95"/>
-      <text x="${x + w - padR - 22}" y="${(lineY + 4).toFixed(1)}" font-size="13" font-weight="900" fill="${sideColor}">${bookLine.toFixed(1)}</text>
+      <line x1="${x + padL}" y1="${lineY.toFixed(1)}" x2="${x + w - padR - 24}" y2="${lineY.toFixed(1)}" stroke="${sideColor}" stroke-width="2" stroke-dasharray="7 5" opacity="0.95"/>
+      <text x="${x + w - padR - 20}" y="${(lineY + 4).toFixed(1)}" font-size="12" font-weight="900" fill="${sideColor}">${bookLine.toFixed(1)}</text>
       ${bars}
     </g>`;
 }
