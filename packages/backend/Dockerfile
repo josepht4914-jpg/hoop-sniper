@@ -13,7 +13,11 @@ RUN npm ci
 
 COPY packages/backend/ packages/backend/
 COPY tsconfig.base.json ./
-RUN cd packages/backend && npx prisma generate && npx tsc
+# Use `npm run build` (not just `npx tsc`) so the post-tsc cpSync step
+# copies src/services/social/assets (fonts + brand PNGs) into dist/.
+# Without that, fontConfig.ts can't find the bundled Inter TTFs at
+# runtime and resvg silently drops <text> glyphs (the "empty card" bug).
+RUN cd packages/backend && npx prisma generate && npm run build
 
 FROM node:20-alpine
 WORKDIR /app
