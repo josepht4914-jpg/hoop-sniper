@@ -320,11 +320,15 @@ function buildHeroSvg(
       <stop offset="0%" stop-color="${BG_DARK}" stop-opacity="0"/>
       <stop offset="100%" stop-color="${BG_DARK}" stop-opacity="0.95"/>
     </linearGradient>
-    <!-- Horizontal fade from the right edge of the player image into
-         the dark canvas, so the right column reads cleanly. -->
-    <linearGradient id="leftEdgeFade" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="${BG_DARK}" stop-opacity="0"/>
-      <stop offset="100%" stop-color="${BG_DARK}" stop-opacity="0.95"/>
+    <!-- Horizontal fade for the LEFT edge of the player image (the
+         seam where the photo meets the typography area). Goes from
+         OPAQUE dark at x=0 to TRANSPARENT at x=1, so when overlaid
+         on the player image's left strip, the photo dissolves into
+         the dark canvas instead of cutting hard. -->
+    <linearGradient id="playerLeftFade" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="${BG_DARK}" stop-opacity="1"/>
+      <stop offset="60%" stop-color="${BG_DARK}" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="${BG_DARK}" stop-opacity="0"/>
     </linearGradient>
 
     <!-- Distress filter for poster typography. v6: scale lowered from
@@ -475,9 +479,16 @@ function buildHeroSvg(
        Bleeds past the bottom for the poster effect. -->
   ${headshotEl}
 
-  <!-- Left-edge soft fade so player image dissolves into the typography
-       background rather than hard-cutting. -->
-  <rect x="${HEAD_BOX_X}" y="0" width="60" height="${HEIGHT}" fill="url(#leftEdgeFade)" style="transform:scaleX(-1);transform-origin:${HEAD_BOX_X + 30}px center" opacity="0.7"/>
+  <!-- LEFT EDGE FADE — covers the seam where the player image meets
+       the typography area. 220px wide overlay, opaque dark at x=540
+       blending to transparent at x=760. Lets the photo dissolve into
+       the dark canvas instead of cutting hard at the x=540 boundary. -->
+  <rect x="${HEAD_BOX_X}" y="0" width="220" height="${HEIGHT}" fill="url(#playerLeftFade)"/>
+
+  <!-- BOTTOM FADE on the lower portion of the player image — softens
+       where the body bleeds past the canvas bottom so the mascot
+       wordmark area has clean contrast. -->
+  <rect x="${HEAD_BOX_X}" y="${HEIGHT - 280}" width="${HEAD_BOX_W}" height="280" fill="url(#bottomFade)"/>
 
   <!-- LEFT COLUMN TYPOGRAPHY — PropKitchen reference style:
        Player FIRST NAME small at top, then HUGE chrome-silver LAST NAME,
