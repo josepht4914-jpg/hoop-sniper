@@ -39,6 +39,7 @@ import path from "node:path";
 import type { SelectedPick } from "./pickSelector";
 import { RESVG_FONT_CONFIG, FONT_FAMILY } from "./fontConfig";
 import { fetchWithTimeout } from "./httpUtils";
+import { esc, initials } from "./renderUtils";
 
 const WIDTH = 1080;
 const HEIGHT = 1350;
@@ -598,14 +599,10 @@ async function fetchTeamLogoDataUrl(teamAbbr: string | undefined): Promise<strin
   }
 }
 
-function esc(s: string): string {
-  return s
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&apos;");
-}
+// esc and initials moved to ./renderUtils. `fetchHeadshotDataUrl` above
+// is intentionally kept local — it has an in-memory cache the other
+// renderers don't need (admin preview + scheduled fire render the same
+// hero card repeatedly, so the cache pays off here specifically).
 
 // Last-N-games visual receipt. Renders bars for each recent game
 // colored by whether the pick would have won (cleared the line in our
@@ -670,12 +667,7 @@ function buildLastNChart(
     </g>`;
 }
 
-function initials(name: string): string {
-  const parts = name.split(" ").filter(Boolean);
-  if (parts.length === 0) return "?";
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
-}
+// initials moved to ./renderUtils.
 
 function formatTipTime(date: Date): string {
   try {

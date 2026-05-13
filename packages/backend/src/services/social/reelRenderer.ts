@@ -29,6 +29,7 @@
 import type { BestBet, BestGameBet } from "../bestBets/computeBestBets";
 import { SITE_BEST_BETS_HOST_PATH } from "./brand";
 import { RESVG_FONT_CONFIG } from "./fontConfig";
+import { esc, initials, fetchHeadshotDataUrl } from "./renderUtils";
 
 const WIDTH = 1080;
 const HEIGHT = 1920;
@@ -308,36 +309,5 @@ export async function renderGameReelFrame(input: GameReelInput): Promise<Buffer>
   return resvg.render().asPng();
 }
 
-// Fetch a remote image and return it as a data: URL so resvg can inline
-// it. Resvg can't make network requests during render — anything outside
-// the SVG source has to be embedded. 5s timeout because ESPN's CDN is
-// fast and we don't want the cron to hang waiting for a slow CDN.
-async function fetchHeadshotDataUrl(url: string): Promise<string | null> {
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5_000);
-    const res = await fetch(url, { redirect: "follow", signal: controller.signal });
-    clearTimeout(timer);
-    if (!res.ok) return null;
-    const buf = Buffer.from(await res.arrayBuffer());
-    const contentType = res.headers.get("content-type") ?? "image/png";
-    return `data:${contentType};base64,${buf.toString("base64")}`;
-  } catch {
-    return null;
-  }
-}
-
-function initials(name: string): string {
-  const parts = name.trim().split(/\s+/);
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
-}
-
-function esc(s: string): string {
-  return s
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&apos;");
-}
+// esc / initials / fetchHeadshotDataUrl moved to ./renderUtils — shared
+// across cardRenderer, heroCardRenderer, reelMultiFrame, slideRenderer.
