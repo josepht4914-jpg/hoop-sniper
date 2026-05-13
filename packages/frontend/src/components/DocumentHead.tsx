@@ -10,9 +10,9 @@ import { useEffect } from "react";
 // `title` is appended to the brand suffix; `canonical` is resolved
 // against `window.location.origin`.
 
-const BRAND_SUFFIX = "PropEdge";
+const BRAND_SUFFIX = "Hoop Sniper";
 const DEFAULT_DESCRIPTION =
-  "PropEdge models tonight's NBA slate — ELO ratings, projected player props, and best-bet picks confirmed by sharp money and expert consensus.";
+  "Hoop Sniper models tonight's NBA slate — ELO ratings, projected player props, and best-bet picks confirmed by sharp money and expert consensus.";
 
 interface DocumentHeadProps {
   title: string;
@@ -77,7 +77,7 @@ export function DocumentHead({
     ensureMeta("og:title", "property").setAttribute("content", fullTitle);
     ensureMeta("og:description", "property").setAttribute("content", desc);
     ensureMeta("og:type", "property").setAttribute("content", "website");
-    ensureMeta("og:site_name", "property").setAttribute("content", "PropEdge");
+    ensureMeta("og:site_name", "property").setAttribute("content", "Hoop Sniper");
     ensureMeta("twitter:title", "name").setAttribute("content", fullTitle);
     ensureMeta("twitter:description", "name").setAttribute("content", desc);
     ensureMeta("twitter:card", "name").setAttribute("content", "summary_large_image");

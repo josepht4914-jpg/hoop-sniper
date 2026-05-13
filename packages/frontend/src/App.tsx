@@ -78,9 +78,9 @@ function PrimaryNav() {
   const visibleLinks = NAV_LINKS.filter((l) => !l.adminOnly || isAdmin);
   return (
     <nav className="lfg-nav" aria-label="Primary">
-      <NavLink to="/dashboard" className="lfg-nav-brand" aria-label="PropEdge home">
+      <NavLink to="/dashboard" className="lfg-nav-brand" aria-label="Hoop Sniper home">
         <Logo size={26} />
-        <span>PropEdge</span>
+        <span>Hoop Sniper</span>
       </NavLink>
       <button
         type="button"
@@ -179,7 +179,7 @@ function AppShell() {
         </main>
 
         <footer className="lfg-footer">
-          <span className="lfg-footer-brand">PropEdge</span>
+          <span className="lfg-footer-brand">Hoop Sniper</span>
           <span className="lfg-footer-disclaimer">
             NBA prop projections and best-bet curation. For informational and
             educational use only — not betting advice.

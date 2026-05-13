@@ -59,7 +59,7 @@ export function BestBetsPage(): JSX.Element {
     <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
       <DocumentHead
         title="Today's Best NBA Bets"
-        description="Curated NBA player props, totals, and spreads where the PropEdge model has a clear edge and sharp money or expert consensus agrees."
+        description="Curated NBA player props, totals, and spreads where the Hoop Sniper model has a clear edge and sharp money or expert consensus agrees."
         canonical="/best-bets"
       />
 
@@ -86,10 +86,10 @@ export function BestBetsPage(): JSX.Element {
             text={(() => {
               const top = bets[0];
               const unit = STAT_UNIT[top.stat] ?? top.stat;
-              return `Tonight's top PropEdge pick: ${top.playerName} ${top.side.toUpperCase()} ${top.bookLine.toFixed(1)} ${unit} (model ${top.modelMid.toFixed(1)}, ${top.strengthTier} edge).`;
+              return `Tonight's top Hoop Sniper pick: ${top.playerName} ${top.side.toUpperCase()} ${top.bookLine.toFixed(1)} ${unit} (model ${top.modelMid.toFixed(1)}, ${top.strengthTier} edge).`;
             })()}
-            url="https://propedge.app/best-bets"
-            title="PropEdge — Today's Best Bets"
+            url="https://hoopsniper.app/best-bets"
+            title="Hoop Sniper — Today's Best Bets"
           />
         )}
       </header>

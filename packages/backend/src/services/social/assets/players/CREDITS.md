@@ -1,6 +1,6 @@
 # Player photo credits
 
-All photos in this directory are licensed under Creative Commons or Public Domain. Each entry below lists the file, the source page, the photographer, and the license. CC-BY-SA license requires that attribution travels with derivative use — the social-post footers reference @propedge.bsky.social as the brand, but the underlying photo credit is preserved here for the record.
+All photos in this directory are licensed under Creative Commons or Public Domain. Each entry below lists the file, the source page, the photographer, and the license. CC-BY-SA license requires that attribution travels with derivative use — the social-post footers reference @hoopsniper.bsky.social as the brand, but the underlying photo credit is preserved here for the record.
 
 ## Files
 

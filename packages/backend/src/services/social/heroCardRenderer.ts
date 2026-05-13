@@ -5,7 +5,7 @@
 // element, pick line in big team-accent green/red, a LARGE headshot that
 // fills the lower-right canvas (not a small circular avatar), dramatic
 // lightning streaks layered behind, team-color radial spotlight, slim
-// bottom stat strip, PropEdge wordmark footer. Analysis lives in the
+// bottom stat strip, Hoop Sniper wordmark footer. Analysis lives in the
 // tweet text, not in the image.
 //
 // History: V1 of this renderer was rejected as "still a dashboard tile" —
@@ -95,18 +95,18 @@ const TEAM_COLORS: Record<string, { primary: string; secondary: string }> = {
 // the SVG render doesn't need filesystem access at render time.
 const WORDMARK_DATA_URL: string = (() => {
   try {
-    const buf = readFileSync(path.join(__dirname, "assets", "propedge-wordmark.png"));
+    const buf = readFileSync(path.join(__dirname, "assets", "hoopsniper-wordmark.png"));
     return `data:image/png;base64,${buf.toString("base64")}`;
   } catch (err) {
     // eslint-disable-next-line no-console
-    console.warn("[heroCardRenderer] propedge-wordmark.png missing:", (err as Error).message);
+    console.warn("[heroCardRenderer] hoopsniper-wordmark.png missing:", (err as Error).message);
     return "";
   }
 })();
 
 const LOGO_DATA_URL: string = (() => {
   try {
-    const buf = readFileSync(path.join(__dirname, "assets", "propedge-logo.png"));
+    const buf = readFileSync(path.join(__dirname, "assets", "hoopsniper-logo.png"));
     return `data:image/png;base64,${buf.toString("base64")}`;
   } catch {
     return "";
@@ -235,7 +235,7 @@ function buildHeroSvg(
   //   Team logo:    LEFT center (circular badge, just below pick text).
   //   Stat panel:   BOTTOM-LEFT corner (~470x460 — avatar header +
   //                 LINE/ODDS/AVG row + bar chart + active filters).
-  //   Mascot:       BOTTOM-RIGHT corner (PropEdge logo + wordmark).
+  //   Mascot:       BOTTOM-RIGHT corner (Hoop Sniper logo + wordmark).
   //   Lightning:    BEHIND the player's head/shoulders on the right.
   const HEAD_BOX_X = 540;
   const HEAD_BOX_Y = 0;
@@ -544,15 +544,15 @@ function buildHeroSvg(
   <!-- Last-N bar chart inside the stat panel. -->
   ${chartSvg}
 
-  <!-- BOTTOM-RIGHT MASCOT/BRANDING — PropEdge analogue to PK chef hat:
-       circular badge with the bar-chart logo, "PROPEDGE" text below.
+  <!-- BOTTOM-RIGHT MASCOT/BRANDING — Hoop Sniper analogue to PK chef hat:
+       circular badge with the bar-chart logo, "HOOP SNIPER" text below.
        Mirrors PropKitchen's bottom-right corner treatment. -->
   <g transform="translate(900, 1150)">
     <!-- Outer ring with team-color accent -->
     <circle cx="0" cy="0" r="90" fill="#04060c" stroke="${team.primary}" stroke-width="3"/>
     ${LOGO_DATA_URL ? `<image href="${esc(LOGO_DATA_URL)}" x="-70" y="-70" width="140" height="140" preserveAspectRatio="xMidYMid meet"/>` : ""}
     <!-- Wordmark below the circle -->
-    <text x="0" y="125" font-size="20" font-weight="900" fill="${TEXT_WHITE}" letter-spacing="3" text-anchor="middle">PROPEDGE</text>
+    <text x="0" y="125" font-size="20" font-weight="900" fill="${TEXT_WHITE}" letter-spacing="3" text-anchor="middle">HOOP SNIPER</text>
   </g>
 </svg>`;
 }

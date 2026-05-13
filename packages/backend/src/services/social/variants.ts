@@ -107,7 +107,7 @@ function renderModelCall(
   dateLabel: string,
   url: string,
 ): string {
-  const lines: string[] = [`PropEdge model picks · ${dateLabel}`, ""];
+  const lines: string[] = [`Hoop Sniper model picks · ${dateLabel}`, ""];
   const slots = pickSlots(top, supplement, 3);
   for (const s of slots) lines.push(s);
   lines.push("");
@@ -219,7 +219,7 @@ export function renderTweetThread(input: RenderVariantInput): RenderedThread {
     const lead = input.top[0];
     const unit = STAT_UNIT[lead.stat] ?? lead.stat;
     const leadText = [
-      `PropEdge model picks · ${dateLabel}`,
+      `Hoop Sniper model picks · ${dateLabel}`,
       ``,
       `#1: ${lead.playerName} ${lead.side.toUpperCase()} ${lead.bookLine.toFixed(1)} ${unit}`,
       `Model: ${lead.modelMid.toFixed(1)} · Edge: ${lead.edge >= 0 ? "+" : ""}${lead.edge.toFixed(1)} · ${lead.strengthTier.toUpperCase()}`,
@@ -230,7 +230,7 @@ export function renderTweetThread(input: RenderVariantInput): RenderedThread {
   } else if (input.supplement.length > 0) {
     const g = input.supplement[0];
     const leadText = [
-      `PropEdge model picks · ${dateLabel}`,
+      `Hoop Sniper model picks · ${dateLabel}`,
       ``,
       `#1: ${g.gameLabel} ${g.market.toUpperCase()} ${g.side.toUpperCase()} ${g.bookLine.toFixed(1)}`,
       `Model: ${g.modelValue.toFixed(1)} · Edge: ${g.edge >= 0 ? "+" : ""}${g.edge.toFixed(1)}`,
@@ -245,7 +245,7 @@ export function renderTweetThread(input: RenderVariantInput): RenderedThread {
       utmCampaign,
       tweets: [
         {
-          text: `No qualifying picks tonight from the PropEdge model. By design — picks only ship with strong edge + independent confirmation.\n\n${url}`,
+          text: `No qualifying picks tonight from the Hoop Sniper model. By design — picks only ship with strong edge + independent confirmation.\n\n${url}`,
           imageIndex: 0,
         },
       ],

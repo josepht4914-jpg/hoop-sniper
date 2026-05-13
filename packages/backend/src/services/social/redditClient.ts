@@ -15,7 +15,7 @@
 //   REDDIT_USERNAME          the actual reddit username for the account
 //   REDDIT_PASSWORD          that account's password
 //   REDDIT_USER_AGENT        any descriptive UA string per Reddit's TOS,
-//                            e.g. "propedge:nba-picks:v1 (by /u/yourname)"
+//                            e.g. "hoopsniper:nba-picks:v1 (by /u/yourname)"
 
 import { fetchWithTimeout } from "./httpUtils";
 

@@ -3,7 +3,7 @@
 // support file uploads — they fetch from a public URL we pass to
 // them in the create-container call).
 //
-// Files live in os.tmpdir()/propedge-reels and are auto-deleted ~1h
+// Files live in os.tmpdir()/hoopsniper-reels and are auto-deleted ~1h
 // after creation by dailyReel.ts. Path is path.basename-filtered so
 // callers can't escape with `../../etc/passwd` or similar.
 
@@ -12,7 +12,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { tmpdir } from "node:os";
 
-const REEL_DIR = path.join(tmpdir(), "propedge-reels");
+const REEL_DIR = path.join(tmpdir(), "hoopsniper-reels");
 
 export async function reelHostingRoutes(app: FastifyInstance): Promise<void> {
   app.get<{ Params: { filename: string } }>("/reels/:filename", async (req, reply) => {

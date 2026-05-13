@@ -34,7 +34,7 @@ export interface SendEmailResult {
 
 export async function sendEmail(opts: SendEmailOpts): Promise<SendEmailResult> {
   const apiKey = process.env.RESEND_API_KEY;
-  const from = process.env.RESEND_FROM ?? "PropEdge <onboarding@resend.dev>";
+  const from = process.env.RESEND_FROM ?? "Hoop Sniper <onboarding@resend.dev>";
   if (!apiKey) {
     throw new Error("RESEND_API_KEY is not set");
   }

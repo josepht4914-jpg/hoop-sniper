@@ -1,0 +1,704 @@
+<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:wpc="http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas" xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex" xmlns:cx1="http://schemas.microsoft.com/office/drawing/2015/9/8/chartex" xmlns:cx2="http://schemas.microsoft.com/office/drawing/2015/10/21/chartex" xmlns:cx3="http://schemas.microsoft.com/office/drawing/2016/5/9/chartex" xmlns:cx4="http://schemas.microsoft.com/office/drawing/2016/5/10/chartex" xmlns:cx5="http://schemas.microsoft.com/office/drawing/2016/5/11/chartex" xmlns:cx6="http://schemas.microsoft.com/office/drawing/2016/5/12/chartex" xmlns:cx7="http://schemas.microsoft.com/office/drawing/2016/5/13/chartex" xmlns:cx8="http://schemas.microsoft.com/office/drawing/2016/5/14/chartex" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:aink="http://schemas.microsoft.com/office/drawing/2016/ink" xmlns:am3d="http://schemas.microsoft.com/office/drawing/2017/model3d" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:oel="http://schemas.microsoft.com/office/2019/extlst" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:wp14="http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:w10="urn:schemas-microsoft-com:office:word" xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml" xmlns:w16cex="http://schemas.microsoft.com/office/word/2018/wordml/cex" xmlns:w16cid="http://schemas.microsoft.com/office/word/2016/wordml/cid" xmlns:w16="http://schemas.microsoft.com/office/word/2018/wordml" xmlns:w16du="http://schemas.microsoft.com/office/word/2023/wordml/word16du" xmlns:w16sdtdh="http://schemas.microsoft.com/office/word/2020/wordml/sdtdatahash" xmlns:w16sdtfl="http://schemas.microsoft.com/office/word/2024/wordml/sdtformatlock" xmlns:w16se="http://schemas.microsoft.com/office/word/2015/wordml/symex" xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup" xmlns:wpi="http://schemas.microsoft.com/office/word/2010/wordprocessingInk" xmlns:wne="http://schemas.microsoft.com/office/word/2006/wordml" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" mc:Ignorable="w14 w15 w16se w16cid w16 w16cex w16sdtdh w16sdtfl w16du wp14">
+  <w:body>
+    <w:p w14:paraId="00000001" w14:textId="77777777" w:rsidR="000A22C5" w:rsidRDefault="00000000">
+      <w:pPr>
+        <w:pBdr>
+          <w:bottom w:val="single" w:sz="12" w:space="1" w:color="000000"/>
+        </w:pBdr>
+        <w:tabs>
+          <w:tab w:val="left" w:pos="2250"/>
+        </w:tabs>
+        <w:spacing w:before="80" w:line="220" w:lineRule="auto"/>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+          <w:b/>
+        </w:rPr>
+      </w:pPr>
+      <w:r>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+          <w:b/>
+        </w:rPr>
+        <w:t>EDUCATION</w:t>
+      </w:r>
+    </w:p>
+    <w:p w14:paraId="00000003" w14:textId="34FF506E" w:rsidR="000A22C5" w:rsidRDefault="00000000">
+      <w:pPr>
+        <w:tabs>
+          <w:tab w:val="left" w:pos="2250"/>
+          <w:tab w:val="right" w:pos="10800"/>
+        </w:tabs>
+        <w:spacing w:before="40" w:line="220" w:lineRule="auto"/>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+        </w:rPr>
+      </w:pPr>
+      <w:r>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+          <w:b/>
+        </w:rPr>
+        <w:t>University of Texas at Austin, Bachelor of Science, Biomedical Engineering</w:t>
+      <w:tab/><w:t>May 2029</w:t></w:r>
+      
+      <w:r>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+        </w:rPr>
+        <w:br/>
+        <w:t>Cellular and Biomolecular Engineering, Emphasis in Biomaterials and Regenerative Medicine</w:t>
+      </w:r>
+    </w:p>
+    <w:p w14:paraId="00000004" w14:textId="77777777" w:rsidR="000A22C5" w:rsidRDefault="00000000">
+      <w:pPr>
+        <w:tabs>
+          <w:tab w:val="right" w:pos="10800"/>
+        </w:tabs>
+        <w:spacing w:before="40" w:line="220" w:lineRule="auto"/>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+        </w:rPr>
+      </w:pPr>
+      <w:r>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+          <w:b/>
+        </w:rPr>
+        <w:t>Dulles High School</w:t>
+      <w:tab/><w:t>May 2025</w:t></w:r>
+      
+      <w:r>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+        </w:rPr>
+        <w:br/>
+        <w:t>Summa Cum Laude; Math &amp; Science Academy</w:t>
+      </w:r>
+    </w:p>
+    <w:p w14:paraId="00000005" w14:textId="77777777" w:rsidR="000A22C5" w:rsidRDefault="00000000">
+      <w:pPr>
+        <w:numPr>
+          <w:ilvl w:val="0"/>
+          <w:numId w:val="4"/>
+        </w:numPr>
+        <w:tabs>
+          <w:tab w:val="left" w:pos="2250"/>
+          <w:tab w:val="right" w:pos="10800"/>
+        </w:tabs>
+        <w:spacing w:before="40" w:line="220" w:lineRule="auto"/>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+        </w:rPr>
+      </w:pPr>
+      <w:r>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+        </w:rPr>
+        <w:t>Math &amp; Science Academy Student Body (Vice President), HOSA (President), Dulles Red Cross (President)</w:t>
+      </w:r>
+    </w:p>
+    <w:p w14:paraId="00000007" w14:textId="77777777" w:rsidR="000A22C5" w:rsidRDefault="00000000">
+      <w:pPr>
+        <w:pBdr>
+          <w:bottom w:val="single" w:sz="12" w:space="1" w:color="000000"/>
+        </w:pBdr>
+        <w:tabs>
+          <w:tab w:val="left" w:pos="2250"/>
+        </w:tabs>
+        <w:spacing w:before="80" w:line="220" w:lineRule="auto"/>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+          <w:b/>
+        </w:rPr>
+      </w:pPr>
+      <w:r>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+          <w:b/>
+        </w:rPr>
+        <w:t>RESEARCH EXPERIENCE</w:t>
+      </w:r>
+    </w:p>
+    <w:p w14:paraId="00000008" w14:textId="77777777" w:rsidR="000A22C5" w:rsidRDefault="00000000">
+      <w:pPr>
+        <w:tabs>
+          <w:tab w:val="left" w:pos="180"/>
+          <w:tab w:val="right" w:pos="10800"/>
+        </w:tabs>
+        <w:spacing w:before="40" w:line="220" w:lineRule="auto"/>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+          <w:b/>
+        </w:rPr>
+      </w:pPr>
+      <w:r>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+          <w:b/>
+        </w:rPr>
+        <w:t>Research Intern, Baylor College of Medicine</w:t>
+      <w:tab/><w:t>04/2024 - 07/2025</w:t></w:r>
+      
+      <w:r>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+        </w:rPr>
+        <w:br/>
+        <w:t>Sarah H. Elsea Laboratory, Altered lipid storage in Smith-Magenis Syndrome</w:t>
+      </w:r>
+    </w:p>
+    <w:p w14:paraId="4E86A240" w14:textId="77777777" w:rsidR="00AF0B83" w:rsidRPr="00AF0B83" w:rsidRDefault="00AF0B83" w:rsidP="00AF0B83">
+      <w:pPr>
+        <w:pStyle w:val="ListParagraph"/>
+        <w:numPr>
+          <w:ilvl w:val="0"/>
+          <w:numId w:val="4"/>
+        </w:numPr>
+        <w:tabs>
+          <w:tab w:val="left" w:pos="180"/>
+          <w:tab w:val="right" w:pos="10800"/>
+        </w:tabs>
+        <w:spacing w:before="40" w:line="220" w:lineRule="auto"/>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+        </w:rPr>
+      </w:pPr>
+      <w:r>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+        </w:rPr>
+        <w:t>Built and tracked Rai1+/- (SMS model) mouse cohorts using PCR genotyping, managing breeding and genotype data to assemble matched experimental groups for studies on how RAI1 haploinsufficiency drives altered lipid storage in SMS</w:t>
+      </w:r>
+    </w:p>
+    <w:p w14:paraId="1E0B3ECE" w14:textId="77777777" w:rsidR="00AF0B83" w:rsidRPr="00AF0B83" w:rsidRDefault="00AF0B83" w:rsidP="00AF0B83">
+      <w:pPr>
+        <w:pStyle w:val="ListParagraph"/>
+        <w:numPr>
+          <w:ilvl w:val="0"/>
+          <w:numId w:val="4"/>
+        </w:numPr>
+        <w:tabs>
+          <w:tab w:val="left" w:pos="180"/>
+          <w:tab w:val="right" w:pos="10800"/>
+        </w:tabs>
+        <w:spacing w:before="40" w:line="220" w:lineRule="auto"/>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+        </w:rPr>
+      </w:pPr>
+      <w:r>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+        </w:rPr>
+        <w:t>Prepared liver tissue samples (snap-freeze, homogenization) for LC-MS lipidomic and metabolomic profiling, then analyzed the datasets to identify lipid species and metabolic pathways differentially regulated between Rai1+/- and wild-type mice</w:t>
+      </w:r>
+    </w:p>
+    <w:p w14:paraId="1A2149CC" w14:textId="77777777" w:rsidR="00AF0B83" w:rsidRPr="00AF0B83" w:rsidRDefault="00AF0B83" w:rsidP="00AF0B83">
+      <w:pPr>
+        <w:pStyle w:val="ListParagraph"/>
+        <w:numPr>
+          <w:ilvl w:val="0"/>
+          <w:numId w:val="4"/>
+        </w:numPr>
+        <w:tabs>
+          <w:tab w:val="left" w:pos="180"/>
+          <w:tab w:val="right" w:pos="10800"/>
+        </w:tabs>
+        <w:spacing w:before="40" w:line="220" w:lineRule="auto"/>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+        </w:rPr>
+      </w:pPr>
+      <w:r>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+        </w:rPr>
+        <w:t>Quantified PPARγ and SREBP expression from Western blots using ImageJ densitometry, normalizing to loading controls and comparing genotypes in GraphPad Prism to link RAI1 haploinsufficiency to specific lipogenic transcription factors</w:t>
+      </w:r>
+    </w:p>
+    <w:p w14:paraId="27758B5C" w14:textId="77777777" w:rsidR="00AF0B83" w:rsidRDefault="00000000" w:rsidP="00AF0B83">
+      <w:pPr>
+        <w:tabs>
+          <w:tab w:val="left" w:pos="180"/>
+          <w:tab w:val="right" w:pos="10800"/>
+        </w:tabs>
+        <w:spacing w:before="40" w:line="220" w:lineRule="auto"/>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+          <w:b/>
+        </w:rPr>
+      </w:pPr>
+      <w:r>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+          <w:b/>
+        </w:rPr>
+        <w:t>Research Assistant, University of Houston Department of Biochemistry</w:t>
+      <w:tab/><w:t>04/2023 - 12/2023</w:t></w:r>
+      
+      <w:r>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+        </w:rPr>
+        <w:br/>
+        <w:t>Dr. Frank McKeon Laboratory, Somatic Stem Cell Center</w:t>
+      </w:r>
+    </w:p>
+    <w:p w14:paraId="336E5069" w14:textId="77777777" w:rsidR="00AF0B83" w:rsidRPr="00AF0B83" w:rsidRDefault="00A46F5F" w:rsidP="00AF0B83">
+      <w:pPr>
+        <w:pStyle w:val="ListParagraph"/>
+        <w:numPr>
+          <w:ilvl w:val="0"/>
+          <w:numId w:val="4"/>
+        </w:numPr>
+        <w:tabs>
+          <w:tab w:val="left" w:pos="180"/>
+          <w:tab w:val="right" w:pos="10800"/>
+        </w:tabs>
+        <w:spacing w:before="40" w:line="220" w:lineRule="auto"/>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+          <w:b/>
+        </w:rPr>
+      </w:pPr>
+      <w:r>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+        </w:rPr>
+        <w:t>Built Python/R pipelines for single-cell and bulk RNA-seq analysis of patient-derived epithelial precursor clones, identifying transcriptomic signatures of premalignant lineages in upper-GI cancer precursors (Barrett&#x2019;s esophagus, gastric metaplasia)</w:t>
+      </w:r>
+    </w:p>
+    <w:p w14:paraId="078F6629" w14:textId="3005A73B" w:rsidR="00AF0B83" w:rsidRPr="00AF0B83" w:rsidRDefault="00A46F5F" w:rsidP="00AF0B83">
+      <w:pPr>
+        <w:pStyle w:val="ListParagraph"/>
+        <w:numPr>
+          <w:ilvl w:val="0"/>
+          <w:numId w:val="4"/>
+        </w:numPr>
+        <w:tabs>
+          <w:tab w:val="left" w:pos="180"/>
+          <w:tab w:val="right" w:pos="10800"/>
+        </w:tabs>
+        <w:spacing w:before="40" w:line="220" w:lineRule="auto"/>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+          <w:b/>
+        </w:rPr>
+      </w:pPr>
+      <w:r>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+        </w:rPr>
+        <w:t>Designed and standardized immunofluorescence imaging protocols for basal epithelial lineage markers (p63, Krt5), generating reproducible image datasets used to phenotype and classify clonogenic stem cell populations from mouse biopsies</w:t>
+      </w:r>
+      
+      
+    </w:p>
+    <w:p w14:paraId="6B4B3011" w14:textId="6C90BC29" w:rsidR="00A46F5F" w:rsidRPr="00AF0B83" w:rsidRDefault="00A46F5F" w:rsidP="00AF0B83">
+      <w:pPr>
+        <w:pStyle w:val="ListParagraph"/>
+        <w:numPr>
+          <w:ilvl w:val="0"/>
+          <w:numId w:val="4"/>
+        </w:numPr>
+        <w:tabs>
+          <w:tab w:val="left" w:pos="180"/>
+          <w:tab w:val="right" w:pos="10800"/>
+        </w:tabs>
+        <w:spacing w:before="40" w:line="220" w:lineRule="auto"/>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+          <w:b/>
+        </w:rPr>
+      </w:pPr>
+      <w:r>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+        </w:rPr>
+        <w:t>Optimized clonogenic culture systems for high-throughput drug screens, testing combinatorial compounds against patient-derived precursor stem cell clones alongside matched normal controls to identify selectively toxic candidates</w:t>
+      </w:r>
+    </w:p>
+    <w:p w14:paraId="00000300" w14:textId="77777777" w:rsidR="000A22C5" w:rsidRDefault="00000000">
+      <w:pPr>
+        <w:pBdr>
+          <w:bottom w:val="single" w:sz="12" w:space="1" w:color="000000"/>
+        </w:pBdr>
+        <w:tabs>
+          <w:tab w:val="left" w:pos="2250"/>
+        </w:tabs>
+        <w:spacing w:before="80" w:line="220" w:lineRule="auto"/>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+          <w:b/>
+        </w:rPr>
+      </w:pPr>
+      <w:r>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+          <w:b/>
+        </w:rPr>
+        <w:t>PROJECTS</w:t>
+      </w:r>
+    </w:p>
+    <w:p w14:paraId="00000301" w14:textId="7A41F4AE" w:rsidR="000A22C5" w:rsidRDefault="00000000">
+      <w:pPr>
+        <w:tabs>
+          <w:tab w:val="left" w:pos="180"/>
+          <w:tab w:val="right" w:pos="10800"/>
+        </w:tabs>
+        <w:spacing w:before="40" w:line="220" w:lineRule="auto"/>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+          <w:b/>
+        </w:rPr>
+      </w:pPr>
+      <w:r>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+          <w:b/>
+        </w:rPr>
+        <w:t>Founder &amp; Developer, PropEdge</w:t>
+      <w:tab/><w:t>08/2025 - Present</w:t></w:r>
+      
+    </w:p>
+    <w:p w14:paraId="00000302" w14:textId="77082EEE" w:rsidR="000A22C5" w:rsidRDefault="000A22C5">
+      <w:pPr>
+        <w:numPr>
+          <w:ilvl w:val="0"/>
+          <w:numId w:val="4"/>
+        </w:numPr>
+        <w:tabs>
+          <w:tab w:val="left" w:pos="180"/>
+          <w:tab w:val="right" w:pos="10800"/>
+        </w:tabs>
+        <w:spacing w:before="40" w:line="220" w:lineRule="auto"/>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+        </w:rPr>
+      </w:pPr>
+      <w:r>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+        </w:rPr>
+        <w:t>Hit 67% on positive-EV player prediction vs. ~52.4% sportsbook break-even; ranks each slate with stat-tuned edge thresholds and dual-confirmation gates (model edge / expert consensus), validated by a 5K-iteration head-to-head Monte Carlo</w:t>
+      </w:r>
+      
+      
+    </w:p>
+    <w:p w14:paraId="00000303" w14:textId="6A04FE26" w:rsidR="000A22C5" w:rsidRDefault="000A22C5">
+      <w:pPr>
+        <w:numPr>
+          <w:ilvl w:val="0"/>
+          <w:numId w:val="4"/>
+        </w:numPr>
+        <w:tabs>
+          <w:tab w:val="left" w:pos="180"/>
+          <w:tab w:val="right" w:pos="10800"/>
+        </w:tabs>
+        <w:spacing w:before="40" w:line="220" w:lineRule="auto"/>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+        </w:rPr>
+      </w:pPr>
+      <w:r>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+        </w:rPr>
+        <w:t>Built a FiveThirtyEight-style ELO engine with 7 Bayesian-shrunk residual layers (defender, referee, teammate-out, home-court, schedule, opponent, archetype); 81% on winner and spread over 52 games vs. ~60% from XGBoost</w:t>
+      </w:r>
+      
+      
+      
+      
+      
+      
+    </w:p>
+    <w:p w14:paraId="5B320182" w14:textId="67A2D74A" w:rsidR="00270FD9" w:rsidRDefault="000A22C5">
+      <w:pPr>
+        <w:numPr>
+          <w:ilvl w:val="0"/>
+          <w:numId w:val="4"/>
+        </w:numPr>
+        <w:tabs>
+          <w:tab w:val="left" w:pos="180"/>
+          <w:tab w:val="right" w:pos="10800"/>
+        </w:tabs>
+        <w:spacing w:before="40" w:line="220" w:lineRule="auto"/>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+        </w:rPr>
+      </w:pPr>
+      <w:r>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+        </w:rPr>
+        <w:t>Trained and simulated a defender-shooter matchup model with K=75 Bayesian shrinkage on NBA boxscore data to gauge defender strength and overall impact of their defense on the in-game output of their opponent, adding pairwise WOWY to ridge regression</w:t>
+      </w:r>
+      
+      
+      
+    </w:p>
+    <w:p w14:paraId="00000305" w14:textId="77777777" w:rsidR="000A22C5" w:rsidRDefault="000A22C5">
+      <w:pPr>
+        <w:numPr>
+          <w:ilvl w:val="0"/>
+          <w:numId w:val="4"/>
+        </w:numPr>
+        <w:tabs>
+          <w:tab w:val="left" w:pos="180"/>
+          <w:tab w:val="right" w:pos="10800"/>
+        </w:tabs>
+        <w:spacing w:before="40" w:line="220" w:lineRule="auto"/>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+        </w:rPr>
+      </w:pPr>
+      <w:r>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+        </w:rPr>
+        <w:t>Built a self-correcting calibration loop: each finished game refits 8 contextual bias adjustments (pace, B2B, off/def rating, rest, form) via James-Stein-shrunk OLS regression on a leakage-safe holdout, with MAE and Brier score tracked per stat</w:t>
+      </w:r>
+    </w:p>
+    <w:p w14:paraId="00000306" w14:textId="44A7FC64" w:rsidR="000A22C5" w:rsidRDefault="000A22C5">
+      <w:pPr>
+        <w:numPr>
+          <w:ilvl w:val="0"/>
+          <w:numId w:val="4"/>
+        </w:numPr>
+        <w:tabs>
+          <w:tab w:val="left" w:pos="180"/>
+          <w:tab w:val="right" w:pos="10800"/>
+        </w:tabs>
+        <w:spacing w:before="40" w:line="220" w:lineRule="auto"/>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+        </w:rPr>
+      </w:pPr>
+      <w:r>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+        </w:rPr>
+        <w:t>Shipped end-to-end: 85K LOC TypeScript across a 302-file Fastify/Prisma/Postgres backend (37 models, 86 indexes, 13 data adapters) and a 31-file Vite/React/D3 frontend</w:t>
+      </w:r>
+    </w:p>
+    <w:p w14:paraId="00000012" w14:textId="77777777" w:rsidR="000A22C5" w:rsidRDefault="00000000">
+      <w:pPr>
+        <w:pBdr>
+          <w:bottom w:val="single" w:sz="12" w:space="1" w:color="000000"/>
+        </w:pBdr>
+        <w:tabs>
+          <w:tab w:val="left" w:pos="2250"/>
+        </w:tabs>
+        <w:spacing w:before="80" w:line="220" w:lineRule="auto"/>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+          <w:b/>
+        </w:rPr>
+      </w:pPr>
+      <w:r>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+          <w:b/>
+        </w:rPr>
+        <w:t>LEADERSHIP &amp; SERVICE</w:t>
+      </w:r>
+    </w:p>
+    <w:p w14:paraId="00000013" w14:textId="203CBD94" w:rsidR="000A22C5" w:rsidRDefault="00000000">
+      <w:pPr>
+        <w:tabs>
+          <w:tab w:val="left" w:pos="180"/>
+          <w:tab w:val="right" w:pos="10800"/>
+        </w:tabs>
+        <w:spacing w:before="40" w:line="220" w:lineRule="auto"/>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+          <w:b/>
+        </w:rPr>
+      </w:pPr>
+      <w:r>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+          <w:b/>
+        </w:rPr>
+        <w:t>Cofounder &amp; Outreach Director, WeVitalize Initiatives</w:t>
+      <w:tab/><w:t>08/2022 - Present</w:t></w:r>
+      
+    </w:p>
+    <w:p w14:paraId="168F1D46" w14:textId="251B4BF9" w:rsidR="00612AFE" w:rsidRDefault="00612AFE" w:rsidP="00612AFE">
+      <w:pPr>
+        <w:numPr>
+          <w:ilvl w:val="0"/>
+          <w:numId w:val="4"/>
+        </w:numPr>
+        <w:tabs>
+          <w:tab w:val="left" w:pos="180"/>
+          <w:tab w:val="right" w:pos="10800"/>
+        </w:tabs>
+        <w:spacing w:before="40" w:line="220" w:lineRule="auto"/>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+        </w:rPr>
+      </w:pPr>
+      <w:r>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+        </w:rPr>
+        <w:t>Cofounded and scaled a student-led nonprofit to 11 international chapters across 4 countries, recruiting and managing 200+ student volunteers and an 8-person core leadership team to fund infrastructure and food programs internationally</w:t>
+      </w:r>
+    </w:p>
+    <w:p w14:paraId="7CFFF139" w14:textId="4AD5FBAC" w:rsidR="00612AFE" w:rsidRDefault="00612AFE" w:rsidP="00612AFE">
+      <w:pPr>
+        <w:numPr>
+          <w:ilvl w:val="0"/>
+          <w:numId w:val="4"/>
+        </w:numPr>
+        <w:tabs>
+          <w:tab w:val="left" w:pos="180"/>
+          <w:tab w:val="right" w:pos="10800"/>
+        </w:tabs>
+        <w:spacing w:before="40" w:line="220" w:lineRule="auto"/>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+        </w:rPr>
+      </w:pPr>
+      <w:r>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+        </w:rPr>
+        <w:t>Sourced and managed local NGO and school partnerships in India and Ethiopia, negotiating MOUs and vendor pipelines to deploy 3 calisthenics park installations serving youth in target communities</w:t>
+      </w:r>
+    </w:p>
+    <w:p w14:paraId="50AD64B2" w14:textId="0E24C044" w:rsidR="00612AFE" w:rsidRDefault="00612AFE" w:rsidP="00612AFE">
+      <w:pPr>
+        <w:numPr>
+          <w:ilvl w:val="0"/>
+          <w:numId w:val="4"/>
+        </w:numPr>
+        <w:tabs>
+          <w:tab w:val="left" w:pos="180"/>
+          <w:tab w:val="right" w:pos="10800"/>
+        </w:tabs>
+        <w:spacing w:before="40" w:line="220" w:lineRule="auto"/>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+        </w:rPr>
+      </w:pPr>
+      <w:r>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+        </w:rPr>
+        <w:t xml:space="preserve">Designed community needs-assessments with NGO partners to identify food-insecure households, mobilizing volunteer cooking events and food drives that delivered 5,200+ meals </w:t>
+      </w:r>
+    </w:p>
+    <w:p w14:paraId="00000017" w14:textId="2B6E4CA6" w:rsidR="000A22C5" w:rsidRPr="00612AFE" w:rsidRDefault="00612AFE" w:rsidP="00612AFE">
+      <w:pPr>
+        <w:numPr>
+          <w:ilvl w:val="0"/>
+          <w:numId w:val="4"/>
+        </w:numPr>
+        <w:tabs>
+          <w:tab w:val="left" w:pos="180"/>
+          <w:tab w:val="right" w:pos="10800"/>
+        </w:tabs>
+        <w:spacing w:before="40" w:line="220" w:lineRule="auto"/>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+        </w:rPr>
+      </w:pPr>
+      <w:r>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+        </w:rPr>
+        <w:t>Raised $25K+ by writing grant applications, cultivating 10+ recurring donors, and closing corporate and community partnerships; built the financial-tracking workflow that allocates funds across international programs</w:t>
+      </w:r>
+    </w:p>
+    <w:p w14:paraId="00000018" w14:textId="77777777" w:rsidR="000A22C5" w:rsidRDefault="00000000">
+      <w:pPr>
+        <w:pBdr>
+          <w:bottom w:val="single" w:sz="12" w:space="1" w:color="000000"/>
+        </w:pBdr>
+        <w:tabs>
+          <w:tab w:val="left" w:pos="2250"/>
+        </w:tabs>
+        <w:spacing w:before="80" w:line="220" w:lineRule="auto"/>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+          <w:b/>
+        </w:rPr>
+      </w:pPr>
+      <w:r>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+          <w:b/>
+        </w:rPr>
+        <w:t>SKILLS</w:t>
+      </w:r>
+    </w:p>
+    <w:p w14:paraId="00000019" w14:textId="6755B967" w:rsidR="000A22C5" w:rsidRDefault="00000000">
+      <w:pPr>
+        <w:tabs>
+          <w:tab w:val="left" w:pos="2250"/>
+        </w:tabs>
+        <w:spacing w:before="40" w:line="220" w:lineRule="auto"/>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+        </w:rPr>
+      </w:pPr>
+      <w:r>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+        </w:rPr>
+        <w:t>Languages: Python, R, Java, TypeScript | Web: React, Vite, D3, Fastify, Prisma, Postgres | Wet Lab: PCR genotyping, Western blot, immunofluorescence, cell culture | Computational: RNA-seq (single-cell &amp; bulk), LC-MS lipidomics, ImageJ densitometry, GraphPad Prism</w:t>
+      </w:r>
+    </w:p>
+    <w:p w14:paraId="0000001B" w14:textId="77777777" w:rsidR="000A22C5" w:rsidRDefault="00000000">
+      <w:pPr>
+        <w:pBdr>
+          <w:bottom w:val="single" w:sz="12" w:space="1" w:color="000000"/>
+        </w:pBdr>
+        <w:tabs>
+          <w:tab w:val="left" w:pos="2250"/>
+        </w:tabs>
+        <w:spacing w:before="80" w:line="220" w:lineRule="auto"/>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+          <w:b/>
+        </w:rPr>
+      </w:pPr>
+      <w:r>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+          <w:b/>
+        </w:rPr>
+        <w:t>ACCOMPLISHMENTS</w:t>
+      </w:r>
+    </w:p>
+    <w:p w14:paraId="0000001C" w14:textId="07B64D54" w:rsidR="000A22C5" w:rsidRPr="00E66772" w:rsidRDefault="00E66772" w:rsidP="00E66772">
+      <w:pPr>
+        <w:tabs>
+          <w:tab w:val="left" w:pos="2250"/>
+        </w:tabs>
+        <w:spacing w:before="40" w:line="220" w:lineRule="auto"/>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+        </w:rPr>
+      </w:pPr>
+      <w:r>
+        <w:rPr>
+          <w:rFonts w:ascii="EB Garamond" w:eastAsia="EB Garamond" w:hAnsi="EB Garamond" w:cs="EB Garamond"/>
+        </w:rPr>
+        <w:t>USA Biology Olympiad (USABO) Semifinalist, 2023 &amp; 2024 | University of Toronto National Biology Competition, ranked 31/456 (top 7%) | 2nd Place, TEWH Biomedical Pitch Competition</w:t>
+      </w:r>
+    </w:p>
+    <w:sectPr w:rsidR="000A22C5" w:rsidRPr="00E66772">
+      <w:headerReference w:type="first" r:id="rId7"/>
+      <w:footerReference w:type="first" r:id="rId8"/>
+      <w:pgSz w:w="12240" w:h="15840"/>
+      <w:pgMar w:top="900" w:right="720" w:bottom="288" w:left="720" w:header="450" w:footer="180" w:gutter="0"/>
+      <w:pgNumType w:start="1"/>
+      <w:cols w:space="720"/>
+      <w:titlePg/>
+    </w:sectPr>
+  </w:body>
+</w:document>

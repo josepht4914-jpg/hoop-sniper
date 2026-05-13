@@ -30,7 +30,7 @@ function validateProductionEnv(): void {
   const required: Record<string, string> = {
     DATABASE_URL: "Postgres connection string (required for Prisma)",
     JWT_SECRET: "Random 32-byte hex; admin token signing key",
-    FRONTEND_URL: "https://propedge-frontend.vercel.app — Stripe redirects + CORS",
+    FRONTEND_URL: "https://hoopsniper-frontend.vercel.app — Stripe redirects + CORS",
     CLERK_SECRET_KEY: "Clerk JWT verification (sk_live_... or sk_test_...)",
     STRIPE_SECRET_KEY: "Stripe API auth (sk_live_... or sk_test_...)",
     STRIPE_PRICE_ID: "Monthly subscription price (price_...)",

@@ -4,7 +4,7 @@
 //
 // Required env:
 //   RESEND_API_KEY  — re_xxx from resend.com dashboard
-//   EMAIL_FROM      — verified sender (e.g. "PropEdge <picks@propedge.app>")
+//   EMAIL_FROM      — verified sender (e.g. "Hoop Sniper <picks@hoopsniper.app>")
 //
 // Free tier: 3,000 emails/month + 100 emails/day. Plenty for the
 // daily digest; upgrade to $20/mo for 50K/month if/when that's not
@@ -35,7 +35,7 @@ export interface SendEmailInput {
     contentType?: string;
   }>;
   // Reply-To override. Useful so support replies don't go to the
-  // noreply@propedge.app sender.
+  // noreply@hoopsniper.app sender.
   replyTo?: string;
   // Tags get logged in the Resend dashboard for filtering. Use them to
   // distinguish "daily-digest" from "trial-ending-reminder" etc.

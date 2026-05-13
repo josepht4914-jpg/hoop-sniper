@@ -244,7 +244,7 @@ function LoadingShell({
           </div>
           <p className="lfg-loading-title">Couldn't reach the server</p>
           <p className="lfg-loading-hint">
-            Something tripped on the way to PropEdge. Reload the page — most
+            Something tripped on the way to Hoop Sniper. Reload the page — most
             outages clear in a few seconds.
           </p>
           <button
@@ -263,7 +263,7 @@ function LoadingShell({
     <div className="lfg-loading-shell" role="status" aria-live="polite">
       <div className="lfg-loading-shell-inner">
         <div className="lfg-loading-spinner" aria-hidden />
-        <p className="lfg-loading-title">Loading PropEdge…</p>
+        <p className="lfg-loading-title">Loading Hoop Sniper…</p>
         {coldStart && (
           <p className="lfg-loading-hint">
             Waking the server up — first visit after a quiet stretch can

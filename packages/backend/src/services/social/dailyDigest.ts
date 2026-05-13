@@ -162,7 +162,7 @@ export async function fireDailyDigest(
       contentType: "image/png",
     }));
 
-  const subject = `PropEdge · ${formatDate(scheduledFor)} · ${picks.length} ${picks.length === 1 ? "pick" : "picks"}`;
+  const subject = `Hoop Sniper · ${formatDate(scheduledFor)} · ${picks.length} ${picks.length === 1 ? "pick" : "picks"}`;
 
   const pickSummary = built.map((b) => ({
     player: b.pick.player.name,
@@ -611,7 +611,7 @@ function composeHtmlEmail(
     <tr><td align="center" style="padding: 32px 16px;">
       <table role="presentation" width="640" cellspacing="0" cellpadding="0" style="max-width: 640px;">
         <tr><td style="padding-bottom: 8px; border-bottom: 1px solid #2a2f44;">
-          <h1 style="font-family: -apple-system, Segoe UI, Roboto, sans-serif; font-size: 22px; color: #f4f6fb; margin: 0; letter-spacing: 2px;">PROPEDGE</h1>
+          <h1 style="font-family: -apple-system, Segoe UI, Roboto, sans-serif; font-size: 22px; color: #f4f6fb; margin: 0; letter-spacing: 2px;">HOOP SNIPER</h1>
           <p style="font-family: -apple-system, Segoe UI, Roboto, sans-serif; font-size: 14px; color: #aab1c5; margin: 4px 0 0 0;">Daily picks · ${escapeHtml(formatDate(scheduledFor))}</p>
         </td></tr>
         <tr><td style="padding-top: 16px;">
@@ -640,7 +640,7 @@ function composePlainTextEmail(
   scheduledFor: Date,
 ): string {
   const lines: string[] = [];
-  lines.push(`PROPEDGE — Daily picks · ${formatDate(scheduledFor)}`);
+  lines.push(`HOOP SNIPER — Daily picks · ${formatDate(scheduledFor)}`);
   lines.push("");
   for (const b of built) {
     lines.push(`────────────────────────────────────────`);

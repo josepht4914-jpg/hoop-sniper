@@ -1403,14 +1403,14 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       );
     }
 
-    const subject = `PropEdge social preview · ${dateLabel}`;
+    const subject = `Hoop Sniper social preview · ${dateLabel}`;
     const html = renderPreviewHtml(variants, todaysVariant, reelPng !== null);
     const text = renderPreviewText(variants, todaysVariant);
 
     const attachments = reelPng
       ? [
           {
-            filename: "propedge-reel-preview.png",
+            filename: "hoopsniper-reel-preview.png",
             contentBase64: reelPng.toString("base64"),
             contentType: "image/png",
           },
@@ -1759,7 +1759,7 @@ function round1(n: number): number {
 function publicApiBaseLocal(): string {
   const fromEnv = process.env.PUBLIC_API_BASE;
   if (fromEnv) return fromEnv.replace(/\/$/, "");
-  return "https://api.propedge.app";
+  return "https://api.hoopsniper.app";
 }
 
 // ----------------------------------------------------------------------------
@@ -1807,7 +1807,7 @@ function renderPreviewHtml(
     <tr><td align="center" style="padding:32px 16px;">
       <table role="presentation" width="680" cellspacing="0" cellpadding="0" style="max-width:680px;">
         <tr><td style="padding-bottom:18px;border-bottom:1px solid #2a2f44;">
-          <h1 style="font-size:24px;color:#22d3ee;margin:0;letter-spacing:3px;font-weight:800;">PROPEDGE · SOCIAL PREVIEW</h1>
+          <h1 style="font-size:24px;color:#22d3ee;margin:0;letter-spacing:3px;font-weight:800;">HOOP SNIPER · SOCIAL PREVIEW</h1>
           <p style="font-size:14px;color:#aab1c5;margin:6px 0 0 0;line-height:1.5;">
             Three tweet/Bluesky variants from tonight's slate. The variant marked
             <strong style="color:#22d3ee;">FIRING TODAY</strong> is what the 14:00 CT cron will actually send.
@@ -1822,7 +1822,7 @@ function renderPreviewHtml(
           <h2 style="font-size:14px;color:#22d3ee;letter-spacing:2px;font-weight:700;margin:0 0 6px 0;">REEL PREVIEW</h2>
           <p style="font-size:13px;color:#aab1c5;margin:0;line-height:1.5;">
             ${reelAttached
-              ? "Attached: <strong>propedge-reel-preview.png</strong> — the 1080×1920 keyframe the video pipeline will render. The actual mp4 adds a slow 1.0→1.14× Ken Burns zoom over 6 seconds for motion."
+              ? "Attached: <strong>hoopsniper-reel-preview.png</strong> — the 1080×1920 keyframe the video pipeline will render. The actual mp4 adds a slow 1.0→1.14× Ken Burns zoom over 6 seconds for motion."
               : "Reel render failed on the host (likely a missing @resvg/resvg-js native binding). Image-text variants above are still accurate; the visual will land once the binding is installed."}
           </p>
         </td></tr>
@@ -1844,7 +1844,7 @@ function renderPreviewText(
   todaysVariant: string,
 ): string {
   const lines: string[] = [
-    "PropEdge — Social preview",
+    "Hoop Sniper — Social preview",
     "",
   ];
   for (const v of variants) {

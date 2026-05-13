@@ -1,12 +1,12 @@
-// Generates PropEdge profile-picture variants (1080×1080 PNG, the
+// Generates Hoop Sniper profile-picture variants (1080×1080 PNG, the
 // universal social-profile size that works for Instagram, Twitter/X,
 // Bluesky, Reddit, YouTube, Threads, Discord, etc.).
 //
 // Outputs 3 variants to a known directory so you can pick the one
 // you like best:
-//   - propedge-logo-mark.png    — dark bg, cyan "PE" monogram (matches the app)
-//   - propedge-logo-cyan.png    — cyan bg, white "PE" (highest contrast at small sizes)
-//   - propedge-logo-full.png    — dark bg, full "PROPEDGE" wordmark + chart accent
+//   - hoopsniper-logo-mark.png    — dark bg, cyan "PE" monogram (matches the app)
+//   - hoopsniper-logo-cyan.png    — cyan bg, white "PE" (highest contrast at small sizes)
+//   - hoopsniper-logo-full.png    — dark bg, full "HOOP SNIPER" wordmark + chart accent
 //
 // Run: `cd packages/backend && npx tsx src/scripts/generateLogo.ts`
 
@@ -15,7 +15,7 @@ import path from "node:path";
 import { tmpdir } from "node:os";
 
 const SIZE = 1080;
-const OUT_DIR = path.join(tmpdir(), "propedge-logos");
+const OUT_DIR = path.join(tmpdir(), "hoopsniper-logos");
 
 const BG = "#0b0e16";
 const BG_GRAD_END = "#1a2138";
@@ -58,7 +58,7 @@ function markVariant(): string {
 
   <!-- Wordmark below -->
   <text x="${cx}" y="${cy + 195}" fill="${TEXT_DIM}" font-size="58" font-weight="700" letter-spacing="12" text-anchor="middle" font-family="Inter, system-ui, sans-serif">
-    PROPEDGE
+    HOOP SNIPER
   </text>
 
   <!-- Chart accent (3 ascending bars) -->
@@ -97,7 +97,7 @@ function cyanVariant(): string {
 
   <!-- Small wordmark at bottom -->
   <text x="${cx}" y="${SIZE - 80}" fill="${TEXT_WHITE}" font-size="48" font-weight="700" letter-spacing="10" text-anchor="middle" opacity="0.85" font-family="Inter, system-ui, sans-serif">
-    PROPEDGE
+    HOOP SNIPER
   </text>
 </svg>`;
 }
@@ -184,7 +184,7 @@ function appIconVariant(): string {
 </svg>`;
 }
 
-// Variant 3: Full "PROPEDGE" wordmark in cyan on dark, with chart
+// Variant 3: Full "HOOP SNIPER" wordmark in cyan on dark, with chart
 // accent. Most informative — best when displayed at large sizes
 // (YouTube banner, profile page header). Less ideal as a tiny avatar.
 function fullWordmarkVariant(): string {
@@ -208,7 +208,7 @@ function fullWordmarkVariant(): string {
 
   <!-- Big wordmark -->
   <text x="${cx}" y="${cy + 35}" fill="${ACCENT}" font-size="160" font-weight="900" letter-spacing="8" text-anchor="middle" font-family="Inter, system-ui, sans-serif">
-    PROPEDGE
+    HOOP SNIPER
   </text>
 
   <!-- Subtitle -->
@@ -236,7 +236,7 @@ function fullWordmarkVariant(): string {
 //   - circle:   round-mask platforms (Discord, X round avatars) — guarantees
 //               the full mark is visible after round-cropping
 //   - hex:      sportier feel (hexagon evokes basketball-court geometry)
-//   - lockup:   horizontal P + PROPEDGE wordmark — for site headers, YouTube
+//   - lockup:   horizontal P + HOOP SNIPER wordmark — for site headers, YouTube
 //               banners, Twitter headers (wide-aspect surfaces)
 //   - light:    white background variant — for emails / docs / press kits
 //               that render against light themes
@@ -321,7 +321,7 @@ function hexVariant(): string {
 </svg>`;
 }
 
-// 4: Horizontal lockup — P icon on the left, "PROPEDGE" wordmark on
+// 4: Horizontal lockup — P icon on the left, "HOOP SNIPER" wordmark on
 // the right. Aspect ratio 2.5:1 (1080×432) so headers/banners look
 // right. NOT a profile picture — use for site headers, YT banners,
 // Twitter cover photo.
@@ -350,7 +350,7 @@ function lockupVariant(): string {
 
   <!-- Wordmark right -->
   <text x="${iconCx + iconR + 50}" y="${H * 0.55}" fill="url(#brandGradLock)" font-size="120" font-weight="900" letter-spacing="6" font-family="Inter, system-ui, sans-serif">
-    PROPEDGE
+    HOOP SNIPER
   </text>
   <text x="${iconCx + iconR + 52}" y="${H * 0.75}" fill="${TEXT_DIM}" font-size="36" font-weight="700" letter-spacing="10" font-family="Inter, system-ui, sans-serif">
     NBA MODEL PICKS
@@ -525,7 +525,7 @@ function monoTerminalVariant(): string {
         letter-spacing="8"
         text-anchor="middle"
         opacity="0.7"
-        font-family="'JetBrains Mono', 'Berkeley Mono', Consolas, monospace">[ PROPEDGE ]</text>
+        font-family="'JetBrains Mono', 'Berkeley Mono', Consolas, monospace">[ HOOP SNIPER ]</text>
 </svg>`;
 }
 
@@ -585,7 +585,7 @@ function cutEdgeVariant(): string {
 // The triangular wedge inside the bowl is the single detail that earns its
 // place — visual pun on "edge" + "forward direction." No second detail.
 //
-// The period after "PROPEDGE." is the editorial confidence tell ("The
+// The period after "HOOP SNIPER." is the editorial confidence tell ("The
 // Atlantic.", "Vox.", "The Athletic." — single trailing period as voice).
 // =============================================================================
 
@@ -636,7 +636,7 @@ function editorialDeltaVariant(): string {
 
 function editorialSigmaVariant(): string {
   // Σ (capital sigma) — the math symbol for "sum." Sports betting models
-  // fundamentally sum probability distributions; PropEdge picks are sums
+  // fundamentally sum probability distributions; Hoop Sniper picks are sums
   // of edge signals. The capital sigma has a strong angular zigzag that
   // pairs visually with the brutalist square P. Rendered as a serif-style
   // Σ via SVG path so it doesn't depend on a Greek-character font being
@@ -703,9 +703,9 @@ const GREEN = "#10b981"; // Emerald-500 — modern success/growth, not candy-Kel
 // clean. Per user request: for page-header / section-divider use where
 // they want the graph visible up top without the full wordmark stack.
 // Bars-only icon — the primary brand mark when used in contexts that
-// already display "PropEdge" alongside it (favicon next to tab title,
+// already display "Hoop Sniper" alongside it (favicon next to tab title,
 // og:image next to share card heading, app icon next to home-screen
-// label, social profile pic next to handle). Saying "PROPEDGE" inside
+// label, social profile pic next to handle). Saying "HOOP SNIPER" inside
 // the image too is redundant — the icon job is recognition, not
 // labeling.
 //
@@ -895,7 +895,7 @@ function editorialBase(innerDetail: string): string {
         font-size="68"
         font-weight="700"
         letter-spacing="12"
-        font-family="'JetBrains Mono', 'Berkeley Mono', 'IBM Plex Mono', Consolas, 'SF Mono', Menlo, monospace">PROPEDGE<tspan fill="${EDITORIAL_FG}" font-weight="900">.</tspan></text>
+        font-family="'JetBrains Mono', 'Berkeley Mono', 'IBM Plex Mono', Consolas, 'SF Mono', Menlo, monospace">HOOP SNIPER<tspan fill="${EDITORIAL_FG}" font-weight="900">.</tspan></text>
 </svg>`;
 }
 
@@ -948,7 +948,7 @@ function editorialVariant(): string {
         font-size="68"
         font-weight="700"
         letter-spacing="12"
-        font-family="'JetBrains Mono', 'Berkeley Mono', 'IBM Plex Mono', Consolas, 'SF Mono', Menlo, monospace">PROPEDGE<tspan fill="${EDITORIAL_FG}" font-weight="900">.</tspan></text>
+        font-family="'JetBrains Mono', 'Berkeley Mono', 'IBM Plex Mono', Consolas, 'SF Mono', Menlo, monospace">HOOP SNIPER<tspan fill="${EDITORIAL_FG}" font-weight="900">.</tspan></text>
 </svg>`;
 }
 
@@ -972,49 +972,49 @@ async function renderAndSave(
 
 async function main(): Promise<void> {
   await fs.mkdir(OUT_DIR, { recursive: true });
-  console.log("Generating PropEdge logo variants...");
+  console.log("Generating Hoop Sniper logo variants...");
   console.log("");
   // EDITORIAL — the frontend-design skill's committed direction
-  await renderAndSave(editorialVariant(), "propedge-logo-editorial.png");
+  await renderAndSave(editorialVariant(), "hoopsniper-logo-editorial.png");
   // Editorial alternates (different inner-bowl treatments)
-  await renderAndSave(editorialEmptyVariant(), "propedge-logo-editorial-empty.png");
-  await renderAndSave(editorialDotVariant(), "propedge-logo-editorial-dot.png");
-  await renderAndSave(editorialBarVariant(), "propedge-logo-editorial-bar.png");
+  await renderAndSave(editorialEmptyVariant(), "hoopsniper-logo-editorial-empty.png");
+  await renderAndSave(editorialDotVariant(), "hoopsniper-logo-editorial-dot.png");
+  await renderAndSave(editorialBarVariant(), "hoopsniper-logo-editorial-bar.png");
   // Stats-related (math symbols + measurement)
-  await renderAndSave(editorialDeltaVariant(), "propedge-logo-editorial-delta.png");
-  await renderAndSave(editorialSigmaVariant(), "propedge-logo-editorial-sigma.png");
-  await renderAndSave(editorialTickVariant(), "propedge-logo-editorial-tick.png");
+  await renderAndSave(editorialDeltaVariant(), "hoopsniper-logo-editorial-delta.png");
+  await renderAndSave(editorialSigmaVariant(), "hoopsniper-logo-editorial-sigma.png");
+  await renderAndSave(editorialTickVariant(), "hoopsniper-logo-editorial-tick.png");
   // Increasing-line variants (user request: "graph line that keeps increasing")
-  await renderAndSave(editorialStairVariant(), "propedge-logo-editorial-stair.png");
-  await renderAndSave(editorialDiagonalVariant(), "propedge-logo-editorial-diagonal.png");
+  await renderAndSave(editorialStairVariant(), "hoopsniper-logo-editorial-stair.png");
+  await renderAndSave(editorialDiagonalVariant(), "hoopsniper-logo-editorial-diagonal.png");
   // Softened green variant — less rigid + no wordmark + green
-  await renderAndSave(softGreenStairVariant(), "propedge-logo-soft-green.png");
+  await renderAndSave(softGreenStairVariant(), "hoopsniper-logo-soft-green.png");
   // Bars-only variant — bars in top half, clean space below (user request)
-  await renderAndSave(barsTopHalfVariant(), "propedge-logo-bars-top.png");
+  await renderAndSave(barsTopHalfVariant(), "hoopsniper-logo-bars-top.png");
   // Bars-only ICON — bars fill canvas, no wordmark. Primary brand mark
-  // for any context that already shows "PropEdge" text alongside it
+  // for any context that already shows "Hoop Sniper" text alongside it
   // (favicon, app icon, social profile pic, og:image).
-  await renderAndSave(barsIconVariant(), "propedge-logo-bars-icon.png");
+  await renderAndSave(barsIconVariant(), "hoopsniper-logo-bars-icon.png");
 
   // ANTI-SLOP family (run first so they appear at top of dir listing)
-  await renderAndSave(forwardEdgeVariant(), "propedge-logo-forward-edge.png");
-  await renderAndSave(monoTerminalVariant(), "propedge-logo-mono-terminal.png");
-  await renderAndSave(cutEdgeVariant(), "propedge-logo-cut-edge.png");
+  await renderAndSave(forwardEdgeVariant(), "hoopsniper-logo-forward-edge.png");
+  await renderAndSave(monoTerminalVariant(), "hoopsniper-logo-mono-terminal.png");
+  await renderAndSave(cutEdgeVariant(), "hoopsniper-logo-cut-edge.png");
 
   // Family v2 — primary brand mark + 6 derivatives in the same DNA
-  await renderAndSave(appIconVariant(), "propedge-logo-app-icon.png");
-  await renderAndSave(circleVariant(), "propedge-logo-circle.png");
-  await renderAndSave(hexVariant(), "propedge-logo-hex.png");
-  await renderAndSave(lightVariant(), "propedge-logo-light.png");
-  await renderAndSave(invertedVariant(), "propedge-logo-inverted.png");
-  await renderAndSave(courtVariant(), "propedge-logo-court.png");
+  await renderAndSave(appIconVariant(), "hoopsniper-logo-app-icon.png");
+  await renderAndSave(circleVariant(), "hoopsniper-logo-circle.png");
+  await renderAndSave(hexVariant(), "hoopsniper-logo-hex.png");
+  await renderAndSave(lightVariant(), "hoopsniper-logo-light.png");
+  await renderAndSave(invertedVariant(), "hoopsniper-logo-inverted.png");
+  await renderAndSave(courtVariant(), "hoopsniper-logo-court.png");
   // Lockup is wide aspect (1080×432) for banners
-  await renderAndSave(lockupVariant(), "propedge-logo-lockup.png", 1080);
+  await renderAndSave(lockupVariant(), "hoopsniper-logo-lockup.png", 1080);
 
   // Legacy PE/wordmark variants kept for completeness
-  await renderAndSave(markVariant(), "propedge-logo-pe-mark.png");
-  await renderAndSave(cyanVariant(), "propedge-logo-pe-cyan.png");
-  await renderAndSave(fullWordmarkVariant(), "propedge-logo-wordmark.png");
+  await renderAndSave(markVariant(), "hoopsniper-logo-pe-mark.png");
+  await renderAndSave(cyanVariant(), "hoopsniper-logo-pe-cyan.png");
+  await renderAndSave(fullWordmarkVariant(), "hoopsniper-logo-wordmark.png");
   console.log("");
   console.log(`✓ Done. Open the folder: ${OUT_DIR}`);
   console.log("");
@@ -1025,11 +1025,11 @@ async function main(): Promise<void> {
   console.log("  light      — white background (emails, press kits)");
   console.log("  inverted   — solid cyan bg, white P (favicons, tiny sizes)");
   console.log("  court      — basketball-court lines in bg (NBA-themed)");
-  console.log("  lockup     — wide aspect P + PROPEDGE wordmark (banners)");
+  console.log("  lockup     — wide aspect P + HOOP SNIPER wordmark (banners)");
   console.log("Legacy (PE monogram + full wordmark):");
   console.log("  pe-mark    — dark bg, cyan PE with bar chart");
   console.log("  pe-cyan    — cyan bg, white PE");
-  console.log("  wordmark   — full PROPEDGE wordmark");
+  console.log("  wordmark   — full HOOP SNIPER wordmark");
 }
 
 main().catch((err) => {

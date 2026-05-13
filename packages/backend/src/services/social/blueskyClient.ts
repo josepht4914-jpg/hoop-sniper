@@ -8,7 +8,7 @@
 // goes to both channels for ~zero marginal cost.
 //
 // Required env (both — partial config skips):
-//   BLUESKY_HANDLE         e.g. "propedge.bsky.social" or custom domain
+//   BLUESKY_HANDLE         e.g. "hoopsniper.bsky.social" or custom domain
 //   BLUESKY_APP_PASSWORD   app-password (NOT main account password) — generated at
 //                          https://bsky.app/settings/app-passwords
 
@@ -205,7 +205,7 @@ export async function postBlueskyThread(
       if (blobs.length > 0) {
         record.embed = {
           $type: "app.bsky.embed.images",
-          images: blobs.map((blob) => ({ alt: "PropEdge model pick", image: blob })),
+          images: blobs.map((blob) => ({ alt: "Hoop Sniper model pick", image: blob })),
         };
       }
       // First post: no reply field. Subsequent posts: root stays the
@@ -337,7 +337,7 @@ export async function postBlueskyWithImages(
           embed: {
             $type: "app.bsky.embed.images",
             images: blobs.map((blob) => ({
-              alt: "PropEdge model pick",
+              alt: "Hoop Sniper model pick",
               image: blob,
             })),
           },

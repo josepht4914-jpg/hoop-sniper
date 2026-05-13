@@ -114,7 +114,7 @@ export async function verifyClerkJwt(token: string): Promise<ClerkJwtPayload> {
     throw new Error(`bad issuer: ${payload.iss} (expected ${expectedIss})`);
   }
   // Authorized-party check — Clerk's `azp` claim identifies the
-  // originating frontend origin (e.g. https://propedge.app). Without
+  // originating frontend origin (e.g. https://hoopsniper.app). Without
   // this, a token issued by the SAME Clerk instance for a different
   // application registered under it (a test app, a sister app) would
   // pass the issuer check and authenticate against this backend.
@@ -124,9 +124,9 @@ export async function verifyClerkJwt(token: string): Promise<ClerkJwtPayload> {
   //
   // www-tolerance (May 2026 fix): admins were hitting "session
   // rejected" 401s on the admin tab because Clerk's azp was
-  // `https://www.propedge.app` (default when the user typed
-  // `www.propedge.app` into the address bar) while FRONTEND_URL was
-  // set to `https://propedge.app`. We now treat the www subdomain
+  // `https://www.hoopsniper.app` (default when the user typed
+  // `www.hoopsniper.app` into the address bar) while FRONTEND_URL was
+  // set to `https://hoopsniper.app`. We now treat the www subdomain
   // as equivalent to the apex domain in either direction — same
   // hostname family, same trust boundary. This is safe because
   // Clerk's frontend application list is the same for both.
@@ -314,7 +314,7 @@ export function registerClerkAuth(app: FastifyInstance): void {
 
 // Returns true if `candidate` is the www-subdomain or apex-domain
 // variant of `expected`. Used in the azp check to accept
-// https://www.propedge.app when FRONTEND_URL is https://propedge.app,
+// https://www.hoopsniper.app when FRONTEND_URL is https://hoopsniper.app,
 // and vice versa. Returns false on any parse failure so a malformed
 // URL never silently grants trust.
 function isWwwVariantOf(candidate: string, expected: string): boolean {

@@ -30,7 +30,7 @@ import {
   uploadThreadsVideo,
 } from "./metaGraphClient";
 
-const REEL_HOST_DIR = path.join(tmpdir(), "propedge-reels");
+const REEL_HOST_DIR = path.join(tmpdir(), "hoopsniper-reels");
 const REEL_TTL_MS = 60 * 60 * 1000; // 1h — long enough for IG transcode
 
 interface Logger {
@@ -104,7 +104,7 @@ export async function runDailyReelPipeline(
         png,
         durationSec: storyboard.durations[i],
       })),
-      filenamePrefix: `propedge-${slate}`,
+      filenamePrefix: `hoopsniper-${slate}`,
     });
 
     // 4. Host the mp4 + carousel slides at /reels/<filename> so
@@ -211,7 +211,7 @@ function buildCaption(heroes: BestBet[], _gameBets: unknown[]): string {
     threes: "3PM",
     pra: "PRA",
   };
-  const lines: string[] = ["Tonight's PropEdge model picks:", ""];
+  const lines: string[] = ["Tonight's Hoop Sniper model picks:", ""];
   for (const h of heroes.slice(0, 3)) {
     const unit = STAT_UNIT[h.stat] ?? h.stat.toUpperCase();
     lines.push(
@@ -258,7 +258,7 @@ function scheduleDeletion(filePath: string): void {
 function publicApiBase(): string {
   const fromEnv = process.env.PUBLIC_API_BASE;
   if (fromEnv) return fromEnv.replace(/\/$/, "");
-  return "https://api.propedge.app";
+  return "https://api.hoopsniper.app";
 }
 
 function ymdInCentral(date: Date): string {

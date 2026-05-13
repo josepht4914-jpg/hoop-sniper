@@ -3,15 +3,15 @@
   "rewrites": [
     {
       "source": "/sitemap.xml",
-      "destination": "https://api.propedge.app/sitemap.xml"
+      "destination": "https://api.hoopsniper.app/sitemap.xml"
     },
     {
       "source": "/robots.txt",
-      "destination": "https://api.propedge.app/robots.txt"
+      "destination": "https://api.hoopsniper.app/robots.txt"
     },
     {
       "source": "/feed.xml",
-      "destination": "https://api.propedge.app/feed.xml"
+      "destination": "https://api.hoopsniper.app/feed.xml"
     },
     {
       "source": "/((?!assets/|favicon\\.|robots\\.txt|sitemap\\.xml|feed\\.xml).*)",

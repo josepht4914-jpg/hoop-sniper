@@ -7,7 +7,7 @@
 //   - `headline`  : the LOUD opening hook for slide 1
 //   - `setup`     : a 1-line framing so the model knows what we're teaching
 //   - `outline`   : the 4-6 teach points to expand into middle slides
-//   - `closer`    : the "how PropEdge applies this" angle for the apply slide
+//   - `closer`    : the "how Hoop Sniper applies this" angle for the apply slide
 //   - `tone`      : voice variant (hot-take / educational / myth-busting)
 //
 // Adding a topic: append an entry. The orchestrator picks the topic
@@ -43,10 +43,10 @@ export const SLIDESHOW_TOPICS: SlideshowTopic[] = [
       "A typical NBA prop varies by 0.5 to 1.5 points across the major books",
       "On 50/50 props, 1 point is roughly 8-10% of EV. Huge over a season",
       "Most bettors stick with one book out of habit and pay the toll on every bet",
-      "PropEdge surfaces the best line across books on every pick we publish",
+      "Hoop Sniper surfaces the best line across books on every pick we publish",
     ],
     closer:
-      "Every pick on PropEdge shows the best-available line and which book it's at, so you're not leaving free EV on the table.",
+      "Every pick on Hoop Sniper shows the best-available line and which book it's at, so you're not leaving free EV on the table.",
     tone: "educational",
   },
   {
@@ -62,7 +62,7 @@ export const SLIDESHOW_TOPICS: SlideshowTopic[] = [
       "The math: at 2u/bet, a 5-loss streak (normal) is 10% drawdown. At 5u/bet, it's a 25% hole",
     ],
     closer:
-      "PropEdge tracks every pick at 1u with a transparent ROI log so you can size your bets to your bankroll instead of feel.",
+      "Hoop Sniper tracks every pick at 1u with a transparent ROI log so you can size your bets to your bankroll instead of feel.",
     tone: "educational",
   },
   {
@@ -78,7 +78,7 @@ export const SLIDESHOW_TOPICS: SlideshowTopic[] = [
       "Props in top-pace games hit OVER at meaningfully higher rates than the average",
     ],
     closer:
-      "Pace is one of the input factors PropEdge weights on every projection, so you'll see the +pace tag in the factor stack on pace-favored picks.",
+      "Pace is one of the input factors Hoop Sniper weights on every projection, so you'll see the +pace tag in the factor stack on pace-favored picks.",
     tone: "educational",
   },
   {
@@ -94,7 +94,7 @@ export const SLIDESHOW_TOPICS: SlideshowTopic[] = [
       "PG props vs top-tier vs-PG defenses see UNDERs cash more often than the line implies",
     ],
     closer:
-      "PropEdge's factor stack surfaces the DvP rank for every pick so you can see when the matchup is the entire reason we're on it.",
+      "Hoop Sniper's factor stack surfaces the DvP rank for every pick so you can see when the matchup is the entire reason we're on it.",
     tone: "educational",
   },
   {
@@ -110,7 +110,7 @@ export const SLIDESHOW_TOPICS: SlideshowTopic[] = [
       "A single player has 4-6 prop markets (pts / reb / ast / 3pm / PRA). More spots to find edge",
     ],
     closer:
-      "PropEdge is built around player props for this reason: more inefficient markets, more spots to find edge.",
+      "Hoop Sniper is built around player props for this reason: more inefficient markets, more spots to find edge.",
     tone: "hot-take",
   },
   {
@@ -126,7 +126,7 @@ export const SLIDESHOW_TOPICS: SlideshowTopic[] = [
       "When recent form AND matchup BOTH point the same way, that's a real signal",
     ],
     closer:
-      "PropEdge weights season average, last 10, last 5, and last 3 separately. The model knows the difference between a real trend and a hot streak.",
+      "Hoop Sniper weights season average, last 10, last 5, and last 3 separately. The model knows the difference between a real trend and a hot streak.",
     tone: "myth-busting",
   },
   {
@@ -142,7 +142,7 @@ export const SLIDESHOW_TOPICS: SlideshowTopic[] = [
       "The first edge is finding lines off true probability. The second is paying less vig",
     ],
     closer:
-      "PropEdge's model edge accounts for vig. When we publish a +3 edge, that's AFTER taking the juice out.",
+      "Hoop Sniper's model edge accounts for vig. When we publish a +3 edge, that's AFTER taking the juice out.",
     tone: "educational",
   },
   {
@@ -158,7 +158,7 @@ export const SLIDESHOW_TOPICS: SlideshowTopic[] = [
       "The fade only works when the model also agrees. Never fade blind",
     ],
     closer:
-      "PropEdge's factor stack flags primetime games and weights against public bias, so you'll see the contrarian tag on plays that fit.",
+      "Hoop Sniper's factor stack flags primetime games and weights against public bias, so you'll see the contrarian tag on plays that fit.",
     tone: "myth-busting",
   },
   {
@@ -174,7 +174,7 @@ export const SLIDESHOW_TOPICS: SlideshowTopic[] = [
       "Anyone watching the news feed can grab 30-90 seconds of soft lines",
     ],
     closer:
-      "PropEdge re-runs every projection the moment injury news drops, so picks are live by tip-off, not the morning before.",
+      "Hoop Sniper re-runs every projection the moment injury news drops, so picks are live by tip-off, not the morning before.",
     tone: "educational",
   },
   {
@@ -190,7 +190,7 @@ export const SLIDESHOW_TOPICS: SlideshowTopic[] = [
       "Most bettors lie to themselves about their record. The spreadsheet doesn't",
     ],
     closer:
-      "PropEdge publishes its track record live: every pick, every result, every miss. The math is in public.",
+      "Hoop Sniper publishes its track record live: every pick, every result, every miss. The math is in public.",
     tone: "educational",
   },
 ];

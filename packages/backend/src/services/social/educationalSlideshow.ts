@@ -67,8 +67,8 @@ VizSpec is ONE of:
 SLIDESHOW STRUCTURE (in this exact order):
   Slide 1 (kind="hook"): The LOUD opener. Echo the input headline. Punchy 1-line body. viz="stat-callout" with the most surprising number from the outline.
   Slides 2 through 5 or 6 (kind="teach"): One outline point per slide, expanded into a sharp title and tight body. Mix viz types: at least one "stat-callout" and at least one "comparison" or "none". Don't put viz on every slide; let some breathe.
-  Slide N-1 (kind="apply"): The PropEdge bridge. Use the topic's closer language. Tell the viewer how PropEdge applies the concept for them. viz="none" usually; the brand bridge is the message.
-  Slide N (kind="cta"): The download prompt. Title: "DOWNLOAD PROPEDGE 🔒". Body: short value-prop line plus URL "${SITE_HOST}". viz="none". This slide is the ENTIRE point. Make it land.
+  Slide N-1 (kind="apply"): The Hoop Sniper bridge. Use the topic's closer language. Tell the viewer how Hoop Sniper applies the concept for them. viz="none" usually; the brand bridge is the message.
+  Slide N (kind="cta"): The download prompt. Title: "DOWNLOAD HOOP SNIPER 🔒". Body: short value-prop line plus URL "${SITE_HOST}". viz="none". This slide is the ENTIRE point. Make it land.
 
 TOTAL: 6 to 8 slides. 7 is the sweet spot.
 
@@ -90,7 +90,7 @@ VOICE: DON'T (hard bans)
 
 DATA INTEGRITY:
 - Use ONLY numbers and concepts from the input outline. Numbers in vizs should be plausible and ROUND (52%, 3%, 1.5 points), not weirdly specific (52.347%).
-- The closer line on the apply slide is your bridge to PropEdge. Use the topic's closer text as a starting point.
+- The closer line on the apply slide is your bridge to Hoop Sniper. Use the topic's closer text as a starting point.
 - The caption (post body) should preview slides 1 and 2 then invite the swipe ("Swipe →"). Keep it under 500 chars.
 
 If you can't satisfy a constraint, output a slightly shorter slideshow rather than break the schema.`;
@@ -249,7 +249,7 @@ function parseAndValidate(
   }
 
   // Required structural shape: first slide hook, last slide cta, at
-  // least one apply slide in between (the apply slide is the PropEdge
+  // least one apply slide in between (the apply slide is the Hoop Sniper
   // bridge and the entire monetization point). An all-teach deck with
   // a cta tail is structurally valid JSON but skips the bridge.
   if (slides[0].kind !== "hook") return null;
@@ -362,7 +362,7 @@ function templateSlideshow(topic: SlideshowTopic): SlideshowContent {
   // N-1. Apply.
   slides.push({
     kind: "apply",
-    title: "HOW PROPEDGE DOES IT",
+    title: "HOW HOOP SNIPER DOES IT",
     body: topic.closer,
     viz: { type: "none" },
   });
@@ -370,7 +370,7 @@ function templateSlideshow(topic: SlideshowTopic): SlideshowContent {
   // N. CTA.
   slides.push({
     kind: "cta",
-    title: "DOWNLOAD PROPEDGE 🔒",
+    title: "DOWNLOAD HOOP SNIPER 🔒",
     body: `Plays you can defend at the bar. ${SITE_HOST}`,
     viz: { type: "none" },
   });

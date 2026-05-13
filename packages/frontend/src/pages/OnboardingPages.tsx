@@ -174,7 +174,7 @@ export function OnboardingSuccessPage() {
       <div className="lfg-onboarding-card">
         <div className="lfg-landing-brand" style={{ marginBottom: "1.5rem" }}>
           <Logo size={32} />
-          <span>PropEdge</span>
+          <span>Hoop Sniper</span>
         </div>
         {status === "polling" && (
           <>
@@ -216,7 +216,7 @@ export function OnboardingCancelPage() {
       <div className="lfg-onboarding-card">
         <div className="lfg-landing-brand" style={{ marginBottom: "1.5rem" }}>
           <Logo size={32} />
-          <span>PropEdge</span>
+          <span>Hoop Sniper</span>
         </div>
         <h1>Subscription not started</h1>
         <p>

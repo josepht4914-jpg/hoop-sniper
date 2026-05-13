@@ -95,7 +95,7 @@ export const SOURCE_TIER: Record<string, SourceTier> = {};
 // Reddit's public JSON endpoint returns the day's "What are your plays for
 // {date}?" thread. We pull the top ~200 comments (ordered by upvote) and
 // then prose-search for blocks that mention any of tonight's players.
-const REDDIT_USER_AGENT = "PropEdge/0.1 by /u/propedge-bot";
+const REDDIT_USER_AGENT = "Hoop Sniper/0.1 by /u/hoopsniper-bot";
 
 async function fetchRedditDailyThread(opts: {
   gameDate: Date;
@@ -936,10 +936,10 @@ const EXTRACT_SYSTEM_PROMPT = buildExtractSystemPrompt({
 // `claude` to be on PATH and the user to have logged in via
 // `claude /login` (which is automatic when running Claude Code).
 //
-// Env override: PROPEDGE_CLAUDE_BACKEND=cli forces the CLI path even
+// Env override: HOOPSNIPER_CLAUDE_BACKEND=cli forces the CLI path even
 // when the API key is set. Useful for free-tier dev where the user
 // wants to consume their subscription budget instead of API credits.
-const CLAUDE_BACKEND = process.env.PROPEDGE_CLAUDE_BACKEND ?? "auto";
+const CLAUDE_BACKEND = process.env.HOOPSNIPER_CLAUDE_BACKEND ?? "auto";
 
 // Track whether the API path has hit a billing error during this
 // process lifetime. Once we know credits are exhausted, every
@@ -1031,7 +1031,7 @@ async function extractPicksViaCli(text: string, systemPrompt: string): Promise<s
   // Write the system prompt to a unique tempdir per invocation. The
   // tempdir is cleaned up in the finally block; the file inside it
   // dies with the dir.
-  const tmp = mkdtempSync(join(tmpdir(), "propedge-claude-"));
+  const tmp = mkdtempSync(join(tmpdir(), "hoopsniper-claude-"));
   const sysFile = join(tmp, "system.txt");
   try {
     writeFileSync(sysFile, systemPrompt, "utf8");
@@ -1122,13 +1122,13 @@ async function extractPicksViaCli(text: string, systemPrompt: string): Promise<s
         const env = JSON.parse(stdout) as { result?: unknown };
         if (typeof env.result === "string") {
           const trimmed = env.result.trim();
-          if (process.env.PROPEDGE_CLAUDE_DEBUG === "1") {
+          if (process.env.HOOPSNIPER_CLAUDE_DEBUG === "1") {
             // eslint-disable-next-line no-console
             console.log(`[claude CLI] result (${trimmed.length} chars): ${trimmed.slice(0, 200)}`);
           }
           resolve(trimmed);
         } else {
-          if (process.env.PROPEDGE_CLAUDE_DEBUG === "1") {
+          if (process.env.HOOPSNIPER_CLAUDE_DEBUG === "1") {
             // eslint-disable-next-line no-console
             console.log(`[claude CLI] envelope had no string 'result' field`);
           }
@@ -1138,7 +1138,7 @@ async function extractPicksViaCli(text: string, systemPrompt: string): Promise<s
         // Older CLI versions or unexpected output — fall back to
         // returning the raw stdout, which the caller will try to
         // parse as JSON anyway.
-        if (process.env.PROPEDGE_CLAUDE_DEBUG === "1") {
+        if (process.env.HOOPSNIPER_CLAUDE_DEBUG === "1") {
           // eslint-disable-next-line no-console
           console.log(`[claude CLI] stdout NOT JSON envelope (${stdout.length} chars): ${stdout.slice(0, 200)}`);
         }
@@ -1167,7 +1167,7 @@ async function extractPicks(
   // last because (a) it's slow (10s spinup) and (b) it has been
   // observed to fail with NETWORK_NAME_DELETED / pipe errors on
   // Windows, leaving the consensus scrape with 0 extracted picks. The
-  // env override (PROPEDGE_CLAUDE_BACKEND={cli|api|gemini}) skips
+  // env override (HOOPSNIPER_CLAUDE_BACKEND={cli|api|gemini}) skips
   // earlier providers and pins to one specific backend — useful for
   // debugging or for users who want to consume only their Claude Pro
   // subscription budget.
@@ -1449,7 +1449,7 @@ export async function fetchExpertConsensus(
   // helpful error instead of running through 50 Reddit comments only
   // to dump them all.
   if (!hasClaudeApiKey() && CLAUDE_BACKEND !== "cli" && CLAUDE_BACKEND !== "auto") {
-    result.errors.push("No Claude auth configured (set ANTHROPIC_API_KEY or PROPEDGE_CLAUDE_BACKEND=cli)");
+    result.errors.push("No Claude auth configured (set ANTHROPIC_API_KEY or HOOPSNIPER_CLAUDE_BACKEND=cli)");
     return result;
   }
   const game = await prisma.game.findUnique({

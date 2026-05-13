@@ -18,7 +18,7 @@ if (import.meta.env.VITE_SENTRY_DSN) {
     // headers to Clerk / Stripe / PostHog can trip CORS preflight checks
     // on those services and fail otherwise-fine requests.
     tracePropagationTargets: [
-      /^https:\/\/propedge-api[a-z0-9-]*\.azurewebsites\.net/,
+      /^https:\/\/hoopsniper-api[a-z0-9-]*\.azurewebsites\.net/,
       /^http:\/\/localhost:3001/,
     ],
     // Drop noisy expected-error patterns. These fire constantly on
