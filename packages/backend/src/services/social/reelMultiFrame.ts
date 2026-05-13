@@ -19,6 +19,7 @@
 
 import type { Scene } from "./reelStoryboard";
 import { RESVG_FONT_CONFIG } from "./fontConfig";
+import { esc, initials, fetchHeadshotDataUrl } from "./renderUtils";
 
 const W = 1080;
 const H = 1920;
@@ -339,35 +340,4 @@ function wrapSvg(height: number, body: string): string {
 </svg>`;
 }
 
-// Fetch a remote image and return it as a data: URL so resvg can inline
-// it. Same pattern as cardRenderer.ts. 5s timeout — ESPN's CDN is fast
-// and we don't want the cron to hang waiting on a slow upstream.
-async function fetchHeadshotDataUrl(url: string): Promise<string | null> {
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5_000);
-    const res = await fetch(url, { redirect: "follow", signal: controller.signal });
-    clearTimeout(timer);
-    if (!res.ok) return null;
-    const buf = Buffer.from(await res.arrayBuffer());
-    const contentType = res.headers.get("content-type") ?? "image/png";
-    return `data:${contentType};base64,${buf.toString("base64")}`;
-  } catch {
-    return null;
-  }
-}
-
-function initials(name: string): string {
-  const parts = name.trim().split(/\s+/);
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
-}
-
-function esc(s: string): string {
-  return s
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&apos;");
-}
+// esc / initials / fetchHeadshotDataUrl moved to ./renderUtils.

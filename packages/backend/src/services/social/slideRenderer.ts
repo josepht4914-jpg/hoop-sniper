@@ -28,6 +28,7 @@ import path from "node:path";
 import type { SlideContent, VizSpec } from "./educationalSlideshow";
 import { SITE_HOST } from "./brand";
 import { RESVG_FONT_CONFIG } from "./fontConfig";
+import { esc } from "./renderUtils";
 
 const WIDTH = 1080;
 const HEIGHT = 1920;
@@ -128,14 +129,14 @@ function buildBodySvg(slide: SlideContent, ctx: SlideRenderContext): string {
   const titleSvg = titleLines
     .map(
       (line, i) =>
-        `<text x="60" y="${titleStartY + (i + 1) * titleLineHeight - titleFontSize * 0.25}" font-size="${titleFontSize}" font-weight="900" fill="${TEXT}" letter-spacing="-1">${escText(line)}</text>`,
+        `<text x="60" y="${titleStartY + (i + 1) * titleLineHeight - titleFontSize * 0.25}" font-size="${titleFontSize}" font-weight="900" fill="${TEXT}" letter-spacing="-1">${esc(line)}</text>`,
     )
     .join("\n  ");
 
   const bodySvg = bodyLines
     .map(
       (line, i) =>
-        `<text x="60" y="${bodyStartY + (i + 1) * bodyLineHeight}" font-size="${bodyFontSize}" font-weight="500" fill="${TEXT_DIM}">${escText(line)}</text>`,
+        `<text x="60" y="${bodyStartY + (i + 1) * bodyLineHeight}" font-size="${bodyFontSize}" font-weight="500" fill="${TEXT_DIM}">${esc(line)}</text>`,
     )
     .join("\n  ");
 
@@ -172,14 +173,14 @@ function buildCtaSvg(slide: SlideContent, ctx: SlideRenderContext): string {
   const titleSvg = titleLines
     .map(
       (line, i) =>
-        `<text x="540" y="${titleStartY + (i + 1) * titleLineHeight - titleFontSize * 0.25}" font-size="${titleFontSize}" font-weight="900" fill="${TEXT}" text-anchor="middle" letter-spacing="-3">${escText(line)}</text>`,
+        `<text x="540" y="${titleStartY + (i + 1) * titleLineHeight - titleFontSize * 0.25}" font-size="${titleFontSize}" font-weight="900" fill="${TEXT}" text-anchor="middle" letter-spacing="-3">${esc(line)}</text>`,
     )
     .join("\n  ");
 
   const bodySvg = bodyLines
     .map(
       (line, i) =>
-        `<text x="540" y="${bodyStartY + (i + 1) * bodyLineHeight}" font-size="${bodyFontSize}" font-weight="500" fill="${TEXT_DIM}" text-anchor="middle">${escText(line)}</text>`,
+        `<text x="540" y="${bodyStartY + (i + 1) * bodyLineHeight}" font-size="${bodyFontSize}" font-weight="500" fill="${TEXT_DIM}" text-anchor="middle">${esc(line)}</text>`,
     )
     .join("\n  ");
 
@@ -194,13 +195,13 @@ function buildCtaSvg(slide: SlideContent, ctx: SlideRenderContext): string {
     <text x="540" y="${urlBlockY + 130}" font-size="42" font-weight="700"
       fill="${ACCENT_HOT}" text-anchor="middle" letter-spacing="6">TAP THIS LINK</text>
     <text x="540" y="${urlBlockY + 240}" font-size="56" font-weight="900"
-      fill="${TEXT}" text-anchor="middle" letter-spacing="-2">${escText(SITE_HOST)}</text>
+      fill="${TEXT}" text-anchor="middle" letter-spacing="-2">${esc(SITE_HOST)}</text>
   `;
 
   // Closer tagline below the URL.
   const tagline = `
     <text x="540" y="1480" font-size="32" font-weight="600" fill="${TEXT_DIM}"
-      text-anchor="middle" font-style="italic">${escText("Plays you can defend at the bar.")}</text>
+      text-anchor="middle" font-style="italic">${esc("Plays you can defend at the bar.")}</text>
   `;
 
   return wrapFrame({
@@ -227,14 +228,14 @@ interface FrameOpts {
 // footer). Inner content is composed by the body / cta builders.
 function wrapFrame(opts: FrameOpts): string {
   const slotEl = opts.slotLabel
-    ? `<text x="1020" y="90" font-size="28" font-weight="700" fill="${TEXT_VERY_DIM}" text-anchor="end" letter-spacing="4">${escText(opts.slotLabel)}</text>`
+    ? `<text x="1020" y="90" font-size="28" font-weight="700" fill="${TEXT_VERY_DIM}" text-anchor="end" letter-spacing="4">${esc(opts.slotLabel)}</text>`
     : "";
 
   const footerEl =
     opts.footerKind === "site"
       ? `
         <text x="540" y="${HEIGHT - 90}" font-size="28" font-weight="700"
-          fill="${ACCENT_HOT}" text-anchor="middle" letter-spacing="4">${escText(SITE_HOST)}</text>
+          fill="${ACCENT_HOT}" text-anchor="middle" letter-spacing="4">${esc(SITE_HOST)}</text>
         <text x="540" y="${HEIGHT - 50}" font-size="22" font-weight="500"
           fill="${TEXT_VERY_DIM}" text-anchor="middle">NBA prop projections, every game day</text>
       `
@@ -282,7 +283,7 @@ function wrapFrame(opts: FrameOpts): string {
   <text x="135" y="92" font-size="32" font-weight="900" fill="${TEXT}"
     letter-spacing="4">HOOP SNIPER</text>
   <text x="135" y="125" font-size="18" font-weight="600"
-    fill="${TEXT_VERY_DIM}" letter-spacing="3">${escText(opts.topicLabel.toUpperCase())}</text>
+    fill="${TEXT_VERY_DIM}" letter-spacing="3">${esc(opts.topicLabel.toUpperCase())}</text>
   ${slotEl}
 
   <!-- Divider under header -->
@@ -313,9 +314,9 @@ function buildVizSvg(viz: VizSpec, slideKind: SlideContent["kind"]): string {
       <rect x="60" y="${bandTop}" width="960" height="${bandHeight}" rx="32"
         fill="${PANEL_FILL}" stroke="${PANEL_BORDER}" stroke-width="3"/>
       <text x="540" y="${bandTop + bandHeight / 2 + 30}" font-size="${valueFontSize}"
-        font-weight="900" fill="${valueColor}" text-anchor="middle" letter-spacing="-4">${escText(viz.value)}</text>
+        font-weight="900" fill="${valueColor}" text-anchor="middle" letter-spacing="-4">${esc(viz.value)}</text>
       <text x="540" y="${bandTop + bandHeight - 50}" font-size="34"
-        font-weight="600" fill="${TEXT_DIM}" text-anchor="middle">${escText(viz.label)}</text>
+        font-weight="600" fill="${TEXT_DIM}" text-anchor="middle">${esc(viz.label)}</text>
     `;
   }
 
@@ -329,16 +330,16 @@ function buildVizSvg(viz: VizSpec, slideKind: SlideContent["kind"]): string {
       <rect x="60" y="${bandTop}" width="${halfW}" height="${bandHeight}" rx="32"
         fill="${PANEL_FILL}" stroke="${PANEL_BORDER}" stroke-width="3"/>
       <text x="${60 + halfW / 2}" y="${bandTop + 90}" font-size="32"
-        font-weight="700" fill="${TEXT_VERY_DIM}" text-anchor="middle" letter-spacing="4">${escText(viz.left.label.toUpperCase())}</text>
+        font-weight="700" fill="${TEXT_VERY_DIM}" text-anchor="middle" letter-spacing="4">${esc(viz.left.label.toUpperCase())}</text>
       <text x="${60 + halfW / 2}" y="${bandTop + bandHeight / 2 + 60}" font-size="76"
-        font-weight="900" fill="${TEXT_DIM}" text-anchor="middle" letter-spacing="-2">${escText(viz.left.value)}</text>
+        font-weight="900" fill="${TEXT_DIM}" text-anchor="middle" letter-spacing="-2">${esc(viz.left.value)}</text>
 
       <rect x="${60 + halfW + gap}" y="${bandTop}" width="${halfW}" height="${bandHeight}" rx="32"
         fill="${PANEL_FILL}" stroke="${ACCENT_HOT}" stroke-width="4"/>
       <text x="${60 + halfW + gap + halfW / 2}" y="${bandTop + 90}" font-size="32"
-        font-weight="700" fill="${ACCENT_HOT}" text-anchor="middle" letter-spacing="4">${escText(viz.right.label.toUpperCase())}</text>
+        font-weight="700" fill="${ACCENT_HOT}" text-anchor="middle" letter-spacing="4">${esc(viz.right.label.toUpperCase())}</text>
       <text x="${60 + halfW + gap + halfW / 2}" y="${bandTop + bandHeight / 2 + 60}" font-size="76"
-        font-weight="900" fill="${TEXT}" text-anchor="middle" letter-spacing="-2">${escText(viz.right.value)}</text>
+        font-weight="900" fill="${TEXT}" text-anchor="middle" letter-spacing="-2">${esc(viz.right.value)}</text>
     `;
   }
 
@@ -429,9 +430,4 @@ function wrapText(input: string, maxChars: number, maxLines: number): string[] {
   return lines;
 }
 
-function escText(s: string): string {
-  return s
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
-}
+// escText is now ./renderUtils#esc (over-escapes quotes harmlessly).

@@ -28,6 +28,7 @@ import path from "node:path";
 import type { SelectedPick } from "./pickSelector";
 import { SITE_HOST } from "./brand";
 import { RESVG_FONT_CONFIG } from "./fontConfig";
+import { esc, initials, fetchHeadshotDataUrl } from "./renderUtils";
 
 const WIDTH = 1200;
 // Bumped from 700 to 760 so the wider/taller WHY THE EDGE chips can render
@@ -107,8 +108,8 @@ function buildSvg(pick: SelectedPick, headshotDataUrl: string | null): string {
   // Headshot — circle clipped, with accent ring. Falls back to initials when
   // we don't have a URL (custom-added players).
   const headshotEl = headshotDataUrl
-    ? `<image href="${escapeAttr(headshotDataUrl)}" x="60" y="120" width="220" height="220" preserveAspectRatio="xMidYMid slice" clip-path="url(#headshotClip)"/>`
-    : `<rect x="60" y="120" width="220" height="220" rx="110" fill="${BORDER}"/><text x="170" y="245" font-family="Inter, Arial, sans-serif" font-size="36" fill="${TEXT_DIM}" text-anchor="middle">${escapeText(initials(pick.player.name))}</text>`;
+    ? `<image href="${esc(headshotDataUrl)}" x="60" y="120" width="220" height="220" preserveAspectRatio="xMidYMid slice" clip-path="url(#headshotClip)"/>`
+    : `<rect x="60" y="120" width="220" height="220" rx="110" fill="${BORDER}"/><text x="170" y="245" font-family="Inter, Arial, sans-serif" font-size="36" fill="${TEXT_DIM}" text-anchor="middle">${esc(initials(pick.player.name))}</text>`;
 
   // Edge string — short and unambiguous so it fits on one line cleanly.
   const edgeText = `${pick.edge >= 0 ? "+" : ""}${pick.edge.toFixed(1)}`;
@@ -144,21 +145,21 @@ function buildSvg(pick: SelectedPick, headshotDataUrl: string | null): string {
     ? `<image href="${LOGO_DATA_URL}" x="60" y="32" width="48" height="48" preserveAspectRatio="xMidYMid meet"/>`
     : `<rect x="60" y="32" width="48" height="48" rx="10" fill="${BORDER}"/>`}
   <text x="120" y="62" font-family="Inter, Arial, sans-serif" font-size="24" font-weight="800" fill="${TEXT}" letter-spacing="1">HOOP SNIPER</text>
-  <text x="${WIDTH - 60}" y="62" font-family="Inter, Arial, sans-serif" font-size="20" font-weight="500" fill="${TEXT_DIM}" text-anchor="end">${escapeText(pick.matchup)} · ${escapeText(formatTipTime(pick.gameDate))}</text>
+  <text x="${WIDTH - 60}" y="62" font-family="Inter, Arial, sans-serif" font-size="20" font-weight="500" fill="${TEXT_DIM}" text-anchor="end">${esc(pick.matchup)} · ${esc(formatTipTime(pick.gameDate))}</text>
 
   <!-- Player headshot ring -->
   <circle cx="170" cy="230" r="113" fill="none" stroke="${ACCENT}" stroke-width="3"/>
   ${headshotEl}
 
   <!-- Player name + team (right of headshot) -->
-  <text x="320" y="180" font-family="Inter, Arial, sans-serif" font-size="44" font-weight="800" fill="${TEXT}">${escapeText(pick.player.name)}</text>
-  <text x="320" y="215" font-family="Inter, Arial, sans-serif" font-size="20" font-weight="500" fill="${TEXT_DIM}">${escapeText(pick.player.teamAbbr)}</text>
+  <text x="320" y="180" font-family="Inter, Arial, sans-serif" font-size="44" font-weight="800" fill="${TEXT}">${esc(pick.player.name)}</text>
+  <text x="320" y="215" font-family="Inter, Arial, sans-serif" font-size="20" font-weight="500" fill="${TEXT_DIM}">${esc(pick.player.teamAbbr)}</text>
 
   <!-- Big OVER/UNDER call-out (rectangle to the right of headshot) -->
   <rect x="320" y="240" width="510" height="92" rx="12" fill="${BG}" stroke="${BORDER}" stroke-width="1"/>
   <text x="345" y="298" font-family="Inter, Arial, sans-serif" font-size="48" font-weight="900" fill="${sideColor}">${sideLabel}</text>
   <text x="${pick.side === "over" ? 510 : 540}" y="298" font-family="Inter, Arial, sans-serif" font-size="48" font-weight="700" fill="${TEXT}">${pick.bookLine.toFixed(1)}</text>
-  <text x="${pick.side === "over" ? 620 : 650}" y="298" font-family="Inter, Arial, sans-serif" font-size="32" font-weight="600" fill="${TEXT_DIM}">${escapeText(pick.statLabel)}</text>
+  <text x="${pick.side === "over" ? 620 : 650}" y="298" font-family="Inter, Arial, sans-serif" font-size="32" font-weight="600" fill="${TEXT_DIM}">${esc(pick.statLabel)}</text>
 
   <!-- Strength tier pill (right of callout) -->
   <rect x="860" y="252" width="170" height="50" rx="25" fill="${tierColor}"/>
@@ -170,7 +171,7 @@ function buildSvg(pick: SelectedPick, headshotDataUrl: string | null): string {
   <text x="440" y="385" font-family="Inter, Arial, sans-serif" font-size="14" font-weight="600" fill="${TEXT_DIM}" letter-spacing="2">EDGE VS LINE</text>
   <text x="60" y="415" font-family="Inter, Arial, sans-serif" font-size="28" font-weight="800" fill="${TEXT}">${pick.modelMid.toFixed(1)}</text>
   <text x="280" y="415" font-family="Inter, Arial, sans-serif" font-size="22" font-weight="600" fill="${TEXT}">${pick.modelLow.toFixed(1)} – ${pick.modelHigh.toFixed(1)}</text>
-  <text x="440" y="415" font-family="Inter, Arial, sans-serif" font-size="28" font-weight="800" fill="${pick.edge >= 0 ? OVER_GREEN : UNDER_RED}">${escapeText(edgeText)}</text>
+  <text x="440" y="415" font-family="Inter, Arial, sans-serif" font-size="28" font-weight="800" fill="${pick.edge >= 0 ? OVER_GREEN : UNDER_RED}">${esc(edgeText)}</text>
 
   <!-- Bottom row: chart on the left, factor chips on the right -->
   ${chartSvg}
@@ -178,7 +179,7 @@ function buildSvg(pick: SelectedPick, headshotDataUrl: string | null): string {
 
   <!-- Footer -->
   <text x="60" y="${HEIGHT - 20}" font-family="Inter, Arial, sans-serif" font-size="14" fill="${TEXT_VERY_DIM}">${SITE_HOST} · NBA prop projections</text>
-  <text x="${WIDTH - 60}" y="${HEIGHT - 20}" font-family="Inter, Arial, sans-serif" font-size="14" fill="${TEXT_VERY_DIM}" text-anchor="end">Line: ${escapeText(pick.bookSource)}</text>
+  <text x="${WIDTH - 60}" y="${HEIGHT - 20}" font-family="Inter, Arial, sans-serif" font-size="14" fill="${TEXT_VERY_DIM}" text-anchor="end">Line: ${esc(pick.bookSource)}</text>
 </svg>`;
 }
 
@@ -229,12 +230,12 @@ function buildBarChartSvg(pick: SelectedPick): string {
   // Right-side label with line value — placed OUTSIDE the chart frame.
   const lineLabel = `
     <rect x="${chartX + chartW + 6}" y="${lineY - 14}" width="86" height="28" rx="6" fill="${ACCENT}"/>
-    <text x="${chartX + chartW + 49}" y="${lineY + 5}" font-family="Inter, Arial, sans-serif" font-size="14" font-weight="700" fill="#0b0e16" text-anchor="middle">${pick.bookLine.toFixed(1)} ${escapeText(pick.statLabel)}</text>
+    <text x="${chartX + chartW + 49}" y="${lineY + 5}" font-family="Inter, Arial, sans-serif" font-size="14" font-weight="700" fill="#0b0e16" text-anchor="middle">${pick.bookLine.toFixed(1)} ${esc(pick.statLabel)}</text>
   `;
 
   // Title — sits clearly above the chart with full breathing room.
   const title = `
-    <text x="${chartX}" y="${chartTitleY}" font-family="Inter, Arial, sans-serif" font-size="14" font-weight="600" fill="${TEXT_DIM}" letter-spacing="1.5">LAST ${games.length} GAMES · ${escapeText(pick.statLabel)}</text>
+    <text x="${chartX}" y="${chartTitleY}" font-family="Inter, Arial, sans-serif" font-size="14" font-weight="600" fill="${TEXT_DIM}" letter-spacing="1.5">LAST ${games.length} GAMES · ${esc(pick.statLabel)}</text>
   `;
 
   return `${title}${bars}${propLine}${lineLabel}`;
@@ -263,13 +264,13 @@ function buildFactorChips(factors: Array<{ label: string; delta: number; detail:
     const detailLines = wrapText(f.detail, detailLineMaxChars, 2);
     const detailTspans = detailLines
       .map((line, idx) =>
-        `<tspan x="${startX + 30}" dy="${idx === 0 ? 0 : 16}">${escapeText(line)}</tspan>`,
+        `<tspan x="${startX + 30}" dy="${idx === 0 ? 0 : 16}">${esc(line)}</tspan>`,
       )
       .join("");
     out += `
       <rect x="${startX}" y="${y}" width="${chipW}" height="${chipH}" rx="8" fill="${BG}" stroke="${BORDER}" stroke-width="1"/>
       <circle cx="${startX + 16}" cy="${y + 22}" r="5" fill="${color}"/>
-      <text x="${startX + 30}" y="${y + 26}" font-family="Inter, Arial, sans-serif" font-size="14" font-weight="700" fill="${TEXT}">${escapeText(truncate(f.label, labelMaxChars))}</text>
+      <text x="${startX + 30}" y="${y + 26}" font-family="Inter, Arial, sans-serif" font-size="14" font-weight="700" fill="${TEXT}">${esc(truncate(f.label, labelMaxChars))}</text>
       <text x="${startX + chipW - 12}" y="${y + 26}" font-family="Inter, Arial, sans-serif" font-size="16" font-weight="800" fill="${color}" text-anchor="end">${sign}${f.delta.toFixed(1)}</text>
       <text y="${y + 46}" font-family="Inter, Arial, sans-serif" font-size="12" font-weight="500" fill="${TEXT_DIM}">${detailTspans}</text>
     `;
@@ -311,31 +312,9 @@ function wrapText(s: string, maxChars: number, maxLines: number): string[] {
   return lines;
 }
 
-async function fetchHeadshotDataUrl(url: string): Promise<string | null> {
-  try {
-    const res = await fetch(url, { redirect: "follow" });
-    if (!res.ok) return null;
-    const buf = Buffer.from(await res.arrayBuffer());
-    const contentType = res.headers.get("content-type") ?? "image/png";
-    return `data:${contentType};base64,${buf.toString("base64")}`;
-  } catch {
-    return null;
-  }
-}
-
-function escapeText(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-}
-
-function escapeAttr(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
-}
-
-function initials(name: string): string {
-  const parts = name.trim().split(/\s+/);
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
-}
+// fetchHeadshotDataUrl / initials moved to ./renderUtils. `escapeText`
+// and `escapeAttr` collapsed into the shared `esc` (which over-escapes
+// quotes — harmless for SVG body text, correct for attributes).
 
 function truncate(s: string, max: number): string {
   return s.length <= max ? s : s.slice(0, max - 1) + "…";
