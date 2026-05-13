@@ -1,5 +1,5 @@
 // Empirical check: which schedule-density factor (3-in-4 vs 4-in-6)
-// actually correlates with under-performance in PropEdge's reconciled
+// actually correlates with under-performance in Hoop Sniper's reconciled
 // data? Goal: validate or contradict the literature's recommendation
 // to keep 4-in-6 and drop 3-in-4.
 //

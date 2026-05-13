@@ -13,7 +13,7 @@
 // slide PNG. Catching this at boot is much better than catching it in
 // production after Twitter has already posted the bad string.
 
-const DEFAULT_SITE_URL = "https://propedge-frontend.vercel.app";
+const DEFAULT_SITE_URL = "https://hoopsniper-frontend.vercel.app";
 
 function resolveSiteUrl(): string {
   const raw = process.env.PUBLIC_SITE_URL?.trim();

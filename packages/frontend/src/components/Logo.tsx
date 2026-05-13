@@ -1,19 +1,18 @@
-// PropEdge logo. SVG mark + optional wordmark.
+// Hoop Sniper logo. Target/sniper-scope mark with optional wordmark.
 //
-// Concept: an outlined "P" with an upward sparkline beneath the bowl —
-// the letter is the brand, the sparkline is the value-prop ("edge from
-// trend data"). Cleaner than the previous chevron-pierces-line motif:
-// works at 16px favicon size, scales cleanly to 200px hero, and reads
-// as a premium analytics product rather than a sportsbook arcade.
+// Concept: concentric rings + crosshair extending past the outer ring,
+// matching the brand identity (precision picks, data-driven). Reads as
+// "tactical / sharp" rather than generic sports app. The mark stays
+// recognizable at favicon size (16-32px) because the crosshair gives
+// it a clear silhouette even when ring detail compresses.
 //
-// Color: cyan→violet gradient on a deep-navy badge. Cyan signals
-// freshness / data / signal; violet picks up the existing app accent
-// (kept var(--accent) compatible so future re-themes still apply).
+// At medium+ sizes (≥24px) we add a small "HS" monogram inside the
+// bullseye for brand recall on profile photos / app icons.
 //
 // Usage:
-//   <Logo size={28} />                  // mark only, gradient default
-//   <Logo size={28} withWordmark />     // mark + "PropEdge" wordmark
-//   <Logo size={28} variant="mono" />   // single-color (favicon, dark bg)
+//   <Logo size={28} />                  // mark only (default)
+//   <Logo size={28} withWordmark />     // mark + "Hoop Sniper" wordmark
+//   <Logo size={28} variant="mono" />   // single-color (favicon, mono ctx)
 
 import { useId, type CSSProperties } from "react";
 
@@ -40,9 +39,17 @@ export function Logo({
   // gradient definition.
   const reactId = useId();
   const baseId = reactId.replace(/[^a-zA-Z0-9]/g, "");
-  const gradId = `pe-grad${baseId}`;
+  const gradId = `hs-grad${baseId}`;
   const isMono = variant === "mono";
-  const strokeFill = isMono ? "var(--accent, #a78bfa)" : `url(#${gradId})`;
+
+  // Show the "HS" monogram inside the bullseye at medium+ sizes only.
+  // Below 24px the inner letters become illegible pixel mush and hurt
+  // the silhouette — clean target without text is the better small-size
+  // read.
+  const showMonogram = size >= 24;
+  // The crosshair ticks are essential to the "sniper scope" read but
+  // can crowd the silhouette below 16px. Strip on tiny renders.
+  const showCrosshair = size >= 16;
 
   return (
     <span
@@ -52,7 +59,7 @@ export function Logo({
         gap: withWordmark ? size * 0.42 : 0,
         ...style,
       }}
-      aria-label="PropEdge"
+      aria-label="Hoop Sniper"
     >
       <svg
         width={size}
@@ -64,25 +71,23 @@ export function Logo({
       >
         {!isMono && (
           <defs>
-            {/* Cyan → violet diagonal. The slight off-axis (1,1.05)
-                stops the gradient banding from looking too uniform —
-                gives the mark a subtle dimensional sheen. */}
-            <linearGradient id={gradId} x1="0" y1="0" x2="1" y2="1.05">
-              <stop offset="0%" stopColor="#22d3ee" />
-              <stop offset="55%" stopColor="#7c5cff" />
-              <stop offset="100%" stopColor="#a78bfa" />
+            {/* Orange → red-orange gradient. Sniper energy. Matches
+                --app-accent / --app-accent-hot from styles.css so the
+                logo always feels tied to the rest of the brand palette. */}
+            <linearGradient id={gradId} x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stopColor="#ff7a3d" />
+              <stop offset="100%" stopColor="#ff5e1a" />
             </linearGradient>
           </defs>
         )}
 
-        {/* Dark badge surface. The deep navy reads better than pure
-            black at small sizes — pure black tends to look like a
-            silhouette without a defined shape. */}
+        {/* Dark badge surface — deep navy reads better than pure black
+            at small sizes (pure black looks like a silhouette without
+            a defined shape). */}
         <rect width="40" height="40" rx="9" fill="#0b0f1a" />
 
-        {/* Inner highlight border. 1px alpha-white outline picks up
-            ambient light, gives the badge a physical, "premium" feel
-            (think: anodized metal vs flat plastic). */}
+        {/* Inner highlight border picks up ambient light, gives the
+            badge a physical, anodized-metal feel vs flat plastic. */}
         <rect
           x="0.5"
           y="0.5"
@@ -94,57 +99,88 @@ export function Logo({
           strokeWidth="1"
         />
 
-        {/* The "P". Composed as a single open path so the gradient
-            paints continuously across stem + bowl without a seam at
-            the join. The bowl is constructed as a quadratic Bezier on
-            each side rather than a half-circle, which keeps the
-            curve looking deliberate (not "letterform") and reads
-            slightly more geometric / brand-y. */}
-        <path
-          d="M 11 9 L 11 32 M 11 9 L 22 9 Q 28 9, 28 15 Q 28 21, 22 21 L 11 21"
-          stroke={strokeFill}
-          strokeWidth="3.4"
-          strokeLinecap="round"
-          strokeLinejoin="round"
+        {/* Crosshair ticks — four short bars at N/E/S/W extending toward
+            the outer edge. The signature brand element; signals "scope"
+            not just "target." */}
+        {showCrosshair && (
+          <g
+            stroke={isMono ? "var(--accent, #ff7a3d)" : `url(#${gradId})`}
+            strokeWidth="1.6"
+            strokeLinecap="round"
+          >
+            <line x1="2.5" y1="20" x2="6" y2="20" />
+            <line x1="34" y1="20" x2="37.5" y2="20" />
+            <line x1="20" y1="2.5" x2="20" y2="6" />
+            <line x1="20" y1="34" x2="20" y2="37.5" />
+          </g>
+        )}
+
+        {/* Outer ring — cream for high contrast on the dark badge. */}
+        <circle
+          cx="20"
+          cy="20"
+          r="13"
+          stroke={isMono ? "var(--accent, #ff7a3d)" : "#f4f6fb"}
+          strokeWidth="1.6"
           fill="none"
         />
 
-        {/* Upward sparkline beneath the P. Tells the brand story —
-            "edge derived from rising data" — without resorting to
-            literal chart-up icons. Kept low-opacity so it reads as a
-            secondary detail; the P remains the dominant shape. The
-            terminal up-tick at x=29 carries the eye out to the right
-            and slightly up, mirroring the gradient's direction. */}
-        <path
-          d="M 13 31 L 17.5 28 L 21 29 L 25 24.5 L 29 26"
-          stroke={isMono ? "rgba(255,255,255,0.55)" : "rgba(255,255,255,0.55)"}
-          strokeWidth="1.5"
-          strokeLinecap="round"
-          strokeLinejoin="round"
+        {/* Middle ring — slate, gives depth. Without it the mark reads
+            as a single ring (button-like) instead of a layered scope. */}
+        <circle
+          cx="20"
+          cy="20"
+          r="9.5"
+          stroke={isMono ? "var(--accent, #ff7a3d)" : "#2a3658"}
+          strokeWidth="1.4"
           fill="none"
+          opacity={isMono ? 0.6 : 1}
         />
+
+        {/* Bullseye — orange filled disc. Warm color + center position
+            = the eye lands here first. */}
+        <circle
+          cx="20"
+          cy="20"
+          r="6.5"
+          fill={isMono ? "var(--accent, #ff7a3d)" : `url(#${gradId})`}
+        />
+
+        {/* "HS" monogram inside the bullseye (medium+ sizes only). Dark
+            navy on the orange disc — high contrast, legible. */}
+        {showMonogram && (
+          <text
+            x="20"
+            y="22.8"
+            fontSize="6.5"
+            fontWeight="900"
+            fill="#0b0f1a"
+            textAnchor="middle"
+            fontFamily="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif"
+            letterSpacing="-0.3"
+          >
+            HS
+          </text>
+        )}
       </svg>
 
       {withWordmark && (
         <span
           style={{
-            // Tighter tracking + heavier weight = more "premium
-            // analytics" feel and less "consumer sports app." 0.85x of
-            // mark size matches typical app-bar pairing ratios
-            // (Stripe, Linear, Vercel logos all sit around 0.7–0.85x).
-            fontWeight: 700,
+            // Slightly heavier weight than PropEdge's 700 — the "Hoop
+            // Sniper" wordmark is two words so the extra weight keeps
+            // it from feeling diffuse next to the mark.
+            fontWeight: 800,
             letterSpacing: "-0.015em",
             fontSize: size * 0.72,
             lineHeight: 1,
             color: wordmarkColor ?? "currentColor",
-            // System font stack — Inter is loaded in index.html and
-            // gives a precise, geometric feel that pairs with the
-            // mark's mathematical curves.
+            // Inter is loaded in index.html.
             fontFamily:
               'Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif',
           }}
         >
-          PropEdge
+          Hoop Sniper
         </span>
       )}
     </span>

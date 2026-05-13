@@ -18,7 +18,7 @@ interface ShareButtonProps {
   // Keep under 240 chars — Twitter's intent URL truncates around there.
   text: string;
   // Canonical URL to share. Required so the receiving platform can build
-  // an OpenGraph preview. Pass the full https://propedge.app/... URL.
+  // an OpenGraph preview. Pass the full https://hoopsniper.app/... URL.
   url: string;
   // Optional title for the native Web Share dialog. Defaults to the
   // text. Ignored by the fallback intent URLs (they only use text + url).
@@ -205,7 +205,7 @@ export function ShareButton({ text, url, title, label, tColor }: ShareButtonProp
 
 function ShareItem({ href, label, emoji }: { href: string; label: string; emoji: string }) {
   // Open in a new tab for web intents so the user doesn't lose the
-  // PropEdge page they're sharing from. `sms:` URLs are still handled
+  // Hoop Sniper page they're sharing from. `sms:` URLs are still handled
   // safely — browsers route them to the system handler regardless of
   // target.
   return (

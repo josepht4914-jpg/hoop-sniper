@@ -111,7 +111,7 @@ function buildBody(
   // posts that openly disclose they're from a tool. Hiding it is
   // what gets accounts banned.
   lines.push(
-    "PropEdge model picks for tonight's NBA slate. Sharing the math + reasoning, not a sales pitch — read it, ignore it, do whatever you want with it.",
+    "Hoop Sniper model picks for tonight's NBA slate. Sharing the math + reasoning, not a sales pitch — read it, ignore it, do whatever you want with it.",
   );
   lines.push("");
   lines.push("**Player props (model mid vs book line):**");

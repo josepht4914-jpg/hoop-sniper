@@ -126,7 +126,7 @@ function GateForm({ onAccept }: { onAccept: (email: string) => void }) {
           }}
         >
           <Logo size={22} style={{ filter: "drop-shadow(0 0 14px var(--accent-glow))" }} />
-          PropEdge · NBA Props
+          Hoop Sniper · NBA Props
         </div>
         <h1
           style={{
@@ -253,7 +253,7 @@ function GateForm({ onAccept }: { onAccept: (email: string) => void }) {
           }}
         >
           By entering your email you agree to receive occasional updates from
-          PropEdge. You can unsubscribe any time. We never sell or share your
+          Hoop Sniper. You can unsubscribe any time. We never sell or share your
           address.
         </p>
       </div>

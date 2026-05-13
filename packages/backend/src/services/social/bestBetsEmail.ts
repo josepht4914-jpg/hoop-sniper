@@ -212,7 +212,7 @@ export async function fireBestBetsEmail(
           try {
             await sendEmail({
               to: recipient,
-              subject: "ALERT: PropEdge X (Twitter) post skipped — API tier blocks media",
+              subject: "ALERT: Hoop Sniper X (Twitter) post skipped — API tier blocks media",
               html: renderXBlockedAlertHtml(tw.value.reason ?? "media-upload-blocked"),
               text: renderXBlockedAlertText(tw.value.reason ?? "media-upload-blocked"),
             });
@@ -449,13 +449,13 @@ function renderXBlockedAlertHtml(reason: string): string {
   <pre style="background:#f4f4f8;padding:10px;border-radius:6px;font-size:13px;white-space:pre-wrap;">${escapeHtmlAlert(reason)}</pre>
   <p><strong>Fix:</strong> upgrade the API project to <a href="https://developer.x.com/en/portal/products/basic">Basic tier ($100/mo)</a> at developer.x.com. Media upload is gated behind Basic; Free tier returns 402 CreditsDepleted on any image POST.</p>
   <p>Until that's fixed, X will keep skipping. Bluesky/IG/email are unaffected.</p>
-  <p style="color:#6c7691;font-size:12px;margin-top:24px;">PropEdge · automated alert</p>
+  <p style="color:#6c7691;font-size:12px;margin-top:24px;">Hoop Sniper · automated alert</p>
   </body></html>`;
 }
 
 function renderXBlockedAlertText(reason: string): string {
   return [
-    "PropEdge — X (Twitter) post skipped today",
+    "Hoop Sniper — X (Twitter) post skipped today",
     "",
     "Today's daily post shipped on Bluesky, IG, and email. X was SKIPPED because the Twitter API tier blocks media upload.",
     "",

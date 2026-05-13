@@ -1,9 +1,9 @@
 // SEO sitemap + robots. Public endpoints, served at root (NOT under
-// /api/) so the Vercel rewrite to api.propedge.app can proxy them
+// /api/) so the Vercel rewrite to api.hoopsniper.app can proxy them
 // at the canonical search-engine paths:
 //
-//   https://propedge.app/sitemap.xml   → this handler
-//   https://propedge.app/robots.txt    → this handler
+//   https://hoopsniper.app/sitemap.xml   → this handler
+//   https://hoopsniper.app/robots.txt    → this handler
 //
 // Why dynamic instead of static files in /public? Player IDs and
 // game IDs change every day — every roster move adds/removes a
@@ -23,7 +23,7 @@
 import { FastifyInstance } from "fastify";
 import prisma from "../db";
 
-const FRONTEND_URL = (process.env.FRONTEND_URL ?? "https://propedge.app").replace(/\/$/, "");
+const FRONTEND_URL = (process.env.FRONTEND_URL ?? "https://hoopsniper.app").replace(/\/$/, "");
 
 // 6-hour cache. Rebuild the XML in-memory and serve from there
 // until staleness — a single cache for all visitors. Googlebot

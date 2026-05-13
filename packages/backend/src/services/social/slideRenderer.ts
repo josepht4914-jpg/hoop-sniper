@@ -6,7 +6,7 @@
 //   - Navy gradient background with low-opacity court silhouette
 //   - Inter Display headings with tight tracking
 //   - Cyan accent + orange highlight for emphasis
-//   - PropEdge wordmark top-left, slot indicator top-right
+//   - Hoop Sniper wordmark top-left, slot indicator top-right
 //
 // Each slide has up to four bands:
 //   y 0-140    : header (wordmark + slot indicator)
@@ -38,26 +38,26 @@ const HEIGHT = 1920;
 // previously-used hand-drawn SVG markings — they don't match the brand.
 const LOGO_DATA_URL: string = (() => {
   try {
-    const buf = readFileSync(path.join(__dirname, "assets", "propedge-logo.png"));
+    const buf = readFileSync(path.join(__dirname, "assets", "hoopsniper-logo.png"));
     return `data:image/png;base64,${buf.toString("base64")}`;
   } catch (err) {
     // eslint-disable-next-line no-console
-    console.warn("[slideRenderer] propedge-logo.png missing:", (err as Error).message);
+    console.warn("[slideRenderer] hoopsniper-logo.png missing:", (err as Error).message);
     return "";
   }
 })();
 
-// Brand wordmark PNG (bars + PROPEDGE wordmark + NBA MODEL PICKS
+// Brand wordmark PNG (bars + HOOP SNIPER wordmark + NBA MODEL PICKS
 // tagline) — used as the centered hero on the CTA slide instead of
 // rendering the text manually. Larger / fuller visual treatment that
 // matches the landing-page lockup.
 const WORDMARK_DATA_URL: string = (() => {
   try {
-    const buf = readFileSync(path.join(__dirname, "assets", "propedge-wordmark.png"));
+    const buf = readFileSync(path.join(__dirname, "assets", "hoopsniper-wordmark.png"));
     return `data:image/png;base64,${buf.toString("base64")}`;
   } catch (err) {
     // eslint-disable-next-line no-console
-    console.warn("[slideRenderer] propedge-wordmark.png missing:", (err as Error).message);
+    console.warn("[slideRenderer] hoopsniper-wordmark.png missing:", (err as Error).message);
     return "";
   }
 })();
@@ -156,7 +156,7 @@ function buildBodySvg(slide: SlideContent, ctx: SlideRenderContext): string {
 // CTA slide — the download prompt. Bigger URL block, tagline, no slot
 // indicator (the viewer is at the end, the slot count would be noise).
 function buildCtaSvg(slide: SlideContent, ctx: SlideRenderContext): string {
-  // CTA title gets the biggest treatment — typically "DOWNLOAD PROPEDGE 🔒"
+  // CTA title gets the biggest treatment — typically "DOWNLOAD HOOP SNIPER 🔒"
   // which fits on 2 lines at 140pt.
   const titleLines = wrapText(slide.title, 14, 2);
   const titleFontSize = titleLines.length <= 1 ? 150 : 130;
@@ -272,15 +272,15 @@ function wrapFrame(opts: FrameOpts): string {
 
   <rect width="${WIDTH}" height="${HEIGHT}" fill="url(#glow)"/>
 
-  <!-- Header strip: real PropEdge logo PNG (bar-chart app-icon) +
-       PROPEDGE wordmark text + topic label. Logo is inlined via base64
+  <!-- Header strip: real Hoop Sniper logo PNG (bar-chart app-icon) +
+       HOOP SNIPER wordmark text + topic label. Logo is inlined via base64
        so the render is self-contained. Falls back to a plain rect if
        the asset is missing. -->
   ${LOGO_DATA_URL
     ? `<image href="${LOGO_DATA_URL}" x="60" y="50" width="60" height="60" preserveAspectRatio="xMidYMid meet"/>`
     : `<rect x="60" y="50" width="60" height="60" rx="12" fill="${PANEL_BORDER}"/>`}
   <text x="135" y="92" font-size="32" font-weight="900" fill="${TEXT}"
-    letter-spacing="4">PROPEDGE</text>
+    letter-spacing="4">HOOP SNIPER</text>
   <text x="135" y="125" font-size="18" font-weight="600"
     fill="${TEXT_VERY_DIM}" letter-spacing="3">${escText(opts.topicLabel.toUpperCase())}</text>
   ${slotEl}

@@ -80,14 +80,14 @@ export function buildServer(): FastifyInstance {
             if (!origin) return cb(null, true);
             // Exact match for the configured frontend URL.
             if (origin === allowedOrigin) return cb(null, true);
-            // Vercel preview deployments: propedge-frontend-<hash>-<scope>.vercel.app
+            // Vercel preview deployments: hoopsniper-frontend-<hash>-<scope>.vercel.app
             // We accept any subdomain of vercel.app whose hostname starts
-            // with "propedge-frontend-". Tightens to project-only.
+            // with "hoopsniper-frontend-". Tightens to project-only.
             try {
               const url = new URL(origin);
-              if (url.hostname === "propedge-frontend.vercel.app") return cb(null, true);
+              if (url.hostname === "hoopsniper-frontend.vercel.app") return cb(null, true);
               if (url.hostname.endsWith(".vercel.app") &&
-                  url.hostname.startsWith("propedge-frontend-")) {
+                  url.hostname.startsWith("hoopsniper-frontend-")) {
                 return cb(null, true);
               }
             } catch { /* fall through */ }
@@ -332,8 +332,8 @@ export function buildServer(): FastifyInstance {
 
   // Sitemap + robots.txt. Registered at ROOT (no prefix) so the
   // canonical paths /sitemap.xml and /robots.txt resolve directly.
-  // Vercel's frontend rewrites these two paths to api.propedge.app
-  // — Googlebot fetches https://propedge.app/sitemap.xml and ends
+  // Vercel's frontend rewrites these two paths to api.hoopsniper.app
+  // — Googlebot fetches https://hoopsniper.app/sitemap.xml and ends
   // up here. The paywall preHandler above only gates paths that
   // start with one of PAID_PREFIXES (all `/api/...`), so these
   // routes pass through unauthenticated by construction.

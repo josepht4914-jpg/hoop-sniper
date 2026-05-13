@@ -4,7 +4,7 @@
 //
 // Run: `cd packages/backend && npx tsx src/scripts/testReelPipeline.ts`
 //
-// Outputs (in os.tmpdir()/propedge-test-pipeline/):
+// Outputs (in os.tmpdir()/hoopsniper-test-pipeline/):
 //   - scene-1.png through scene-N.png (vertical 1080×1920)
 //   - scene-1-square.png through scene-N-square.png (carousel 1080×1080)
 //   - reel.mp4 (the encoded multi-scene mp4 with crossfades)
@@ -23,7 +23,7 @@ import {
 import { encodeMultiSceneMp4 } from "../services/social/reelEncoder";
 import type { BestBet } from "../services/bestBets/computeBestBets";
 
-const OUT_DIR = path.join(tmpdir(), "propedge-test-pipeline");
+const OUT_DIR = path.join(tmpdir(), "hoopsniper-test-pipeline");
 
 // Synthetic picks. Shape matches BestBet from computeBestBets.ts.
 // Values picked to exercise the renderer's templates: a strong pick,
@@ -143,7 +143,7 @@ async function main(): Promise<void> {
       png,
       durationSec: storyboard.durations[i],
     })),
-    filenamePrefix: "propedge-test",
+    filenamePrefix: "hoopsniper-test",
   });
   console.log(`   encoded in ${Date.now() - t1}ms`);
 

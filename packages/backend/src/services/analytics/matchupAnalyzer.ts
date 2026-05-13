@@ -4999,7 +4999,7 @@ function applyContextFactorsToProjections(
           sp,
           "Day game",
           baseDelta * dayResidual,
-          `Tipoff before 5pm local; older research suggested ~2% scoring depression but PropEdge reconciled data shows day-game scorers OUT-perform — magnitude reduced pending more samples.`,
+          `Tipoff before 5pm local; older research suggested ~2% scoring depression but Hoop Sniper reconciled data shows day-game scorers OUT-perform — magnitude reduced pending more samples.`,
         );
       }
     }

@@ -168,7 +168,7 @@ export function UpcomingGamesPage() {
     <div style={{ maxWidth: 1100, margin: "0 auto" }}>
       <DocumentHead
         title="Tonight's NBA Games"
-        description="Live and upcoming NBA games tonight, with PropEdge model analysis ready for click-through to a full matchup breakdown."
+        description="Live and upcoming NBA games tonight, with Hoop Sniper model analysis ready for click-through to a full matchup breakdown."
         canonical="/upcoming"
       />
       {/* Hero header — gradient title block + live/final counts */}
@@ -639,13 +639,13 @@ export function GameMatchupPage() {
     if (isFinal && homeScore != null && awayScore != null) {
       const winner =
         homeScore > awayScore ? homeTeam.name : awayTeam.name;
-      return `${awayTeam.name} at ${homeTeam.name} final: ${awayScore}-${homeScore}. ${winner} won. Full PropEdge model breakdown — player projections, prop tendencies, and matchup grade.`;
+      return `${awayTeam.name} at ${homeTeam.name} final: ${awayScore}-${homeScore}. ${winner} won. Full Hoop Sniper model breakdown — player projections, prop tendencies, and matchup grade.`;
     }
     const proj = data.modelProjection;
     const projLine = proj
       ? ` Model favors ${proj.favoriteName} (${(proj.favoriteWinProb * 100).toFixed(0)}% win prob), implied total ${proj.impliedTotal.toFixed(1)}.`
       : "";
-    return `${awayTeam.name} at ${homeTeam.name} — PropEdge projected score, player props, and key matchups.${projLine}`;
+    return `${awayTeam.name} at ${homeTeam.name} — Hoop Sniper projected score, player props, and key matchups.${projLine}`;
   })();
 
   // Schema.org SportsEvent JSON-LD. Helps Google build a rich
@@ -736,8 +736,8 @@ export function GameMatchupPage() {
         </Link>
         {data?.game && (
           <ShareButton
-            text={seoDescription ?? `${data.game.awayTeam.name} at ${data.game.homeTeam.name} — PropEdge`}
-            url={`https://propedge.app/games/${id}`}
+            text={seoDescription ?? `${data.game.awayTeam.name} at ${data.game.homeTeam.name} — Hoop Sniper`}
+            url={`https://hoopsniper.app/games/${id}`}
             title={matchupTitle}
           />
         )}

@@ -23,7 +23,7 @@ export function EloPage() {
     <div style={{ width: "100%", display: "flex", flexDirection: "column", gap: 20 }}>
       <DocumentHead
         title="NBA Team ELO Ratings"
-        description="PropEdge ELO ratings for every NBA team — live ladder with last-5 trend and most-recent game date."
+        description="Hoop Sniper ELO ratings for every NBA team — live ladder with last-5 trend and most-recent game date."
         canonical="/elo"
       />
       <header>

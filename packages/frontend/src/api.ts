@@ -2,7 +2,7 @@
 //
 // Production: `VITE_API_URL` is baked into the bundle by Vite at build
 // time and points at the Azure App Service backend
-// (e.g. https://propedge-api-xxxxx.azurewebsites.net). All fetches go
+// (e.g. https://hoopsniper-api-xxxxx.azurewebsites.net). All fetches go
 // cross-origin from the Vercel frontend → Azure backend. The trailing
 // /api suffix is appended below since every backend route is prefixed.
 //
@@ -71,7 +71,7 @@ async function getClerkToken(skipCache = false): Promise<string | null> {
 type CacheEntry = { value: unknown; expiresAt: number };
 const CACHE_MEM = new Map<string, CacheEntry>();
 const CACHE_INFLIGHT = new Map<string, Promise<unknown>>();
-const SS_PREFIX = "propedge.api.cache:";
+const SS_PREFIX = "hoopsniper.api.cache:";
 
 function ttlForPath(path: string): number {
   // Path here is the post-BASE portion (e.g. "/games/upcoming?limit=20").

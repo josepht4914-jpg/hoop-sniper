@@ -17,8 +17,8 @@ import { FastifyInstance } from "fastify";
 import prisma from "../db";
 import { computeBestBets } from "../services/bestBets/computeBestBets";
 
-const FRONTEND_URL = (process.env.FRONTEND_URL ?? "https://propedge.app").replace(/\/$/, "");
-const FEED_TITLE = "PropEdge — Tonight's NBA Best Bets";
+const FRONTEND_URL = (process.env.FRONTEND_URL ?? "https://hoopsniper.app").replace(/\/$/, "");
+const FEED_TITLE = "Hoop Sniper — Tonight's NBA Best Bets";
 const FEED_SUBTITLE = "Model-vetted NBA prop picks and game lines, refreshed daily.";
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 
@@ -85,7 +85,7 @@ async function buildAtomXml(
       id: `no-picks-${updatedIso.slice(0, 10)}`,
       title: "No qualifying picks today",
       summary:
-        "The model didn't flag any picks today. By design — PropEdge only surfaces bets with a strong edge AND independent confirmation.",
+        "The model didn't flag any picks today. By design — Hoop Sniper only surfaces bets with a strong edge AND independent confirmation.",
       url: `${FRONTEND_URL}/best-bets`,
       updatedIso,
       category: "Status",
@@ -101,7 +101,7 @@ async function buildAtomXml(
     `  <link href="${FRONTEND_URL}/best-bets"/>`,
     `  <id>${FRONTEND_URL}/</id>`,
     `  <updated>${updatedIso}</updated>`,
-    `  <author><name>PropEdge</name></author>`,
+    `  <author><name>Hoop Sniper</name></author>`,
     ...entries,
     `</feed>`,
   ].join("\n");
@@ -116,9 +116,9 @@ function buildEntry(opts: {
   category: string;
 }): string {
   // tag: URI for the entry id — Atom recommends stable, opaque
-  // identifiers. We use a tag URI scheme bound to propedge.app so
+  // identifiers. We use a tag URI scheme bound to hoopsniper.app so
   // feed readers dedupe correctly across re-fetches.
-  const tagId = `tag:propedge.app,2026:${opts.id}`;
+  const tagId = `tag:hoopsniper.app,2026:${opts.id}`;
   return [
     `  <entry>`,
     `    <id>${escapeXml(tagId)}</id>`,

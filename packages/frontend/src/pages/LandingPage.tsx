@@ -229,7 +229,7 @@ export function LandingPage() {
         <div className="lfg-onboarding-card">
           <div className="lfg-landing-brand" style={{ marginBottom: "1.5rem" }}>
             <Logo size={32} />
-            <span>PropEdge</span>
+            <span>Hoop Sniper</span>
           </div>
           <h1>
             {postSignupStatus === "checking"
@@ -253,7 +253,7 @@ export function LandingPage() {
         <div className="lfg-onboarding-card">
           <div className="lfg-landing-brand" style={{ marginBottom: "1.5rem" }}>
             <Logo size={32} />
-            <span>PropEdge</span>
+            <span>Hoop Sniper</span>
           </div>
           <h1>Hmm, something hiccuped</h1>
           <p style={{ color: "var(--landing-text-muted)" }}>
@@ -354,7 +354,7 @@ function NavBar() {
     <header className="lp-nav">
       <a href="#top" className="lp-nav-brand">
         <Logo size={28} />
-        <span className="lp-nav-brand-name">PropEdge</span>
+        <span className="lp-nav-brand-name">Hoop Sniper</span>
       </a>
       <nav className="lp-nav-links" aria-label="Primary">
         <a href="#how">How it works</a>
@@ -647,7 +647,7 @@ function Differentiators() {
   ];
   return (
     <section className="lp-section lp-diff">
-      <div className="lp-section-eyebrow">Why PropEdge</div>
+      <div className="lp-section-eyebrow">Why Hoop Sniper</div>
       <h2 className="lp-h2">Picks you can defend at the bar.</h2>
       <p className="lp-section-sub">
         Most pick services are vibes wrapped in confidence. We built the
@@ -657,7 +657,7 @@ function Differentiators() {
       <div className="lp-diff-table">
         <div className="lp-diff-header">
           <div></div>
-          <div className="lp-diff-us">PropEdge</div>
+          <div className="lp-diff-us">Hoop Sniper</div>
           <div className="lp-diff-them">Most pick services</div>
         </div>
         {rows.map((r) => (
@@ -905,7 +905,7 @@ function Pricing({
 
       <div className="lp-price-card">
         <div className="lp-price-tier">
-          <span className="lp-price-tier-name">PropEdge</span>
+          <span className="lp-price-tier-name">Hoop Sniper</span>
           <span className="lp-price-tier-tag">
             {isYearly ? "Annual" : "Monthly"}
           </span>
@@ -1042,12 +1042,12 @@ function Footer() {
       <div className="lp-footer-row">
         <div className="lp-footer-brand">
           <Logo size={22} />
-          <span>PropEdge</span>
+          <span>Hoop Sniper</span>
         </div>
         <div className="lp-footer-links">
           <a href="/terms">Terms</a>
           <a href="/privacy">Privacy</a>
-          <a href="mailto:support@propedge.app">Contact</a>
+          <a href="mailto:support@hoopsniper.app">Contact</a>
         </div>
       </div>
       <p className="lp-footer-fineprint">

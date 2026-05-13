@@ -185,7 +185,7 @@ function buildSvg(input: ReelInput, headshotDataUrl: string | null): string {
 
   <!-- Top brand bar + header -->
   <rect x="0" y="0" width="${WIDTH}" height="6" fill="${ACCENT}"/>
-  <text x="60" y="90" font-size="38" font-weight="900" letter-spacing="6" fill="${ACCENT}">PROPEDGE</text>
+  <text x="60" y="90" font-size="38" font-weight="900" letter-spacing="6" fill="${ACCENT}">HOOP SNIPER</text>
   <text x="${WIDTH - 60}" y="90" font-size="26" font-weight="700" letter-spacing="3" fill="${TEXT_DIM}" text-anchor="end">${esc(dateLabel)}</text>
 
   <!-- Hero label + headshot -->
@@ -275,7 +275,7 @@ export async function renderGameReelFrame(input: GameReelInput): Promise<Buffer>
   <rect width="${WIDTH}" height="${HEIGHT}" fill="url(#glow)"/>
 
   <rect x="0" y="0" width="${WIDTH}" height="6" fill="${ACCENT}"/>
-  <text x="60" y="90" font-size="38" font-weight="900" letter-spacing="6" fill="${ACCENT}">PROPEDGE</text>
+  <text x="60" y="90" font-size="38" font-weight="900" letter-spacing="6" fill="${ACCENT}">HOOP SNIPER</text>
   <text x="${WIDTH - 60}" y="90" font-size="26" font-weight="700" letter-spacing="3" fill="${TEXT_DIM}" text-anchor="end">${esc(dateLabel)}</text>
 
   <g transform="translate(60 360)">

@@ -49,7 +49,7 @@ export function buildStoryboard(input: {
   now: Date;
   brand?: string;
 }): Storyboard {
-  const brand = input.brand ?? "PROPEDGE";
+  const brand = input.brand ?? "HOOP SNIPER";
   const dateLabel = new Intl.DateTimeFormat("en-US", {
     timeZone: "America/Chicago",
     weekday: "short",

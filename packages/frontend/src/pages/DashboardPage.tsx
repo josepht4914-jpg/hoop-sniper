@@ -100,7 +100,7 @@ export function DashboardPage() {
     <div className="dash">
       <DocumentHead
         title="Tonight's Best Bets"
-        description="Today's top NBA player prop edges from the PropEdge model."
+        description="Today's top NBA player prop edges from the Hoop Sniper model."
         canonical="/dashboard"
       />
 

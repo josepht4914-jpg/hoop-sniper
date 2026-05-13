@@ -68,10 +68,10 @@ export async function encodeReelMp4(opts: EncodeReelOptions): Promise<EncodeReel
   // (cron + admin trigger).
   const suffix = randomBytes(6).toString("hex");
   const tmp = tmpdir();
-  const pngPath = path.join(tmp, `propedge-reel-${suffix}.png`);
+  const pngPath = path.join(tmp, `hoopsniper-reel-${suffix}.png`);
   const mp4Path = path.join(
     tmp,
-    `${opts.filenamePrefix ?? "propedge-reel"}-${suffix}.mp4`,
+    `${opts.filenamePrefix ?? "hoopsniper-reel"}-${suffix}.mp4`,
   );
   await fs.writeFile(pngPath, opts.pngBuffer);
 
@@ -186,13 +186,13 @@ export async function encodeMultiSceneMp4(
   // Write each PNG to disk so ffmpeg can read it.
   const pngPaths: string[] = [];
   for (let i = 0; i < opts.scenes.length; i++) {
-    const p = path.join(tmp, `propedge-scene-${runId}-${i}.png`);
+    const p = path.join(tmp, `hoopsniper-scene-${runId}-${i}.png`);
     await fs.writeFile(p, opts.scenes[i].png);
     pngPaths.push(p);
   }
   const mp4Path = path.join(
     tmp,
-    `${opts.filenamePrefix ?? "propedge-reel"}-${runId}.mp4`,
+    `${opts.filenamePrefix ?? "hoopsniper-reel"}-${runId}.mp4`,
   );
 
   // Build the ffmpeg args. For each scene, we need:

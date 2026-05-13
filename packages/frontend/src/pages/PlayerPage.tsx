@@ -236,7 +236,7 @@ export function PlayerPage() {
     seasonPpg != null && seasonRpg != null && seasonApg != null
       ? ` Season averages: ${seasonPpg.toFixed(1)} PPG, ${seasonRpg.toFixed(1)} RPG, ${seasonApg.toFixed(1)} APG over ${gp} games.`
       : "";
-  const seoDescription = `${playerName} — ${teamLine}.${statLine} PropEdge tracks shooting splits, shot chart, recent game logs, and on-off impact for every NBA player.`;
+  const seoDescription = `${playerName} — ${teamLine}.${statLine} Hoop Sniper tracks shooting splits, shot chart, recent game logs, and on-off impact for every NBA player.`;
 
   // Schema.org Person JSON-LD. Lets Google build a rich knowledge-
   // panel-style result for "<player name> stats" queries — pulling
@@ -332,8 +332,8 @@ export function PlayerPage() {
         </Link>
         <ShareButton
           text={seoDescription}
-          url={`https://propedge.app/players/${player.id}`}
-          title={`${playerName} — PropEdge`}
+          url={`https://hoopsniper.app/players/${player.id}`}
+          title={`${playerName} — Hoop Sniper`}
           tColor={tColor}
         />
       </div>

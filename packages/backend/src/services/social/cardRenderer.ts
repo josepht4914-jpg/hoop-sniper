@@ -58,14 +58,14 @@ const UNDER_RED = "#ff6b6b";
 // landing page, and store badges.
 const LOGO_DATA_URL: string = (() => {
   try {
-    const buf = readFileSync(path.join(__dirname, "assets", "propedge-logo.png"));
+    const buf = readFileSync(path.join(__dirname, "assets", "hoopsniper-logo.png"));
     return `data:image/png;base64,${buf.toString("base64")}`;
   } catch (err) {
     // Don't crash module load if the asset's missing — fall back to an
     // empty string and the SVG will render a placeholder rect in its
     // place. Logged so the missing-asset case is visible in deploys.
     // eslint-disable-next-line no-console
-    console.warn("[cardRenderer] propedge-logo.png missing:", (err as Error).message);
+    console.warn("[cardRenderer] hoopsniper-logo.png missing:", (err as Error).message);
     return "";
   }
 })();
@@ -135,7 +135,7 @@ function buildSvg(pick: SelectedPick, headshotDataUrl: string | null): string {
   <!-- Top accent bar -->
   <rect x="0" y="0" width="${WIDTH}" height="6" fill="url(#accentGrad)"/>
 
-  <!-- Header band: PropEdge logo (real PNG app-icon, bar-chart in navy
+  <!-- Header band: Hoop Sniper logo (real PNG app-icon, bar-chart in navy
        badge) + wordmark on the left, matchup + tip-time on the right.
        Logo is inlined via base64 so the render is self-contained. The
        previous hand-drawn chevron-piercing-line mark didn't match the
@@ -143,7 +143,7 @@ function buildSvg(pick: SelectedPick, headshotDataUrl: string | null): string {
   ${LOGO_DATA_URL
     ? `<image href="${LOGO_DATA_URL}" x="60" y="32" width="48" height="48" preserveAspectRatio="xMidYMid meet"/>`
     : `<rect x="60" y="32" width="48" height="48" rx="10" fill="${BORDER}"/>`}
-  <text x="120" y="62" font-family="Inter, Arial, sans-serif" font-size="24" font-weight="800" fill="${TEXT}" letter-spacing="1">PROPEDGE</text>
+  <text x="120" y="62" font-family="Inter, Arial, sans-serif" font-size="24" font-weight="800" fill="${TEXT}" letter-spacing="1">HOOP SNIPER</text>
   <text x="${WIDTH - 60}" y="62" font-family="Inter, Arial, sans-serif" font-size="20" font-weight="500" fill="${TEXT_DIM}" text-anchor="end">${escapeText(pick.matchup)} · ${escapeText(formatTipTime(pick.gameDate))}</text>
 
   <!-- Player headshot ring -->
