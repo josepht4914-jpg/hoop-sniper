@@ -6,7 +6,10 @@
 # trip on, so the workflow is much simpler than the PS1.
 #
 # Required secrets / variables (set in Settings → Secrets and variables → Actions):
-#   AZURE_WEBAPP_NAME           (variable) — App Service name, e.g. "propedge-backend"
+#   AZURE_WEBAPP_NAME           (variable) — Azure App Service name
+#                                            (e.g. "propedge-api-k9p03" — the
+#                                            Azure resource name; unaffected
+#                                            by the GitHub repo rename)
 #   AZURE_WEBAPP_PUBLISH_PROFILE (secret)  — full XML from Azure portal
 #                                            "Get publish profile" button
 #
@@ -17,7 +20,7 @@
 #   4. GitHub → Settings → Secrets and variables → Actions → New secret
 #      name = AZURE_WEBAPP_PUBLISH_PROFILE, value = paste the XML
 #   5. Variables tab → New variable
-#      name = AZURE_WEBAPP_NAME, value = your app's name (e.g. propedge-backend)
+#      name = AZURE_WEBAPP_NAME, value = your app's name
 #
 # To rotate the credential later: regenerate publish profile in Azure portal,
 # update the GitHub secret, redeploy.
