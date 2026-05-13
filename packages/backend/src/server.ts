@@ -74,21 +74,22 @@ export function buildServer(): FastifyInstance {
   const allowedOrigin = process.env.FRONTEND_URL;
   // Rebrand-transition allowlist (May 2026): accept BOTH the legacy
   // propedge-* origins AND the new hoopsniper-* origins. The deployed
-  // Vercel project is still named "propedge-frontend" and the live
-  // apex domain is still propedge.app — renaming either requires
-  // manual user action (domain registration + Vercel project rename).
-  // Once the migration completes, the LEGACY_* entries below can be
-  // dropped in a follow-up commit.
+  // Vercel project's bare hostname is `hoopsniper.vercel.app`; preview
+  // deploys are `hoopsniper-<hash>.vercel.app`. The legacy
+  // propedge-frontend.* entries cover any still-warm preview links
+  // from the pre-rename period. Once the migration completes, the
+  // LEGACY_* entries below can be dropped in a follow-up commit.
   const LEGACY_FRONTEND_URLS = new Set([
     "https://propedge.app",
     "https://www.propedge.app",
   ]);
   const LEGACY_VERCEL_HOSTS = new Set([
     "propedge-frontend.vercel.app",
+    "propedge.vercel.app",
   ]);
-  const LEGACY_VERCEL_PREFIX = "propedge-frontend-";
-  const NEW_VERCEL_HOST = "hoopsniper-frontend.vercel.app";
-  const NEW_VERCEL_PREFIX = "hoopsniper-frontend-";
+  const LEGACY_VERCEL_PREFIXES = ["propedge-frontend-", "propedge-"];
+  const NEW_VERCEL_HOST = "hoopsniper.vercel.app";
+  const NEW_VERCEL_PREFIX = "hoopsniper-";
 
   app.register(cors, {
     origin:
@@ -110,7 +111,9 @@ export function buildServer(): FastifyInstance {
               if (LEGACY_VERCEL_HOSTS.has(url.hostname)) return cb(null, true);
               if (url.hostname.endsWith(".vercel.app")) {
                 if (url.hostname.startsWith(NEW_VERCEL_PREFIX)) return cb(null, true);
-                if (url.hostname.startsWith(LEGACY_VERCEL_PREFIX)) return cb(null, true);
+                for (const prefix of LEGACY_VERCEL_PREFIXES) {
+                  if (url.hostname.startsWith(prefix)) return cb(null, true);
+                }
               }
             } catch { /* fall through */ }
             return cb(new Error("CORS: origin not allowed"), false);
