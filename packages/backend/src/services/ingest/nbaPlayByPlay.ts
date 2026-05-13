@@ -117,10 +117,15 @@ export async function ingestGamePlayByPlay(
   // the user's missing-shot games were stuck on this single bug.
   const nbaGameId = game.externalId.replace(/^(nbagame_|nba_)/, "");
 
+  // Same browser-impersonation headers as nbaStats.ts — NBA's CDN
+  // started 403-ing the bot-shaped UAs in May 2026.
   const res = await fetchImpl(PBP_URL(nbaGameId), {
     headers: {
-      "User-Agent": "Mozilla/5.0 (compatible; LFG-Analytics/0.1)",
+      "User-Agent":
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
       Accept: "application/json",
+      Referer: "https://www.nba.com/",
+      Origin: "https://www.nba.com",
     },
   });
   if (!res.ok) {
