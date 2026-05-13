@@ -3,15 +3,15 @@
   "rewrites": [
     {
       "source": "/sitemap.xml",
-      "destination": "https://api.hoopsniper.app/sitemap.xml"
+      "destination": "https://propedge-api-k9p03.azurewebsites.net/sitemap.xml"
     },
     {
       "source": "/robots.txt",
-      "destination": "https://api.hoopsniper.app/robots.txt"
+      "destination": "https://propedge-api-k9p03.azurewebsites.net/robots.txt"
     },
     {
       "source": "/feed.xml",
-      "destination": "https://api.hoopsniper.app/feed.xml"
+      "destination": "https://propedge-api-k9p03.azurewebsites.net/feed.xml"
     },
     {
       "source": "/((?!assets/|favicon\\.|robots\\.txt|sitemap\\.xml|feed\\.xml).*)",
