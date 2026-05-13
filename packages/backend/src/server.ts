@@ -72,6 +72,24 @@ export function buildServer(): FastifyInstance {
   // FRONTEND_URL was missing — accepting any origin with credentials
   // is a credential-stuffing entry point.
   const allowedOrigin = process.env.FRONTEND_URL;
+  // Rebrand-transition allowlist (May 2026): accept BOTH the legacy
+  // propedge-* origins AND the new hoopsniper-* origins. The deployed
+  // Vercel project is still named "propedge-frontend" and the live
+  // apex domain is still propedge.app — renaming either requires
+  // manual user action (domain registration + Vercel project rename).
+  // Once the migration completes, the LEGACY_* entries below can be
+  // dropped in a follow-up commit.
+  const LEGACY_FRONTEND_URLS = new Set([
+    "https://propedge.app",
+    "https://www.propedge.app",
+  ]);
+  const LEGACY_VERCEL_HOSTS = new Set([
+    "propedge-frontend.vercel.app",
+  ]);
+  const LEGACY_VERCEL_PREFIX = "propedge-frontend-";
+  const NEW_VERCEL_HOST = "hoopsniper-frontend.vercel.app";
+  const NEW_VERCEL_PREFIX = "hoopsniper-frontend-";
+
   app.register(cors, {
     origin:
       process.env.NODE_ENV === "production" && allowedOrigin
@@ -80,15 +98,19 @@ export function buildServer(): FastifyInstance {
             if (!origin) return cb(null, true);
             // Exact match for the configured frontend URL.
             if (origin === allowedOrigin) return cb(null, true);
-            // Vercel preview deployments: hoopsniper-frontend-<hash>-<scope>.vercel.app
-            // We accept any subdomain of vercel.app whose hostname starts
-            // with "hoopsniper-frontend-". Tightens to project-only.
+            // Legacy propedge.app apex — kept during rebrand transition
+            // so the still-live propedge.app frontend can talk to the
+            // backend after FRONTEND_URL gets flipped to hoopsniper.app.
+            if (LEGACY_FRONTEND_URLS.has(origin)) return cb(null, true);
+            // Vercel preview deployments. Accept both project prefixes
+            // during the rebrand transition.
             try {
               const url = new URL(origin);
-              if (url.hostname === "hoopsniper-frontend.vercel.app") return cb(null, true);
-              if (url.hostname.endsWith(".vercel.app") &&
-                  url.hostname.startsWith("hoopsniper-frontend-")) {
-                return cb(null, true);
+              if (url.hostname === NEW_VERCEL_HOST) return cb(null, true);
+              if (LEGACY_VERCEL_HOSTS.has(url.hostname)) return cb(null, true);
+              if (url.hostname.endsWith(".vercel.app")) {
+                if (url.hostname.startsWith(NEW_VERCEL_PREFIX)) return cb(null, true);
+                if (url.hostname.startsWith(LEGACY_VERCEL_PREFIX)) return cb(null, true);
               }
             } catch { /* fall through */ }
             return cb(new Error("CORS: origin not allowed"), false);
