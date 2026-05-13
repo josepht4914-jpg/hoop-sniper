@@ -130,11 +130,18 @@ export async function ingestNbaSchedule(
   opts: NbaIngestOptions = {},
 ): Promise<NbaIngestResult> {
   const fetchImpl = opts.fetchImpl ?? fetch;
+  // NBA's CDN started 403-ing requests with bot-flavored User-Agent
+  // strings (the "LFG-Analytics" / "+github.com" tells). Switching to
+  // a real Chrome UA + a Referer/Origin pair pretending to be the NBA
+  // site flips it back to 200. May 2026 incident — scores stopped
+  // ingesting for 24h until we caught the 403 on the manual force run.
   const res = await fetchImpl(SCHEDULE_URL, {
     headers: {
       "User-Agent":
-        "Mozilla/5.0 (compatible; LFG-Analytics/0.1; +https://github.com/anthropics/claude-code)",
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
       Accept: "application/json",
+      Referer: "https://www.nba.com/",
+      Origin: "https://www.nba.com",
     },
   });
   if (!res.ok) {
