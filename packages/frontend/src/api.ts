@@ -729,6 +729,17 @@ export function fetchTeamForm(teamId: string, refresh = false) {
 // (Markets / Drift / Bot endpoints removed — predictions-only product.)
 
 // --- Upcoming Games ---
+export interface SeriesContext {
+  // 1-indexed position of this game within the playoff series.
+  gameNumber: number;
+  homeWins: number;
+  awayWins: number;
+  leaderAbbr: string | null;
+  // "CLE LEADS 3-2" / "TIED 2-2" / "" (Game 1, no prior). Caller
+  // typically pairs with "GAME N" for the full chip.
+  description: string;
+}
+
 export interface UpcomingGame {
   id: string;
   date: string;
@@ -741,6 +752,10 @@ export interface UpcomingGame {
   mismatchScoreHome: number | null;
   mismatchScoreAway: number | null;
   summaryPreview?: string;
+  // Present only for playoff games. Null for regular-season games and
+  // for playoff games where the team-pair has no recent H2H history
+  // in the DB.
+  series?: SeriesContext | null;
 }
 export function fetchUpcomingGames(limit = 20) {
   return request<{ data: UpcomingGame[] }>(`/games/upcoming?limit=${limit}`);

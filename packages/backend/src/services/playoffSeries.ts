@@ -84,3 +84,132 @@ export async function filterClosedPlayoffSeries<
     return true;
   });
 }
+
+// Series-context label for a playoff game. Used by the Upcoming tab to
+// disambiguate consecutive games of the same series (which otherwise
+// render as identical "DET @ CLE · 7:00 PM ET" tiles two nights in a
+// row — users see the matchup, remember last night's result, and assume
+// the page is showing a stale game).
+export interface SeriesContext {
+  // 1-indexed position of this game within the series, computed by
+  // sorting all H2H playoff games between the two teams chronologically.
+  // Includes both played and unplayed games so Game 7 placeholders
+  // numerically follow Game 6 even before either has tipped off.
+  gameNumber: number;
+  // Wins for THIS game's home/away team (within the current series).
+  // These flip when the home/away config swaps between games — what's
+  // reported is consistent with the rendering perspective.
+  homeWins: number;
+  awayWins: number;
+  // Team abbreviation of the series leader, or null when tied.
+  leaderAbbr: string | null;
+  // Short description for the chip: "CLE LEADS 3-2", "TIED 2-2",
+  // or "" before Game 1 has been played. Caller decides whether to
+  // pair with "GAME N" or render standalone.
+  description: string;
+}
+
+export async function computeSeriesContexts<
+  T extends {
+    id: string;
+    homeTeamId: string;
+    awayTeamId: string;
+    externalId: string;
+  } & ({ homeTeam: { id: string; abbreviation: string } } | { homeTeam: { abbreviation: string } }),
+>(prisma: PrismaClient, rows: T[]): Promise<Map<string, SeriesContext>> {
+  const out = new Map<string, SeriesContext>();
+  const playoffRows = rows.filter((r) => isPlayoffGame(r.externalId));
+  if (playoffRows.length === 0) return out;
+
+  // Look up at most 30 days of recent + scheduled H2H games for each
+  // playoff team-pair on the slate. 30 days easily covers a 7-game
+  // first or second-round series; finals can stretch ~14 days.
+  const pairKey = (a: string, b: string): string => (a < b ? `${a}|${b}` : `${b}|${a}`);
+  const teamIds = new Set<string>();
+  for (const r of playoffRows) {
+    teamIds.add(r.homeTeamId);
+    teamIds.add(r.awayTeamId);
+  }
+  const since = new Date(Date.now() - 30 * 86_400_000);
+  const allGames = await prisma.game.findMany({
+    where: {
+      date: { gte: since },
+      homeTeamId: { in: Array.from(teamIds) },
+      awayTeamId: { in: Array.from(teamIds) },
+    },
+    select: {
+      id: true,
+      date: true,
+      externalId: true,
+      homeTeamId: true,
+      awayTeamId: true,
+      homeScore: true,
+      awayScore: true,
+      homeTeam: { select: { abbreviation: true } },
+      awayTeam: { select: { abbreviation: true } },
+    },
+    orderBy: { date: "asc" },
+  });
+
+  // Group by team-pair, playoff games only.
+  const byPair = new Map<string, typeof allGames>();
+  for (const g of allGames) {
+    if (!isPlayoffGame(g.externalId)) continue;
+    const k = pairKey(g.homeTeamId, g.awayTeamId);
+    const arr = byPair.get(k) ?? [];
+    arr.push(g);
+    byPair.set(k, arr);
+  }
+
+  for (const r of playoffRows) {
+    const k = pairKey(r.homeTeamId, r.awayTeamId);
+    const seriesGames = byPair.get(k);
+    if (!seriesGames || seriesGames.length === 0) continue;
+
+    const idx = seriesGames.findIndex((g) => g.id === r.id);
+    if (idx === -1) continue;
+    const gameNumber = idx + 1;
+
+    // Count wins ONLY from games strictly before this one in the
+    // chronological list. The leader/tied label always reflects state
+    // ENTERING this game, never after, so the chip remains correct for
+    // the currently-displayed tile even as later games finalize.
+    let homeWins = 0;
+    let awayWins = 0;
+    for (let i = 0; i < idx; i++) {
+      const sg = seriesGames[i];
+      if (sg.homeScore == null || sg.awayScore == null) continue;
+      const winnerId = sg.homeScore > sg.awayScore ? sg.homeTeamId : sg.awayTeamId;
+      if (winnerId === r.homeTeamId) homeWins++;
+      else if (winnerId === r.awayTeamId) awayWins++;
+    }
+
+    let leaderAbbr: string | null = null;
+    let description = "";
+    // We need the abbreviations for description text — pull from the
+    // joined teams if present, fall back to empty string (caller can
+    // also include abbreviations on `r` and we'd read from there).
+    const homeAbbr =
+      ("homeTeam" in r && r.homeTeam && typeof r.homeTeam.abbreviation === "string"
+        ? r.homeTeam.abbreviation
+        : seriesGames[idx]?.homeTeam?.abbreviation) ?? "";
+    const awayAbbr =
+      seriesGames[idx]?.awayTeam?.abbreviation ?? "";
+
+    if (homeWins > awayWins) {
+      leaderAbbr = homeAbbr;
+      description = `${homeAbbr} LEADS ${homeWins}-${awayWins}`;
+    } else if (awayWins > homeWins) {
+      leaderAbbr = awayAbbr;
+      description = `${awayAbbr} LEADS ${awayWins}-${homeWins}`;
+    } else if (homeWins > 0) {
+      description = `TIED ${homeWins}-${awayWins}`;
+    }
+    // If homeWins === 0 and awayWins === 0, description stays "" —
+    // it's Game 1, no series context to report yet.
+
+    out.set(r.id, { gameNumber, homeWins, awayWins, leaderAbbr, description });
+  }
+
+  return out;
+}
