@@ -477,6 +477,14 @@ function GameCardTile({ game: g }: { game: UpcomingGame }) {
 
       {/* Teams */}
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        {/* Marker convention (NBA-standard "AWAY @ HOME"):
+            - Away team has no marker (it's the visitor — its identity
+              isn't tied to the location)
+            - Home team gets the "@" prefix, indicating the game is AT
+              that team's arena.
+            Previously this was inverted (marker="@" on the away row,
+            "vs" on the home row), which rendered "@ DET" for a game
+            being played at Cleveland — actively misleading. */}
         <TeamRow
           abbreviation={g.awayTeam.abbreviation}
           name={g.awayTeam.name}
@@ -485,7 +493,7 @@ function GameCardTile({ game: g }: { game: UpcomingGame }) {
           isFinal={g.isFinal}
           isWinner={awayWon}
           isLoser={g.isFinal && !awayWon}
-          marker="@"
+          marker=""
         />
         <TeamRow
           abbreviation={g.homeTeam.abbreviation}
@@ -495,7 +503,7 @@ function GameCardTile({ game: g }: { game: UpcomingGame }) {
           isFinal={g.isFinal}
           isWinner={homeWon}
           isLoser={g.isFinal && !homeWon}
-          marker="vs"
+          marker="@"
         />
       </div>
 
