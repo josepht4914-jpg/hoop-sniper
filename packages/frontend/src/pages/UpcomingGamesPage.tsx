@@ -321,13 +321,37 @@ function GameCardTile({ game: g }: { game: UpcomingGame }) {
   const homeWon = g.isFinal && (g.homeScore ?? 0) > (g.awayScore ?? 0);
   const awayColor = teamColor(g.awayTeam.abbreviation);
   const homeColor = teamColor(g.homeTeam.abbreviation);
-  // No `timeZone` override — let the browser render in the user's local
-  // zone (timeZoneName: "short" surfaces ET/CT/PT so it's unambiguous).
-  // Previously hardcoded to America/Chicago, which displayed a PT user's
-  // 7:00 PM PT tipoff as "9:00 PM CT" — actively misleading.
+  // Tip-time label. When the game is NOT happening today (in the user's
+  // local timezone), prefix the time with a day-of-week or "TOMORROW"
+  // marker. This fixes the playoff-series confusion where users see
+  // e.g. DET @ CLE on the Upcoming tab the day after the same teams
+  // played the previous game in the series, and assume "didn't this
+  // already happen?" — the fix is to make the date prominent enough
+  // that they recognize it's a different game on a different night.
+  // timeZoneName: "short" surfaces ET/CT/PT so the hour is unambiguous.
+  const tipTime = new Date(g.date);
+  const now = new Date();
+  const sameDay =
+    tipTime.getFullYear() === now.getFullYear() &&
+    tipTime.getMonth() === now.getMonth() &&
+    tipTime.getDate() === now.getDate();
+  const tomorrow = new Date(now);
+  tomorrow.setDate(now.getDate() + 1);
+  const isTomorrow =
+    tipTime.getFullYear() === tomorrow.getFullYear() &&
+    tipTime.getMonth() === tomorrow.getMonth() &&
+    tipTime.getDate() === tomorrow.getDate();
+  const dayPrefix = sameDay
+    ? ""
+    : isTomorrow
+      ? "TOMORROW · "
+      : tipTime
+          .toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })
+          .toUpperCase() + " · ";
   const finalLabel = g.isFinal
     ? "FINAL"
-    : new Date(g.date).toLocaleTimeString("en-US", {
+    : dayPrefix +
+      tipTime.toLocaleTimeString("en-US", {
         hour: "numeric",
         minute: "2-digit",
         timeZoneName: "short",
