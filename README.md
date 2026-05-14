@@ -1,6 +1,20 @@
-# LFG Basketball Analytics
+# Hoop Sniper
 
-A full-stack TypeScript monorepo for basketball shot chart visualization, matchup statistics, probabilistic performance estimation, and a **prediction-market intelligence layer** (Kalshi + Polymarket drift detection, Smart-ELO, recent-form engine, matchup analyzer, and a rule-based bot with paper/live trading).
+[![hoopsniper.vercel.app](https://img.shields.io/badge/live-hoopsniper.vercel.app-22d3ee)](https://hoopsniper.vercel.app)
+
+A full-stack TypeScript monorepo for **NBA player-prop analytics**: a calibrated
+projection model emitting 30+ factor signals per pick, curated daily Best Bets,
+matchup explorer, ELO ratings, and an automated social pipeline that cross-posts
+to X, Bluesky, Reddit, YouTube Shorts, and Instagram.
+
+Solo end-to-end: data ingestion → projection model → Stripe-subscribed Vite/React
+frontend → cross-posted social automation.
+
+```
+packages/backend     Fastify + Prisma + Postgres   211 .ts files
+packages/frontend    Vite + React + D3              31 .ts/.tsx files
+Total                                            ~79k LOC
+```
 
 ## Quick Start
 
@@ -9,16 +23,12 @@ A full-stack TypeScript monorepo for basketball shot chart visualization, matchu
 - PostgreSQL 16+ (or Docker)
 - npm 9+
 
-### Option A: Docker (recommended)
+### Option A: Docker (recommended for first run)
 
 ```bash
-# Start all services
 docker compose up -d
-
-# Seed the database
 docker compose exec backend npx tsx src/scripts/seed.ts
 
-# Open the app
 # Frontend: http://localhost:5173
 # Backend API: http://localhost:3001/api/health
 ```
@@ -29,19 +39,19 @@ docker compose exec backend npx tsx src/scripts/seed.ts
 # 1. Install dependencies
 npm install
 
-# 2. Set up environment
+# 2. Configure environment
 cp .env.example .env
-# Edit .env with your PostgreSQL connection string
+# Edit .env — at minimum set DATABASE_URL pointing at a local or hosted Postgres.
 
 # 3. Generate Prisma client and push schema
 cd packages/backend
 npx prisma generate
 npx prisma db push
 
-# 4. Seed sample data
+# 4. (Optional) Seed sample teams/players/games
 npm run seed
 
-# 5. Start dev servers (from root)
+# 5. Start dev servers from repo root
 cd ../..
 npm run dev
 # Backend: http://localhost:3001
@@ -53,116 +63,183 @@ npm run dev
 ```
 lfg/
 ├── packages/
-│   ├── backend/          # Fastify + Prisma + PostgreSQL
+│   ├── backend/                       # Fastify + Prisma + Postgres
 │   │   ├── src/
-│   │   │   ├── adapters/     # Pluggable data ingestion adapters
-│   │   │   ├── middleware/   # JWT auth
-│   │   │   ├── routes/       # API endpoints
+│   │   │   ├── routes/                # 15 API endpoints (see table below)
 │   │   │   ├── services/
-│   │   │   │   └── analytics/  # Core analytics modules
-│   │   │   └── scripts/      # Seed script
-│   │   ├── prisma/           # Schema and migrations
-│   │   └── tests/
-│   └── frontend/         # React + Vite + D3
+│   │   │   │   ├── analytics/         # Projection model, ELO, calibration
+│   │   │   │   ├── bestBets/          # Daily Best Bets curation + snapshot
+│   │   │   │   ├── consensus/         # Expert article scrapers (Covers,
+│   │   │   │   │                      # Reddit, BettingPros, etc.)
+│   │   │   │   ├── ingest/            # 13 NBA / sportsbook / social adapters
+│   │   │   │   ├── lines/             # Underdog, OddsAPI line ingestion
+│   │   │   │   ├── auth/              # Clerk JWT verification
+│   │   │   │   ├── billing/           # Stripe Checkout + Portal
+│   │   │   │   ├── email/             # Resend daily-digest mailer
+│   │   │   │   └── social/            # Card / reel / slide renderers +
+│   │   │   │                          # X, Bluesky, Reddit, YouTube, IG
+│   │   │   ├── scripts/               # One-shot helpers (logo gen, manual ingest)
+│   │   │   └── scheduler.ts           # Cron loops (scores, calibration, social)
+│   │   └── prisma/                    # 37 models, 97 indexes
+│   └── frontend/                      # Vite + React + D3
+│       ├── public/                    # Hoop Sniper brand assets (target logo)
 │       └── src/
-│           ├── components/   # ShotChart (D3/SVG)
-│           └── pages/        # Player, Matchup, Estimator, Admin
-├── seed/                 # Sample CSV/JSON data
-├── docs/                 # Ingestion, analytics, compliance docs
+│           ├── components/            # ShotChart, Logo, PlayerStatChart, etc.
+│           ├── lib/                   # betDisplay, analytics
+│           ├── hooks/                 # useTheme, useIsAdmin
+│           └── pages/                 # Landing, Dashboard, BestBets, Players,
+│                                      # Player, Matchup, ELO, Admin, Onboarding
+├── docs/                              # Ingestion, analytics, compliance
 └── docker-compose.yml
 ```
 
 ## API Endpoints
 
+Public (unauthenticated):
+
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/api/health` | Health check |
+| GET | `/api/games/upcoming` | Today's slate with matchup-analysis status |
+| GET | `/api/feed.xml` | Atom feed of today's Best Bets |
+| GET | `/api/sitemap.xml` | Sitemap |
+| POST | `/api/subscribers/identify` | Track returning visitors (rate-limited) |
+| POST | `/api/feedback` | In-app feedback widget submissions |
+
+Subscription-gated (Clerk JWT + active Stripe sub):
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/api/games/best-bets` | Curated top picks (snapshot-cached daily) |
+| GET | `/api/games/:id/matchup` | Full per-game projection: shot tendencies, factor stack, Claude writeup |
+| GET | `/api/games/:id/lines` | Live sportsbook lines (Underdog, OddsAPI) |
+| GET | `/api/games/calibration` | Rolling model accuracy (Brier, MAE, win-rate) |
+| GET | `/api/games/source-accuracy` | Per-expert-source hit-rate leaderboard |
 | GET | `/api/players` | Paginated player list |
-| GET | `/api/players/:id` | Player profile + season totals |
-| GET | `/api/players/:id/shotchart` | Aggregated shot bins (hex or zone) |
-| GET | `/api/players/:id/onoff` | On/off plus-minus metrics |
-| GET | `/api/analytics/wowy` | WOWY comparison for two players |
-| GET | `/api/matchups` | Head-to-head matchup aggregates |
+| GET | `/api/players/:id` | Player profile + season stats |
+| GET | `/api/players/:id/shotchart` | Shot bins (hex or zone) |
+| GET | `/api/players/:id/onoff` | On/off plus-minus |
+| GET | `/api/players/:id/recent-games` | Last-N stat lines for the in-app chart |
+| GET | `/api/elo` | Current ELO ratings (with last-5 trend) |
+| GET | `/api/elo/:teamId/history` | Per-game ELO history |
+| GET | `/api/form/:teamId` | Recent-form summary with Claude writeup |
 | POST | `/api/analytics/estimate` | Probability/EV estimator |
-| POST | `/api/ingest` | Upload CSV/JSON (admin, JWT required) |
-| POST | `/api/admin/login` | Get admin JWT token |
-| GET/POST/PUT/DELETE | `/api/admin/*` | CRUD endpoints (JWT required) |
-| GET | `/api/elo` | Current ELO ratings for all teams (with trend5) |
-| GET | `/api/elo/:teamId/history` | Per-game ELO history for one team |
-| POST | `/api/elo/backfill` | Rebuild ELO from completed games |
-| GET | `/api/form/:teamId` | Recent-form summary (last 10–15 games, Claude writeup) |
-| GET | `/api/markets/contracts` | Kalshi + Polymarket contracts with latest prices |
-| GET | `/api/markets/drift` | Drift signals (buy / sell / pass + Claude writeup) |
-| POST | `/api/markets/poll` | Trigger a market poll immediately |
-| POST | `/api/markets/drift/run` | Recompute drift signals against current snapshots |
-| GET | `/api/games/upcoming` | Upcoming games with matchup-analysis availability |
-| GET | `/api/games/:id/matchup` | Shot-zone tendencies, mismatch scores, Claude summary |
-| GET | `/api/bot/mode` | Reports current trading mode (paper/live) |
-| GET/POST/DELETE | `/api/bot/rules` | Create / list / cancel bot rules |
-| POST | `/api/bot/evaluate` | Run one pass of the bot evaluator |
-| GET | `/api/bot/orders` | Order log (paper fills + live executions) |
+| POST | `/api/analytics/wowy` | With-or-without-you teammate analysis |
+| POST | `/api/picks/analysis` | Long-form AI analysis for a pick (cached) |
 
-## Prediction-Market Features
+Billing:
 
-Five new modules extend the analytics stack with a full market-intelligence pipeline. They live alongside the existing player/matchup code and share the same database.
+| Method | Path | Description |
+|--------|------|-------------|
+| POST | `/api/billing/checkout` | Stripe Checkout session (monthly or yearly) |
+| POST | `/api/billing/portal` | Stripe Customer Portal session |
+| GET | `/api/billing/subscription` | Current sub status |
+| POST | `/api/billing/webhook` | Stripe event webhook |
 
-### 1. Market Drift Detector (Kalshi + Polymarket)
-Every poll interval, `services/markets/poller.ts` upserts contracts from Kalshi (`KALSHI_NBA_SERIES`) and Polymarket (Gamma + CLOB). The **first** snapshot for each contract is pinned as `openingYesPrice` — no paid historical backfill needed. `services/markets/drift.ts` compares current price vs. opening and vs. an ELO-implied fair value, flags `buy` / `sell` / `pass`, and asks Claude Opus 4.7 to write a 3–5-sentence rationale. The frontend's **Drift** tab shows the feed with signal pills.
+Admin (allowlisted email + Clerk JWT):
 
-### 2. Smart-ELO
-`services/analytics/elo.ts` is a pure module (unit-tested in `tests/analytics/elo.test.ts`). K = 20, HCA = 100, 538-style MoV multiplier, between-season regression to mean 1505 with factor 0.75. `eloEngine.runEloBackfill` iterates games chronologically and is idempotent via `@@unique([teamId, gameId])`. Drift detection reads `eloFairProbability` when both teams in a contract are known.
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/api/admin/results/*` | Reconciled pick history, per-day accuracy |
+| POST | `/api/admin/results/refresh` | Manual box-score pull from NBA.com |
+| POST | `/api/admin/expert-consensus/refresh` | Manual expert-scrape trigger |
+| GET/POST | `/api/admin/reddit-drafts/*` | Reddit post draft inbox |
+| GET/POST | `/api/admin/social-posts/*` | A/B variant tracking + manual fire |
+| POST | `/api/admin/digest/send` | Force-send the daily digest email |
+| POST | `/api/admin/social-fire-now` | Force-run the full social pipeline |
+| GET/POST | `/api/admin/feedback/*` | Feedback inbox management |
 
-### 3. Matchup Analyzer
-`services/analytics/matchupAnalyzer.ts` aggregates **offensive** zone tendencies from each team's shots and **defensive** tendencies from the zones their opponents scored on. Mismatch score = `offense.share × defense.ePts` per zone. Claude produces a plain-English breakdown. Results are cached in `MatchupAnalysis` and served from `GET /api/games/:id/matchup` (add `?refresh=1` to regenerate).
+## Core Features
 
-### 4. Recent-Form Engine
-`services/analytics/form.ts` weights the last 10–15 games with exponential decay (`0.5^(1/halfLife)`), adjusts for opponent ELO, tags patterns (`weak_schedule_inflation`, `trending_down`, `dominating`, etc.), pulls injuries from the last 7 days, and asks Claude to summarize.
+### Calibrated Projection Model
+`services/analytics/matchupAnalyzer.ts` is the engine. Per game it emits player
+projections with a stack of named factors (pace, B2B, rest diff, opponent
+defensive zone, teammate-out effects, recent-form delta, etc.) — each with a
+predicted delta. `services/analytics/playerPropCalibration.ts` reconciles
+predictions against actual stat lines after every game and Bayesian-shrinks
+per-factor scale corrections (per-player → per-archetype → per-stat-global
+fallback chain). Factors that consistently miss shrink toward `scale = 0`;
+real signal accumulates `scale > 1` over hundreds of reconciled picks.
 
-### 5. Bot Layer (paper → live)
-`services/bot/botEngine.ts` evaluates every active rule against the latest snapshot. Triggers: `buy_limit` (price ≤ target), `stop_loss` (≤ target), `take_profit` (≥ target). It checks the Kalshi orderbook for real liquidity before filling. In `TRADING_MODE=paper` it records simulated fills; in `live` it signs orders with `KALSHI_PRIVATE_KEY_PEM` (RSA-PSS-SHA256) and posts to Kalshi's production API. Polymarket is explicitly **read-only**.
+### Best Bets Curation
+`services/bestBets/computeBestBets.ts` curates the daily slate down to picks
+where (a) the model edge clears a stat-specific threshold and (b) at least one
+independent confirmation source (sharp line movement OR ≥2 expert articles)
+agrees. The 2pm CT scheduler snapshots the curated list into
+`daily_best_bet_snapshots` so repeated requests in the same Central-time day
+return identical picks (no inter-request drift).
 
-### Dashboard & Pages
-- `/` — combined dashboard (drift feed, ELO leaders, upcoming games, bot activity)
-- `/drift` — full drift feed with BUY/SELL/PASS filter
-- `/elo` — full rankings with trend arrows; click a row for per-game history
-- `/upcoming` → `/games/:id` — matchup analyzer with tendency cards
-- `/bot` — rule creation, live LIVE-mode warning banner, rules table, order log
+### Expert Consensus
+`services/consensus/expertConsensus.ts` scrapes article-form expert picks from
+Covers, Reddit, BettingPros, and a rotating set of other sources, sends them
+through Claude Opus to extract structured picks (player, stat, side, line,
+rationale), and stores them in `expert_picks`. Bayesian-shrunk per-source hit
+rates weight each source's contribution to the Best Bets gate. Sites that
+demonstrate a track record float toward weight 1.5; cold-start sources sit
+at neutral 1.0.
 
-### Scheduler
-`services/scheduler.ts` runs three independent loops (market poll, drift detection, bot evaluation). Each is gated by `{POLL_MARKETS,DRIFT_DETECTION,BOT_EVAL}_INTERVAL_MS` and uses an in-flight flag to prevent overlap. Set `SCHEDULER_ENABLED=false` to run the API with the loops disabled (useful for tests or manual-only workflows).
+### ELO + Recent Form
+`services/analytics/eloEngine.ts` runs a 538-style team ELO (K=20, HCA=100,
+MoV multiplier, between-season regression to 1505 × 0.75). Idempotent backfill
+via `@@unique([teamId, gameId])`. `services/analytics/formEngine.ts` weights
+the last 10–15 games with exponential decay, opponent-ELO-adjusted, and asks
+Claude to summarize.
 
-### Configuration
+### Social Automation
+`services/social/` cross-posts the daily picks to X (multi-tweet thread +
+image), Bluesky (thread + images), Reddit (drafts → manual fire), YouTube
+Shorts (mp4 reel), and Instagram Reels/Carousel (Meta Graph 3-phase async).
+Renderers are pure SVG → PNG via `@resvg/resvg-js` so no headless Chrome on
+the deploy target. Three rotating content archetypes (loud-capper, analytical
+long-form, money-flex) keep the feed varied; A/B variant tracking lives in
+`social_posts` for post-engagement analysis.
+
+### Auto-deploy
+GitHub Actions push on `main` → `prisma db push` against prod Neon →
+typecheck → build → zip → Azure App Service (`propedge-api-k9p03`) with
+a post-deploy `/api/health` check. Frontend deploys via Vercel webhook.
+`.github/workflows/deploy-backend.yml` documents the full path including
+the Prisma-client copy step that handles npm-workspace hoisting.
+
+## Configuration
 
 Copy `.env.example` → `.env` and fill in:
 
-- `ANTHROPIC_API_KEY` — required for drift writeups, matchup summaries, form notes. The client falls back from `claude-opus-4-7` to `claude-sonnet-4-6` on error.
-- `KALSHI_API_KEY_ID` + `KALSHI_PRIVATE_KEY_PEM` — **only needed when `TRADING_MODE=live`**. Paper mode polls Kalshi without them.
-- `TRADING_MODE=paper` (default) or `live`. Switch at runtime by editing `.env` and restarting the backend.
-- `KALSHI_NBA_SERIES` — comma-separated series tickers to poll (e.g. `KXNBA`).
+Required for any run:
+- `DATABASE_URL` — Postgres connection string
+- `JWT_SECRET` — random 32-byte hex (any cryptographic random will do)
 
-> ⚠️ **Switching to live trading** puts real money at risk. The frontend's `/bot` page shows a red warning banner whenever mode is `live`. Start in paper mode, verify your rules and liquidity behaviour, then flip the flag.
+Required for production:
+- `CLERK_SECRET_KEY` — Clerk JWT verification key
+- `STRIPE_SECRET_KEY` + `STRIPE_PRICE_ID` + `STRIPE_WEBHOOK_SECRET`
+- `FRONTEND_URL` — used for Stripe success/cancel redirects + CORS
+- `RESEND_API_KEY` — daily-digest email sender
 
-## Replacing Sample Data with Real Feeds
-
-1. Implement the `BaseAdapter` interface in `packages/backend/src/adapters/`:
-   ```typescript
-   class MyNbaAdapter extends BaseAdapter {
-     async parseGames(raw: string): Promise<GameRecord[]> { /* map your format */ }
-     async parsePlays(raw: string): Promise<PlayRecord[]> { /* map your format */ }
-     async parseShots(raw: string): Promise<ShotRecord[]> { /* map your format */ }
-   }
-   ```
-2. Register your adapter in `packages/backend/src/routes/ingest.ts`
-3. See `docs/ingestion.md` for the full field specification
+Optional / feature-flagged:
+- `ANTHROPIC_API_KEY` and/or `GEMINI_API_KEY` — pick analysis writeups,
+  matchup summaries, form notes. Falls back from Opus → Sonnet → Gemini.
+- `STRIPE_PRICE_ID_YEARLY` — annual plan ($11.99/mo equivalent, no trial)
+- `ODDS_API_KEY` — adds OddsAPI as a sportsbook line source alongside
+  Underdog
+- `X_*` / `BLUESKY_*` / `REDDIT_*` / `YOUTUBE_*` / `IG_*` — social client
+  credentials. Each platform's posting path is independently gated;
+  missing creds skip just that platform.
 
 ## Testing
 
 ```bash
-# Run all backend tests
+# All backend tests
 npm run test
 
-# Run specific test file
-cd packages/backend && npx jest tests/analytics/onoff.test.ts
+# Specific suite
+cd packages/backend && npx jest tests/analytics/elo.test.ts
+```
+
+Typecheck both packages:
+
+```bash
+cd packages/backend && npx tsc --noEmit
+cd packages/frontend && npx tsc --noEmit
 ```
 
 ## Documentation
@@ -173,4 +250,8 @@ cd packages/backend && npx jest tests/analytics/onoff.test.ts
 
 ## Legal Notice
 
-This software is for **informational and educational purposes only**. Statistical estimates do not constitute financial, legal, or gambling advice. See [`docs/betting_compliance.md`](docs/betting_compliance.md) for full compliance information. Users must verify local laws and obtain necessary licenses before any monetization or betting-related use.
+This software is for **informational and educational purposes only**. Statistical
+estimates do not constitute financial, legal, or gambling advice. See
+[`docs/betting_compliance.md`](docs/betting_compliance.md) for full compliance
+information. Users must verify local laws and obtain necessary licenses before
+any monetization or betting-related use.
