@@ -431,6 +431,50 @@ function GameCardTile({ game: g }: { game: UpcomingGame }) {
         )}
       </div>
 
+      {/* Playoff series context — visible only when backend tagged the
+          game as a playoff and we have H2H state to report. Pairs
+          "GAME 6" (always present) with "CLE LEADS 3-2" (omitted on
+          Game 1). Lets users tell consecutive games of the same
+          series apart without scanning the date. */}
+      {g.series && (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            marginBottom: 10,
+            fontSize: 10.5,
+            fontWeight: 700,
+            letterSpacing: 1.2,
+            textTransform: "uppercase",
+            color: "var(--text-muted)",
+          }}
+        >
+          <span
+            style={{
+              padding: "2px 7px",
+              borderRadius: 4,
+              background: "var(--surface-alt)",
+              border: "1px solid var(--surface-border)",
+              color: "var(--text-secondary)",
+            }}
+          >
+            GAME {g.series.gameNumber}
+          </span>
+          {g.series.description && (
+            <span
+              style={{
+                color: g.series.leaderAbbr
+                  ? teamColor(g.series.leaderAbbr)
+                  : "var(--text-muted)",
+              }}
+            >
+              {g.series.description}
+            </span>
+          )}
+        </div>
+      )}
+
       {/* Teams */}
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         <TeamRow

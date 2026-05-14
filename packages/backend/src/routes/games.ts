@@ -6,7 +6,10 @@ import { fetchUnderdogNba, getLinesForGame } from "../services/lines/sportsbookL
 import { getCalibrationSummary } from "../services/analytics/calibration";
 import { getSourceAccuracy } from "../services/consensus/expertSourceAccuracy";
 import { getOrComputeSnapshot } from "../services/bestBets/bestBetsSnapshot";
-import { filterClosedPlayoffSeries as filterClosedPlayoffSeriesShared } from "../services/playoffSeries";
+import {
+  filterClosedPlayoffSeries as filterClosedPlayoffSeriesShared,
+  computeSeriesContexts,
+} from "../services/playoffSeries";
 import { prewarmGameAnalysisCache } from "./picks";
 
 // In-memory cache for sportsbook lines. OddsAPI's free tier is 500
@@ -263,6 +266,15 @@ export async function gamesRoutes(app: FastifyInstance): Promise<void> {
       // response.
     });
 
+    // Series-context labels for playoff games on the slate. Each tile
+    // gets "GAME 6 · CLE LEADS 3-2"-style context so users can tell
+    // consecutive games of the same series apart at a glance. Pure
+    // function of recent H2H state; cheap (one indexed query for the
+    // playoff teams' last 30 days).
+    const seriesContexts = await computeSeriesContexts(prisma, rows).catch(
+      () => new Map(),
+    );
+
     const payload = {
       data: rows.map((g) => ({
         id: g.id,
@@ -276,6 +288,7 @@ export async function gamesRoutes(app: FastifyInstance): Promise<void> {
         mismatchScoreHome: g.matchupAnalyses[0]?.homeMismatchScore ?? null,
         mismatchScoreAway: g.matchupAnalyses[0]?.awayMismatchScore ?? null,
         summaryPreview: previewFromSummary(g.matchupAnalyses[0]?.summary),
+        series: seriesContexts.get(g.id) ?? null,
       })),
       meta: {
         windowStart: windowStart.toISOString(),
