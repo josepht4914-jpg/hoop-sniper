@@ -2,7 +2,7 @@ import { useEffect, useId, useState } from "react";
 import { Link } from "react-router-dom";
 import { fetchPlayers, Player } from "../api";
 import { nbaHeadshotUrl } from "../components/PlayerAvatar";
-import { teamColor } from "./UpcomingGamesPage";
+import { teamColor } from "../lib/teamColors";
 import { DocumentHead } from "../components/DocumentHead";
 
 export function PlayersPage() {

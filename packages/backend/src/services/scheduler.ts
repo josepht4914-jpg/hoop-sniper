@@ -21,9 +21,6 @@ import { ingestNbaGameOfficials } from "./ingest/nbaGameOfficials";
 import { recomputeTeamScheduleContext } from "./analytics/scheduleContext";
 import { refreshImpactValuesFromBpm } from "./ingest/nbaAdvancedPlayerStats";
 import { ingestNbaRosters } from "./ingest/nbaRosters";
-import { startEmailScheduler } from "./social/emailScheduler";
-import { startBestBetsEmailScheduler } from "./social/bestBetsEmail";
-import { startSlideshowScheduler } from "./social/slideshowScheduler";
 import { startExpertConsensusScheduler } from "./consensus/expertConsensusScheduler";
 import { ingestStatsProjections } from "./ingest/statsProjections";
 
@@ -585,29 +582,6 @@ export function startScheduler(
     const fastH = setInterval(scoreFastPoll, scorePollMs);
     cancels.push(() => clearInterval(fastH));
   }
-
-  // Daily picks email digest — fires once a day at DAILY_DIGEST_HOUR_CT
-  // (default 9 AM Central). Disable with EMAIL_SCHEDULER_ENABLED=false.
-  // Recipient required via DAILY_DIGEST_RECIPIENT.
-  const digest = startEmailScheduler(prisma, logger);
-  cancels.push(digest.cancel);
-
-  // Daily "Top 3 Best Bets" email — fires once a day at 14:00
-  // America/Chicago to a hardcoded recipient. Reuses computeBestBets()
-  // and the existing Resend transport. Disable with
-  // BEST_BETS_EMAIL_ENABLED=false (e.g. in tests / local dev).
-  const bestBets = startBestBetsEmailScheduler(prisma, logger);
-  cancels.push(bestBets.cancel);
-
-  // Educational slideshow auto-fire. Generates a 6-8 slide deck on a
-  // rotating betting-education topic and persists rendered PNGs to the
-  // admin queue for manual TikTok / IG posting (no platform-API write
-  // approvals yet). OFF BY DEFAULT — enable with
-  // SLIDESHOW_SCHEDULER_ENABLED=true once the schema is pushed and the
-  // voice is vetted. Default cadence: Mon/Wed/Fri at 1pm CT
-  // (SLIDESHOW_DAYS_CT + SLIDESHOW_HOUR_CT override).
-  const slideshow = startSlideshowScheduler(prisma, logger);
-  cancels.push(slideshow.cancel);
 
   // Expert-pick consensus auto-refresh — scrapes Reddit / Covers /
   // SportsGambler / FantasyPros / ActionNetwork on a periodic tick,

@@ -19,7 +19,7 @@ import {
   PickExpertEntry,
   PickRelatedExpertEntry,
 } from "../api";
-import { TEAM_COLOR } from "./UpcomingGamesPage";
+import { TEAM_COLOR } from "../lib/teamColors";
 import { DocumentHead } from "../components/DocumentHead";
 import { PlayerStatChartModal } from "../components/PlayerStatChartModal";
 import { ShareButton } from "../components/ShareButton";

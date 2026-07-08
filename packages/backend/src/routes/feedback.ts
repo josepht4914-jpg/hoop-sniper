@@ -1,18 +1,16 @@
 // User-submitted feedback. Public-facing POST so anyone can leave a
-// note (signed-in user, anonymous visitor on the landing page, etc).
-// Auth is best-effort: if a Clerk JWT is present we attach userId +
-// email to the row; otherwise the user supplies email manually in
-// the body. Either path persists the message to the Feedback table
-// for the operator to review on the admin tab.
+// note. The site has no accounts, so the optional email comes from
+// the request body. Messages persist to the Feedback table for the
+// operator to review on the admin tab.
 //
 // Routes:
 //   POST /api/feedback      — public, rate-limited
-//   GET  /api/feedback      — admin-auth (existing /api/admin guard)
-//   POST /api/feedback/:id/resolve — admin-auth, marks handled
+//   GET  /api/feedback      — admin-token gated
+//   POST /api/feedback/:id/resolve — admin-token gated, marks handled
 
 import type { FastifyInstance } from "fastify";
 import prisma from "../db";
-import { isAdminEmail } from "../services/auth/admin";
+import { requireAdminToken } from "../services/auth/adminToken";
 
 interface FeedbackBody {
   category?: string;
@@ -65,23 +63,15 @@ export async function feedbackRoutes(app: FastifyInstance): Promise<void> {
           ? Math.round(body.rating)
           : null;
 
-      // Try to resolve the user from a Clerk JWT, but don't require
-      // it. requireAuth throws on failure; we catch and continue
-      // anonymously.
-      let userId: string | null = null;
+      // No accounts on the free site — submissions are anonymous.
+      // Use the email the user supplied in the body (if any).
+      // Validate loosely — any string with @ and . is fine, we're
+      // not delivering mail to it.
+      const userId: string | null = null;
       let email: string | null = null;
-      try {
-        const user = await req.requireAuth();
-        userId = user.id;
-        email = user.email;
-      } catch {
-        // Anonymous submission. Use the email the user supplied in
-        // the body (if any). Validate loosely — any string with @
-        // and . is fine, we're not delivering mail to it.
-        const supplied = (body.email ?? "").trim().toLowerCase();
-        if (supplied && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(supplied)) {
-          email = supplied.slice(0, 255);
-        }
+      const supplied = (body.email ?? "").trim().toLowerCase();
+      if (supplied && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(supplied)) {
+        email = supplied.slice(0, 255);
       }
 
       // Cap pageUrl + userAgent length so a malicious payload can't
@@ -106,24 +96,12 @@ export async function feedbackRoutes(app: FastifyInstance): Promise<void> {
     },
   );
 
-  // GET /api/feedback — list recent feedback, paginated. Admin-only:
-  // requires Clerk auth AND the authenticated email must be on the
-  // ADMIN_EMAILS allowlist. Regular subscribers cannot read feedback
-  // (which would expose other users' messages — privacy issue).
+  // GET /api/feedback — list recent feedback, paginated. Admin-only
+  // via the x-admin-token header (visitors' messages are private).
   app.get<{ Querystring: { limit?: string; resolved?: string } }>(
     "/",
     async (req, reply) => {
-      let user;
-      try {
-        user = await req.requireAuth();
-      } catch (err) {
-        reply.code(401);
-        return { error: `auth: ${(err as Error).message}` };
-      }
-      if (!isAdminEmail(user.email)) {
-        reply.code(403);
-        return { error: "admin only" };
-      }
+      if (!(await requireAdminToken(req, reply))) return;
       const limit = Math.min(parseInt(req.query.limit ?? "50", 10) || 50, 200);
       // resolved=open shows only unresolved; resolved=all shows all;
       // default = open (the inbox view).
@@ -144,21 +122,11 @@ export async function feedbackRoutes(app: FastifyInstance): Promise<void> {
   );
 
   // POST /api/feedback/:id/resolve — mark a feedback item handled.
-  // Admin-only — same allowlist check as GET /api/feedback.
+  // Admin-only — same token check as GET /api/feedback.
   app.post<{ Params: { id: string }; Body: { note?: string } }>(
     "/:id/resolve",
     async (req, reply) => {
-      let user;
-      try {
-        user = await req.requireAuth();
-      } catch (err) {
-        reply.code(401);
-        return { error: `auth: ${(err as Error).message}` };
-      }
-      if (!isAdminEmail(user.email)) {
-        reply.code(403);
-        return { error: "admin only" };
-      }
+      if (!(await requireAdminToken(req, reply))) return;
       const note = (req.body?.note ?? "").slice(0, 500) || null;
       const row = await prisma.feedback
         .update({

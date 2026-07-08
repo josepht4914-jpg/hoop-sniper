@@ -17,7 +17,7 @@ import {
 } from "../api";
 import { ShotChart } from "../components/ShotChart";
 import { PlayerAvatar, nbaHeadshotUrl } from "../components/PlayerAvatar";
-import { teamColor } from "./UpcomingGamesPage";
+import { teamColor } from "../lib/teamColors";
 import { DocumentHead } from "../components/DocumentHead";
 import { ShareButton } from "../components/ShareButton";
 
