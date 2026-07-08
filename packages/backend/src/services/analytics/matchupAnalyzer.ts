@@ -266,8 +266,8 @@ export async function analyzeMatchup(
   if (!game) throw new Error(`game ${gameId} not found`);
 
   const [homeTendencies, awayTendencies] = await Promise.all([
-    computeTendencies(prisma, game.homeTeamId, game.homeTeam.name),
-    computeTendencies(prisma, game.awayTeamId, game.awayTeam.name),
+    computeTendencies(prisma, game.homeTeamId, game.homeTeam.name, game.date),
+    computeTendencies(prisma, game.awayTeamId, game.awayTeam.name, game.date),
   ]);
 
   const homeVsAwayMismatches = computeMismatches(homeTendencies.offense, awayTendencies.defense);
@@ -2566,14 +2566,26 @@ async function computeTendencies(
   prisma: PrismaClient,
   teamId: string,
   teamName: string,
+  asOf: Date,
   sinceDays = 60,
 ): Promise<TeamTendencies> {
-  const since = new Date();
+  // Window is [asOf − sinceDays, asOf) anchored on the game being
+  // analyzed, and only FINISHED games contribute. The previous version
+  // anchored on wall-clock now() with no upper bound or finished-game
+  // filter, so shots from a game that was IN PROGRESS at analyze time
+  // (and, for regenerated past games, from games played AFTER the
+  // analyzed one) leaked into the zone tendencies — matching every
+  // other loader's asOf discipline in this file.
+  const since = new Date(asOf);
   since.setDate(since.getDate() - sinceDays);
+  const gameWindow = {
+    date: { gte: since, lt: asOf },
+    homeScore: { not: null },
+  };
 
   // Offense: shots WHERE this team attempted them
   const offShots = await prisma.shot.findMany({
-    where: { teamId, game: { date: { gte: since } } },
+    where: { teamId, game: gameWindow },
     select: { shotZone: true, made: true, shotType: true },
   });
   const offense = aggregateByZone(offShots);
@@ -2584,7 +2596,7 @@ async function computeTendencies(
       teamId: { not: teamId },
       game: {
         OR: [{ homeTeamId: teamId }, { awayTeamId: teamId }],
-        date: { gte: since },
+        ...gameWindow,
       },
     },
     select: { shotZone: true, made: true, shotType: true },
@@ -2596,8 +2608,7 @@ async function computeTendencies(
       await prisma.game.findMany({
         where: {
           OR: [{ homeTeamId: teamId }, { awayTeamId: teamId }],
-          date: { gte: since },
-          homeScore: { not: null },
+          ...gameWindow,
         },
         select: { id: true },
       })
@@ -4772,73 +4783,31 @@ function applyContextFactorsToProjections(
     minutesPerGame?: number;
   },
 ): void {
-  // ─── Tier-1 anti-stack helper: undo blowout-favored before minutes ─
-  // The per-stat `Blowout risk (favored)` factor (emitted earlier in
-  // projectPlayerScoring / projectGenericStat) and the minutes-
-  // projection blowout-truncation component below are TWO VIEWS of the
-  // same mechanism — favored starters losing 4Q minutes to rotation
-  // pulls. Both originate from the same projectedAbsMargin signal.
-  // Stacked, they over-apply the effect by ~1 PPG on stars in 20+ pt
-  // projected blowouts. Resolution: when minutes projection is about
-  // to fire with a blowout-truncation component, walk each stat's
-  // existing factors, find the blowout-favored entry, REVERSE its
-  // delta, and remove it from the surfaced list. The minutes layer
-  // then owns the rotation-pull math end-to-end.
-  // We do this BEFORE the minutes projection so the reversal is
-  // visible in mid/low/high before the new factor stacks on top.
-  // Predict in advance whether the minutes-block will actually fire
-  // on the blowout-truncation component. Reversal must be CONDITIONAL
-  // on the minutes-block emitting — otherwise we silently drop the
-  // per-stat blowout-favored penalty without replacing it (regression
-  // identified in the May 2026 audit). Approximate the truncation
-  // component the same way `projectTonightMinutes` does, then check
-  // whether the eventual emit-gate (>=2 min total minutes-block delta)
-  // will be cleared by it alone OR in combination with other components.
-  let willTruncForBlowout = false;
-  if (
-    contributor.minutesPerGame != null &&
-    contributor.seasonMinutesPerGame != null &&
-    contributor.seasonMinutesPerGame >= 22 &&
-    ctx.projectedAbsMargin != null &&
-    ctx.projectedAbsMargin >= 15 &&
-    (ctx.projectedSignedMargin ?? 0) > 0
-  ) {
-    const overage = ctx.projectedAbsMargin - 15;
-    const sScore = Math.max(
-      0,
-      Math.min(1, (contributor.seasonMinutesPerGame - 22) / 6),
-    );
-    const truncMinPreview = Math.min(6, overage * 0.3) * sScore;
-    // Foul-trouble + return-ramp components estimated permissively for
-    // gate prediction (we only need to know if minutes-block will
-    // breach the 2-min emit threshold).
-    const ftEstimate =
-      ctx.foulTroubleHistory && (ctx.foulTroubleHistory.avgFouls >= 4.0 || ctx.foulTroubleHistory.highFoulGames >= 3)
-        ? 1.5 : 0;
-    const returnEstimate =
-      ctx.injuryReturn && ctx.injuryReturn.stintLengthGames >= 5 && ctx.injuryReturn.gamesBack <= 3
-        ? 3.0 : 0;
-    const totalEstimate = truncMinPreview + ftEstimate + returnEstimate;
-    // Reverse blowout-favored ONLY if the minutes-block will actually
-    // fire (covering this signal). When the cumulative estimate < 2,
-    // minutes-block won't emit and per-stat blowout-favored should
-    // stay in place.
-    willTruncForBlowout = totalEstimate >= 2;
-  }
-  if (willTruncForBlowout) {
+  // ─── Anti-stack: legacy per-stat factors vs the minutes layer ─────
+  // Two legacy factors emitted earlier in projectPlayerScoring /
+  // projectGenericStat measure the SAME mechanisms as components of
+  // the minutes projection below:
+  //   "Blowout risk (favored)"  ≙ minutes "Blowout truncation"
+  //   "Limited minutes"         ≙ minutes "Minutes cap"
+  // Stacked, they over-apply the effect (~1 PPG on stars in 20+ pt
+  // projected blowouts; up to ~2 PPG on capped bench players).
+  //
+  // July 2026 fix: earlier code PREDICTED whether the minutes layer
+  // would fire (re-deriving its gates approximately) and reversed the
+  // legacy factors up front. The prediction could miss in both
+  // directions — legacy factor silently dropped with no replacement,
+  // or both layers firing together. Now the reversal is DEFERRED and
+  // driven by the actual projectTonightMinutes outcome: after we know
+  // the layer emits (and which components it contains), the covered
+  // legacy factors are reversed just before the minutes factor lands.
+  const reverseLegacyFactor = (labelRe: RegExp, bareLabel: string): void => {
     for (const sp of projections) {
-      // Match both bare label AND PRA-prefixed forms ("Points · Blowout
-      // risk (favored)", "Rebounds · Blowout risk (favored)", etc.)
-      // emitted by the PRA composition path. Without this, PRA's
-      // factor list keeps the un-reversed prefixed entries while
-      // its mid is reset by the minutes layer — divergence.
+      // Match both bare label AND PRA-prefixed forms ("Points ·
+      // Blowout risk (favored)", etc.) emitted by the PRA composition
+      // path — otherwise PRA's factor list keeps the un-reversed
+      // prefixed entries while its mid is reset by the minutes layer.
       const matchIdxs = sp.factors
-        .map((f, i) =>
-          f.label === "Blowout risk (favored)" ||
-          /·\s*Blowout risk \(favored\)$/.test(f.label)
-            ? i
-            : -1,
-        )
+        .map((f, i) => (f.label === bareLabel || labelRe.test(f.label) ? i : -1))
         .filter((i) => i >= 0);
       // Iterate in reverse so splices don't disturb earlier indices.
       for (const idx of matchIdxs.reverse()) {
@@ -4849,51 +4818,7 @@ function applyContextFactorsToProjections(
         sp.factors.splice(idx, 1);
       }
     }
-  }
-
-  // Anti-stack helper: Limited minutes vs Minutes cap. The legacy
-  // "Limited minutes" factor in projectPlayerScoring (line ~7686)
-  // fires when roleMinutes < 28 with a -0.5×(mpgCap−baseline) PPG
-  // penalty. The new minutes-projection layer below ALSO emits a
-  // "Minutes cap" factor when minutes are capped. They measure the
-  // same effect at two different layers. Resolution: when we're
-  // about to fire the minutes-projection minutes-cap path, remove
-  // the legacy Limited minutes factor first so the deltas don't
-  // stack additively.
-  // Detection: minutes projection will fire if recentMpg < seasonMpg
-  // by enough margin OR foul-trouble cap fires OR injury-return ramp
-  // fires. We can't know without recomputing the projection, so use
-  // a permissive heuristic: if minutesPerGame < 28 (the same gate
-  // Limited minutes uses) AND we have either low minutesPerGame OR
-  // a return ramp pending OR foul-trouble pending, the minutes-cap
-  // is going to dominate.
-  const willCapMinutes =
-    contributor.minutesPerGame != null &&
-    contributor.seasonMinutesPerGame != null &&
-    contributor.minutesPerGame > 0 &&
-    (contributor.minutesPerGame < 28 ||
-      (ctx.injuryReturn && ctx.injuryReturn.gamesBack <= 3 && ctx.injuryReturn.stintLengthGames >= 5) ||
-      (ctx.foulTroubleHistory && (ctx.foulTroubleHistory.avgFouls >= 4.0 || ctx.foulTroubleHistory.highFoulGames >= 3)));
-  if (willCapMinutes) {
-    for (const sp of projections) {
-      // Match bare AND PRA-prefixed forms ("Points · Limited minutes")
-      // so PRA's factor list and mid stay coherent with components.
-      const matchIdxs = sp.factors
-        .map((f, i) =>
-          f.label === "Limited minutes" || /·\s*Limited minutes$/.test(f.label)
-            ? i
-            : -1,
-        )
-        .filter((i) => i >= 0);
-      for (const idx of matchIdxs.reverse()) {
-        const reversed = sp.factors[idx].delta;
-        sp.mid = round(sp.mid - reversed, 1);
-        sp.low = round(sp.low - reversed, 1);
-        sp.high = round(sp.high - reversed, 1);
-        sp.factors.splice(idx, 1);
-      }
-    }
-  }
+  };
 
   // ─── Tier-1 #1: MINUTES PROJECTION (foundational) ─────────────────
   // Compute tonight's projected minutes ONCE, then propagate the
@@ -4933,6 +4858,18 @@ function applyContextFactorsToProjections(
     if (Math.abs(deltaMin) >= 2 && minutesProj.reference > 0) {
       minutesDeltaPct = deltaMin / minutesProj.reference;
       minutesProjectionApplied = true;
+      // The minutes layer is definitely emitting — reverse the legacy
+      // per-stat factors its components now cover (see the anti-stack
+      // note above). "Limited minutes" is always superseded by the
+      // coherent minutes model; "Blowout risk (favored)" only when the
+      // projection actually contains a blowout-truncation component.
+      reverseLegacyFactor(/·\s*Limited minutes$/, "Limited minutes");
+      if (minutesProj.components.some((c) => c.label === "Blowout truncation")) {
+        reverseLegacyFactor(
+          /·\s*Blowout risk \(favored\)$/,
+          "Blowout risk (favored)",
+        );
+      }
       // Per-stat scaling factors. Empirical: per-minute production
       // rate is NOT constant across minutes — bench-stretch minutes
       // come at lower per-minute rates than starter minutes. So
@@ -5463,7 +5400,18 @@ const CUMULATIVE_CAP_FRAC: Record<string, number> = {
 };
 function clampCumulativeFactorDeltas(projections: StatProjection[]): void {
   for (const sp of projections) {
-    const cap = CUMULATIVE_CAP_FRAC[sp.stat] ?? 0.40;
+    let cap = CUMULATIVE_CAP_FRAC[sp.stat] ?? 0.40;
+    // Factor-count tightening (July 2026). Reconciliation data shows
+    // predictions with 5+ stacked factors miss ~2.9× worse than
+    // 1-factor predictions (avg |miss| 6.47 vs 2.26) — big stacks are
+    // where correlated/overlapping signals compound, so the more
+    // factors that fired, the less headroom the sum deserves. Tighten
+    // the cap 15% at 5-6 factors and 25% at 7+. Counts only factors
+    // that actually moved the projection (annotation rows and dust
+    // deltas excluded).
+    const materialFactors = sp.factors.filter((f) => Math.abs(f.delta) >= 0.2).length;
+    if (materialFactors >= 7) cap *= 0.75;
+    else if (materialFactors >= 5) cap *= 0.85;
     const maxDelta = Math.max(2.0, sp.baseline * cap); // floor at 2.0 to avoid trivial caps on low-baseline stats
     const currentDelta = sp.mid - sp.baseline;
     if (Math.abs(currentDelta) <= maxDelta) continue;
@@ -9562,19 +9510,7 @@ function projectGenericStat(
   // standard deviations: points ~25%, rebounds ~30%, assists ~38%,
   // threes ~80% (sigma / mean for typical regulars).
   //
-  // Threes was 0.55 prior to a May 2026 audit. Empirical sd / mid
-  // ratio over n=147 reconciled threes-prop predictions came out at
-  // ~0.84 — the model band was 33-50% too narrow, and the lean-
-  // detector was committing on only 6% of three-prop projections.
-  // Bumped to 0.80 (slightly under the empirical 0.84 to leave a
-  // small conservatism buffer). Other stats keep their prior values
-  // pending an analogous audit when more reconciled data is in.
-  const baselineSigmaShare =
-    stat === "rebounds" ? 0.3 :
-    stat === "assists" ? 0.38 :
-    stat === "threes" ? 0.8 :
-    stat === "points" ? 0.25 : 0.3;
-  const baselineSigma = Math.max(0.5, baseline * baselineSigmaShare);
+  const baselineSigma = Math.max(0.5, baseline * baselineSigmaShareFor(stat));
   const totalDelta = factors.reduce((s, f) => s + f.delta, 0);
   const mc = monteCarloRange({
     baseline,
@@ -9629,6 +9565,30 @@ function labelFor(stat: StatKind): string {
     : "PRA";
 }
 
+// Single source of truth for per-stat baseline sigma (sd / mean of
+// game-to-game variance for typical regulars): points ~25%, rebounds
+// ~30%, assists ~38%, threes ~80%.
+//
+// Threes was 0.55 prior to a May 2026 audit. Empirical sd / mid
+// ratio over n=147 reconciled threes-prop predictions came out at
+// ~0.84 — the model band was 33-50% too narrow, and the lean-
+// detector was committing on only 6% of three-prop projections.
+// Bumped to 0.80 (slightly under the empirical 0.84 to leave a
+// small conservatism buffer).
+//
+// July 2026: extracted into this helper because a private copy inside
+// applyFactorCorrectionsToProjection had silently kept the pre-audit
+// 0.55 — every projection with factor corrections applied re-narrowed
+// its threes band, undoing the audit fix on exactly the picks the
+// calibration layer touches.
+function baselineSigmaShareFor(stat: StatKind): number {
+  return stat === "rebounds" ? 0.3
+    : stat === "assists" ? 0.38
+    : stat === "threes" ? 0.8
+    : stat === "points" ? 0.25
+    : 0.3;
+}
+
 // Post-process a StatProjection by applying per-factor corrections
 // learned from past reconciled picks. Each factor's delta gets
 // multiplied by its empirical scale ("Heating up" overshoots →
@@ -9676,21 +9636,9 @@ function applyFactorCorrectionsToProjection(
       detail: note ? cleanDetail + note : cleanDetail,
     };
   });
-  // Determine baseline sigma the same way projectGenericStat does
-  // — we don't have access to the original `baselineSigma` value
-  // directly so we recompute it from the stat kind. The numbers
-  // match the projectGenericStat block above.
-  const baselineSigmaShare =
-    sp.stat === "rebounds"
-      ? 0.3
-      : sp.stat === "assists"
-        ? 0.38
-        : sp.stat === "threes"
-          ? 0.55
-          : sp.stat === "points"
-            ? 0.25
-            : 0.3;
-  const baselineSigma = Math.max(0.5, baseline * baselineSigmaShare);
+  // Recompute baseline sigma from the stat kind via the shared helper
+  // so this pass can never drift from projectGenericStat again.
+  const baselineSigma = Math.max(0.5, baseline * baselineSigmaShareFor(sp.stat));
   const mc = monteCarloRange({
     baseline,
     factorDeltas: correctedFactors.map((f) => f.delta),
