@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { EloHistoryResponse, EloHistoryRow, fetchEloHistory } from "../api";
-import { readableTeamColor } from "./UpcomingGamesPage";
+import { readableTeamColor } from "../lib/teamColors";
 import { useTheme } from "../hooks/useTheme";
 import { TeamLogo } from "../components/TeamLogo";
 import { DocumentHead } from "../components/DocumentHead";

@@ -1,34 +1,28 @@
 import Fastify, { FastifyInstance } from "fastify";
 import cors from "@fastify/cors";
-import jwt from "@fastify/jwt";
-import multipart from "@fastify/multipart";
 import rateLimit from "@fastify/rate-limit";
 import compress from "@fastify/compress";
 import { playerRoutes } from "./routes/players";
 import { analyticsRoutes } from "./routes/analytics";
 import { matchupRoutes } from "./routes/matchups";
-import { ingestRoutes } from "./routes/ingest";
 import { adminRoutes } from "./routes/admin";
 import { eloRoutes } from "./routes/elo";
 import { formRoutes } from "./routes/form";
 import { gamesRoutes } from "./routes/games";
 import { picksRoutes } from "./routes/picks";
 import { subscriberRoutes } from "./routes/subscribers";
-import { billingRoutes } from "./routes/billing";
 import { feedbackRoutes } from "./routes/feedback";
 import { sitemapRoutes } from "./routes/sitemap";
 import { feedRoutes } from "./routes/feed";
-import { reelHostingRoutes } from "./routes/reels";
 import prisma, { withRetry } from "./db";
-import { registerClerkAuth } from "./services/auth/clerk";
 import {
   initSentry,
   registerSentryErrorReporting,
 } from "./services/observability/sentry";
 
-// In-memory token bucket for the per-user `?refresh=1` rate limit.
+// In-memory token bucket for the per-IP `?refresh=1` rate limit.
 // Module-scope Map. Entries are GC'd by a periodic sweeper below —
-// without it, churning user IDs would grow the Map without bound on
+// without it, churning IPs would grow the Map without bound on
 // long-running instances. The sweeper runs every 60s, drops anything
 // older than the 5-min window. `unref()` so it doesn't block process
 // exit during tests / shutdown.
@@ -121,11 +115,6 @@ export function buildServer(): FastifyInstance {
         : true,
     credentials: true,
   });
-  // JWT_SECRET fallback explicitly disallowed in production (validateProductionEnv
-  // throws if missing), so the literal "dev-secret" is only ever used in
-  // local dev. Keeping it readable to make local tests pass without env setup.
-  app.register(jwt, { secret: process.env.JWT_SECRET ?? "dev-secret" });
-  app.register(multipart, { limits: { fileSize: 50 * 1024 * 1024 } });
   // Gzip/deflate compression. Threshold 1KB so we don't waste cycles
   // on tiny payloads (most error envelopes are sub-1KB anyway). Global
   // hook applies to all routes; if SSE/streaming routes are added in
@@ -152,15 +141,6 @@ export function buildServer(): FastifyInstance {
     // honors trustProxy = true (set below in `buildServer`) and uses
     // the leftmost IP — that's what we want for rate-limit keying.
     keyGenerator: (req: import("fastify").FastifyRequest) => req.ip,
-    // When user is auth'd (req.appUser.id is set), key by user instead
-    // of IP. Prevents one user behind a corporate NAT from soaking
-    // the IP-shared budget for everyone else on the network.
-    allowList: (req: import("fastify").FastifyRequest) => {
-      // Stripe webhook — never rate-limit (Stripe retries with backoff
-      // already, and rate-limiting them would cause us to miss
-      // events we'd otherwise process correctly).
-      return req.url === "/api/billing/webhook";
-    },
     // 429 response body. Plain JSON, no HTML.
     errorResponseBuilder: (
       _req: import("fastify").FastifyRequest,
@@ -172,90 +152,11 @@ export function buildServer(): FastifyInstance {
     }),
   });
 
-  // Clerk auth — installs req.requireAuth() decorator on every request.
-  // Routes that need auth call `await req.requireAuth()` at the top of
-  // the handler. Must be called directly on the root `app` (NOT inside
-  // app.register(...)) so the decorators escape encapsulation and are
-  // visible to every later-registered route. The function itself does
-  // no async work — it just decorates the request prototype.
-  registerClerkAuth(app);
-
-  // PAYWALL ENFORCEMENT — server-side gate on paid analytical content.
-  //
-  // Audit (May 2026) found the paywall was purely client-side: AuthGate
-  // in the React app redirects unauthenticated users to /pricing, but
-  // the backend served `/api/games/best-bets`, `/api/games/:id/matchup`,
-  // `/api/players/*`, `/api/matchups/*`, `/api/elo/*`, `/api/form/*`,
-  // `/api/analytics/*` with no auth — anyone with curl could scrape
-  // the full $7.99/mo product. This preHandler closes that hole at the
-  // router level so individual route handlers don't have to remember to
-  // call requireAuth + userHasAccess.
-  //
-  // Gating logic:
-  //  1. If the path is in the exempt list → pass through unauthenticated.
-  //     (health checks, billing webhooks, public submit endpoints, the
-  //     landing-page slate, admin / ingest routes which have their own
-  //     password-based auth, picks routes which already gate themselves.)
-  //  2. If the path matches a paid prefix → require Clerk auth AND a
-  //     subscription (trialing or active). 401 if no/invalid token,
-  //     402 if authed but no subscription.
-  //  3. Otherwise → pass through (no extra gate).
-  app.addHook("preHandler", async (req, reply) => {
-    const url = req.url.split("?")[0];
-
-    // Hard exemptions — public-by-design routes.
-    const PUBLIC_PATHS: Array<string | RegExp> = [
-      "/api/health",
-      "/api/billing/webhook", // Stripe-signed, never auth-gated
-      // The landing-page slate is acceptable to expose for marketing.
-      // Detailed matchup data behind it stays gated below.
-      "/api/games/upcoming",
-    ];
-    // Whole prefixes that have their own auth or are intentionally
-    // public (subscribe-to-newsletter, feedback submit, etc.).
-    const PUBLIC_PREFIXES = [
-      "/api/admin/", // self-gated via Clerk + ADMIN_EMAILS allowlist (see routes/admin.ts)
-      "/api/ingest/", // own JWT-based admin auth
-      "/api/billing/", // routes self-gate via req.requireAuth where needed
-      "/api/feedback", // public submit endpoint
-      "/api/subscribers", // newsletter opt-in
-      "/api/picks/", // already self-gated (see picks.ts:567-579)
-    ];
-    if (PUBLIC_PATHS.some((p) => (typeof p === "string" ? url === p : p.test(url)))) return;
-    if (PUBLIC_PREFIXES.some((p) => url.startsWith(p))) return;
-
-    // Paid prefixes - gate with auth + subscription.
-    // NB: paths use no trailing slash so they match BOTH the bare
-    // collection route (e.g. GET /api/elo) AND nested routes (e.g.
-    // /api/elo/:teamId/history). Earlier this list had "/api/elo/"
-    // with a trailing slash, which silently exposed the un-suffixed
-    // /api/elo route - any unauthenticated visitor could pull the
-    // full ELO ratings table without auth or subscription.
-    const PAID_PREFIXES = [
-      "/api/games/", // best-bets, matchup, lines (always sub-routed)
-      "/api/matchups", // heavy NBA-stats calls
-      "/api/players", // per-player projections
-      "/api/elo", // bare /api/elo + sub-routes
-      "/api/form", // bare /api/form + sub-routes
-      "/api/analytics", // bare /api/analytics + sub-routes
-    ];
-    if (!PAID_PREFIXES.some((p) => url.startsWith(p))) return;
-
-    // ---- Auth gate ----
-    let user;
-    try {
-      user = await req.requireAuth();
-    } catch {
-      reply.code(401).send({ error: "auth required" });
-      return;
-    }
-    // ---- Subscription gate ----
-    const { userHasAccess } = await import("./services/billing/stripe");
-    if (!userHasAccess(user)) {
-      reply.code(402).send({ error: "subscription required" });
-      return;
-    }
-  });
+  // The site is free and account-less: every read endpoint is public.
+  // The only protected surface is /api/admin/*, self-gated via the
+  // x-admin-token header (see services/auth/adminToken.ts). Abuse
+  // control on expensive endpoints is handled by the global per-IP
+  // rate limit above plus the tighter per-route bucket below.
 
   // PER-ROUTE RATE LIMIT — heavy compute endpoints.
   //
@@ -281,12 +182,11 @@ export function buildServer(): FastifyInstance {
     const qp = new URLSearchParams(queryString);
     const refreshFlag = qp.get("refresh");
     if (refreshFlag !== "1" && refreshFlag !== "true") return;
-    // Simple in-memory token bucket — 10 refreshes per user per 5min.
+    // Simple in-memory token bucket — 10 refreshes per IP per 5min.
     // OK for a single-instance deploy; if we ever scale to multi-
     // instance, swap for Redis. For Azure App Service B1 (single
     // instance), in-memory is correct and ~5x cheaper than Redis.
-    const userId = req.appUser?.id ?? req.ip;
-    const key = `refresh:${userId}`;
+    const key = `refresh:${req.ip}`;
     const now = Date.now();
     const entry = REFRESH_BUCKET.get(key);
     if (!entry || now - entry.windowStart > 5 * 60 * 1000) {
@@ -348,11 +248,7 @@ export function buildServer(): FastifyInstance {
   app.register(gamesRoutes, { prefix: "/api/games" });
   app.register(picksRoutes, { prefix: "/api/picks" });
   app.register(subscriberRoutes, { prefix: "/api/subscribers" });
-  // Billing — Stripe Checkout + Customer Portal + webhook. Auth-gated
-  // routes call req.requireAuth(); the webhook is public but
-  // signature-verified.
-  app.register(billingRoutes, { prefix: "/api/billing" });
-  // Feedback — public submit + auth-gated admin list/resolve.
+  // Feedback — public submit + admin-token-gated list/resolve.
   app.register(feedbackRoutes, { prefix: "/api/feedback" });
 
   // Sitemap + robots.txt. Registered at ROOT (no prefix) so the
@@ -368,22 +264,8 @@ export function buildServer(): FastifyInstance {
   // the sitemap. Public-by-design so RSS readers can subscribe.
   app.register(feedRoutes);
 
-  // Deploy retrigger marker (May 2026) — bumping to force the
-  // backend deploy workflow to run again after a stale Azure App
-  // Service. Routes registered below (sitemap, feed, reels) were
-  // shipped in source but the App Service was running pre-marketing
-  // code, surfacing as 404s on /api/admin/social-posts and 401s on
-  // /api/admin/subscribers. No behavior change — this is a cache-
-  // bust touchup.
-
-  // Reel mp4 hosting at /reels/:filename. Meta's transcode pipeline
-  // pulls reels from this URL when we hand them a video_url in the
-  // create-container call. Public by construction — same root-mount
-  // pattern as sitemap and feed so the paywall hook can't see it.
-  app.register(reelHostingRoutes);
-
-  // Protected routes
-  app.register(ingestRoutes, { prefix: "/api/ingest" });
+  // Admin console routes — self-gated via x-admin-token (see
+  // services/auth/adminToken.ts). 503 when ADMIN_TOKEN isn't set.
   app.register(adminRoutes, { prefix: "/api/admin" });
 
   // Global error handler — consistent JSON responses

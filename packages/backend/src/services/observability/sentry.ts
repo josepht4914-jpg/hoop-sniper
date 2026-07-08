@@ -29,20 +29,13 @@ export function initSentry(): void {
   console.log("[sentry] initialized");
 }
 
-// Register Fastify error reporting. Call after registerClerkAuth so
-// we can attach req.appUser context to errors.
+// Register Fastify error reporting.
 export function registerSentryErrorReporting(app: FastifyInstance): void {
   if (!initialized) return;
   app.addHook("onError", async (req, _reply, err) => {
     Sentry.withScope((scope) => {
       scope.setTag("method", req.method);
       scope.setTag("path", req.url);
-      if (req.appUser) {
-        scope.setUser({
-          id: req.appUser.id,
-          email: req.appUser.email,
-        });
-      }
       Sentry.captureException(err);
     });
   });

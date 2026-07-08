@@ -1,32 +1,33 @@
-// Client-side admin check. Reads the comma-separated VITE_ADMIN_EMAILS
-// env var and compares against the signed-in Clerk user's primary
-// email. Used to hide admin-only nav links and gate admin-only routes
-// at the React layer.
+// Client-side admin check for the free, account-less site: "admin"
+// means the operator has pasted the shared ADMIN_TOKEN into the Admin
+// page (persisted in localStorage, sent as x-admin-token by api.ts).
 //
-// IMPORTANT: this is for UI cosmetics + UX. It is NOT a security
-// boundary. The actual security is enforced server-side on
-// admin-only API routes (see backend services/auth/admin.ts). A
-// determined user could fake the env var or edit the JS bundle to
-// "see" the admin nav — but they still couldn't actually USE any
-// admin endpoint without a backend allowlist match.
+// IMPORTANT: this is for UI cosmetics + UX (hiding the Admin/Feedback
+// nav links). It is NOT a security boundary — the backend verifies the
+// token on every admin route, so a fabricated localStorage value gets
+// nothing but 401s.
 
-import { useUser } from "@clerk/clerk-react";
+import { useSyncExternalStore } from "react";
+import { getAdminToken } from "../api";
 
-const ADMIN_EMAILS: Set<string> = (() => {
-  const raw = import.meta.env.VITE_ADMIN_EMAILS;
-  if (!raw) return new Set<string>();
-  return new Set(
-    raw
-      .split(",")
-      .map((s: string) => s.trim().toLowerCase())
-      .filter((s: string) => s.length > 0),
-  );
-})();
+// Token changes happen rarely (paste/clear on the Admin page), so a
+// tiny external store keyed on a manual notify keeps every subscriber
+// (nav, route guard) in sync without prop drilling.
+const listeners = new Set<() => void>();
+
+export function notifyAdminTokenChanged(): void {
+  listeners.forEach((l) => l());
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+function getSnapshot(): boolean {
+  return !!getAdminToken();
+}
 
 export function useIsAdmin(): boolean {
-  const { user, isLoaded } = useUser();
-  if (!isLoaded || !user) return false;
-  const email = user.primaryEmailAddress?.emailAddress?.toLowerCase();
-  if (!email) return false;
-  return ADMIN_EMAILS.has(email);
+  return useSyncExternalStore(subscribe, getSnapshot, () => false);
 }

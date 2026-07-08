@@ -2,278 +2,15 @@
 // rather than generic SaaS template — the goal is "Athletic / Stathead
 // / FiveThirtyEight" energy: data-confident, type-driven, asymmetric.
 //
-// Flow:
-//   1. Visitor lands here (always — even returning users with sessions)
-//   2. Clicks "Start 7-day free trial" → SignUpButton (Clerk modal). The
-//      button uses `forceRedirectUrl="/?signup=1"` so we know the
-//      user just signed up vs. landed with a stale session.
-//   3. After Clerk creates account + redirects back, the post-signup
-//      useEffect below fires (gated on the `?signup=1` query param)
-//      and calls /api/billing/checkout → Stripe Checkout URL
-//   4. window.location.href = checkout URL
-//   5. After Stripe success → /onboarding/success → app shell
-//
-// IMPORTANT: returning users with valid sessions DO NOT get auto-
-// redirected. They see the landing page. The "Sign in" button
-// detects their existing session and routes them straight to the
-// dashboard on click. This was a deliberate flip from the previous
-// auto-redirect behavior, which made the marketing page invisible to
-// anyone who'd ever logged in (cookie persists across visits).
+// July 2026: the product is free for everyone — no accounts, no
+// subscriptions. The landing page is pure marketing; every CTA routes
+// straight into the app shell at /dashboard.
 
-import { SignUpButton, SignInButton, useAuth } from "@clerk/clerk-react";
-import { useNavigate, useSearchParams } from "react-router-dom";
-import { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { Logo } from "../components/Logo";
 import { track } from "../lib/analytics";
 
 export function LandingPage() {
-  const { isSignedIn, getToken } = useAuth();
-  const navigate = useNavigate();
-  const [searchParams, setSearchParams] = useSearchParams();
-  const [startingCheckout, setStartingCheckout] = useState(false);
-  const [postSignupStatus, setPostSignupStatus] = useState<
-    "idle" | "checking" | "redirecting" | "error"
-  >("idle");
-  const [postSignupError, setPostSignupError] = useState<string | null>(null);
-
-  // Did the user just complete a sign-up flow on THIS visit (via our
-  // SignUpButton) rather than landing here with a pre-existing Clerk
-  // cookie? We pass `forceRedirectUrl="/?signup=1"` on the SignUp
-  // buttons so the post-redirect query param flags fresh sign-ups.
-  // Returning visitors with an old session don't have the param, so
-  // the auto-checkout flow below stays inert for them.
-  const isFreshSignup = searchParams.get("signup") === "1";
-
-  useEffect(() => {
-    if (!isSignedIn) return;
-    if (!isFreshSignup) return;
-    let cancelled = false;
-    setPostSignupStatus("checking");
-    setPostSignupError(null);
-    // 30s timeout — Azure cold-start can stack to 30+ seconds. Without
-    // this, a wedged backend leaves the user stuck on "Setting up your
-    // account…" indefinitely with no recovery. The catch block below
-    // routes AbortError to the existing "something hiccuped" overlay,
-    // which gives them the Retry button. Mirrors AuthGate's pattern.
-    const controller = new AbortController();
-    const abortTimer = setTimeout(() => controller.abort(), 30_000);
-    (async () => {
-      try {
-        let token: string | null = null;
-        for (let attempt = 0; attempt < 5; attempt++) {
-          token = await getToken();
-          if (token) break;
-          await new Promise((r) => setTimeout(r, 300));
-        }
-        if (cancelled) return;
-        if (!token) {
-          setPostSignupStatus("error");
-          setPostSignupError(
-            "Couldn't get a session token from Clerk. Refresh the page and try again.",
-          );
-          return;
-        }
-        const res = await fetch(
-          `${import.meta.env.VITE_API_URL ?? ""}/api/billing/subscription`,
-          {
-            headers: { Authorization: `Bearer ${token}` },
-            signal: controller.signal,
-          },
-        );
-        if (cancelled) return;
-        if (!res.ok) {
-          const body = (await res.json().catch(() => ({}))) as { error?: string };
-          // eslint-disable-next-line no-console
-          console.warn(`[landing] subscription check ${res.status}:`, body);
-          setPostSignupStatus("error");
-          setPostSignupError(
-            `${res.status}: ${body.error ?? "Couldn't check subscription status."}`,
-          );
-          return;
-        }
-        const data = await res.json();
-        if (data.hasAccess) {
-          // Strip ?signup=1 ONLY in the immediate-redirect-to-
-          // dashboard case. We don't need the flag anymore here, and
-          // keeping it would cause the next visit to /?signup=1 to
-          // re-fire the subscription check unnecessarily.
-          const next = new URLSearchParams(searchParams);
-          next.delete("signup");
-          setSearchParams(next, { replace: true });
-          setPostSignupStatus("redirecting");
-          navigate("/dashboard");
-          return;
-        }
-        // Checkout path: keep ?signup=1 so the error overlay
-        // (`isFreshSignup`-gated below) remains reachable if
-        // startCheckout fails. Successful flow ends with
-        // window.location.href = stripeUrl — the URL params don't
-        // matter once we've navigated to Stripe. If the user comes
-        // back via the cancel URL (/onboarding/cancel) the flag is
-        // moot. The only "leak" is a refresh during the
-        // "redirecting…" overlay, which harmlessly re-fires the same
-        // checkout request — Stripe is idempotent on session create
-        // when the same prior session_id is in cookies, and the worst
-        // case is a duplicate Checkout session that auto-expires.
-        setPostSignupStatus("redirecting");
-        // Resume the billing cycle the user selected on the Pricing
-        // card before they hit the SignUp modal. Encoded in the URL
-        // by SignUpButton's forceRedirectUrl, e.g. "?cycle=yearly".
-        // Missing or anything else → fall back to monthly (the trial
-        // path).
-        const cycleParam = searchParams.get("cycle");
-        const cycle: "monthly" | "yearly" =
-          cycleParam === "yearly" ? "yearly" : "monthly";
-        await startCheckout(cycle);
-      } catch (err) {
-        const e = err as Error;
-        // eslint-disable-next-line no-console
-        console.warn("[landing] post-signin flow errored:", err);
-        setPostSignupStatus("error");
-        // Differentiate timeout from generic failures so the user
-        // gets a useful next step.
-        setPostSignupError(
-          e.name === "AbortError"
-            ? "The server took too long to respond. Wait 20-30s and try the Retry button below."
-            : e.message,
-        );
-      } finally {
-        clearTimeout(abortTimer);
-      }
-    })();
-    return () => {
-      cancelled = true;
-      controller.abort();
-      clearTimeout(abortTimer);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isSignedIn, isFreshSignup]);
-
-  async function startCheckout(cycle: "monthly" | "yearly" = "monthly") {
-    if (startingCheckout) return;
-    setStartingCheckout(true);
-    track("subscribe_clicked", { source: "landing", cycle });
-    // 30s safety timeout — Azure cold-start can take 5-30s; longer
-    // than that is genuinely wedged and the user deserves a clear
-    // error instead of a frozen "Loading..." button.
-    const controller = new AbortController();
-    const abortTimer = setTimeout(() => controller.abort(), 30_000);
-    try {
-      const token = await getToken();
-      const res = await fetch(
-        `${import.meta.env.VITE_API_URL ?? ""}/api/billing/checkout`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
-          body: JSON.stringify({ cycle }),
-          signal: controller.signal,
-        },
-      );
-      // Defensive JSON parse — cold-start backends can return Azure's
-      // generic 503 HTML page or plain text, and `res.json()` would
-      // throw "Unexpected token < in JSON" → an unfriendly cryptic
-      // alert. With the catch fallback we surface the real HTTP code
-      // and a useful message instead.
-      const data = (await res.json().catch(() => ({}))) as {
-        url?: string;
-        error?: string;
-        message?: string;
-      };
-      if (res.ok && data.url) {
-        window.location.href = data.url;
-      } else {
-        setStartingCheckout(false);
-        const reason =
-          data.error ||
-          data.message ||
-          (res.status === 503
-            ? "Server is waking up — try again in 20-30 seconds."
-            : `HTTP ${res.status}`);
-        // eslint-disable-next-line no-console
-        console.warn("[checkout] backend returned:", res.status, data);
-        // eslint-disable-next-line no-alert
-        alert(`Couldn't start checkout: ${reason}`);
-      }
-    } catch (err) {
-      setStartingCheckout(false);
-      const e = err as Error;
-      // Differentiate AbortError (our 30s timeout fired) from generic
-      // network failure so the user knows whether to wait or retry.
-      const msg =
-        e.name === "AbortError"
-          ? "The server is taking too long to respond. Wait 20-30s and click Start free trial again."
-          : `Couldn't reach the API: ${e.message}`;
-      // eslint-disable-next-line no-console
-      console.warn("[checkout] network/JS error:", err);
-      // eslint-disable-next-line no-alert
-      alert(msg);
-    } finally {
-      clearTimeout(abortTimer);
-    }
-  }
-
-  // Post-signup overlays — block the marketing page so the user gets
-  // immediate feedback while we sync state to Stripe. Only fires for
-  // fresh sign-ups (isFreshSignup gate above); returning visitors
-  // with a valid session see the marketing page below this block.
-  if (
-    isSignedIn &&
-    isFreshSignup &&
-    (postSignupStatus === "checking" || postSignupStatus === "redirecting")
-  ) {
-    return (
-      <div className="lfg-onboarding">
-        <div className="lfg-onboarding-card">
-          <div className="lfg-landing-brand" style={{ marginBottom: "1.5rem" }}>
-            <Logo size={32} />
-            <span>Hoop Sniper</span>
-          </div>
-          <h1>
-            {postSignupStatus === "checking"
-              ? "Setting up your account…"
-              : "Taking you to checkout…"}
-          </h1>
-          <p>
-            {postSignupStatus === "checking"
-              ? "Verifying your session and checking subscription status."
-              : "Redirecting to Stripe to start your 7-day free trial."}
-          </p>
-          <div className="lfg-onboarding-spinner" />
-        </div>
-      </div>
-    );
-  }
-
-  if (isSignedIn && isFreshSignup && postSignupStatus === "error") {
-    return (
-      <div className="lfg-onboarding">
-        <div className="lfg-onboarding-card">
-          <div className="lfg-landing-brand" style={{ marginBottom: "1.5rem" }}>
-            <Logo size={32} />
-            <span>Hoop Sniper</span>
-          </div>
-          <h1>Hmm, something hiccuped</h1>
-          <p style={{ color: "var(--landing-text-muted)" }}>
-            {postSignupError ?? "Unknown error."}
-          </p>
-          <p style={{ fontSize: "0.85rem", color: "var(--landing-text-dim)" }}>
-            We couldn't reach the API. You can click below to retry the checkout flow.
-          </p>
-          <button
-            onClick={() => startCheckout()}
-            disabled={startingCheckout}
-            className="lp-cta-primary lp-cta-block"
-          >
-            {startingCheckout ? "Loading…" : "Retry checkout"}
-          </button>
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div className="lp-page">
       <NavBar />
@@ -283,7 +20,7 @@ export function LandingPage() {
       <Differentiators />
       <HowItWorks />
       <Testimonials />
-      <Pricing onStartCheckout={startCheckout} />
+      <Pricing />
       <FAQ />
       <FinalCTA />
       <Footer />
@@ -295,60 +32,38 @@ export function LandingPage() {
 // SECTIONS
 // ──────────────────────────────────────────────────────────────────────
 
-// Shared "Start 7-day free trial" CTA used in Hero / Pricing / FinalCTA.
-// May 2026: pricing settled at $14.99/mo with 7-day free trial OR $11.99/mo
-// billed annually ($143.88/yr, ~20% off, no trial). PrimaryTrialCta covers
-// the monthly+trial entry point; the Pricing card has its own toggle-driven
-// CTA that can also fire the annual flow.
-// Branches on auth state:
-//   - Signed-out: opens Clerk SignUp modal → /?signup=1 (post-signup
-//     useEffect on LandingPage triggers the checkout flow).
-//   - Signed-in: navigates straight to /dashboard. AuthGate decides
-//     what to render based on subscription status (paywall or app).
-//     Without this branch, signed-in clicks fell through Clerk's
-//     SignUpButton modal which silently no-ops on already-authed
-//     users — manifesting as "the button doesn't work."
-function PrimaryTrialCta({
+// Shared primary CTA used in Hero / Pricing / FinalCTA. The whole
+// site is free — every CTA is a straight route into the app.
+function PrimaryCta({
   className,
   arrow,
+  label = "Open the app — it's free",
 }: {
   className: string;
   arrow?: boolean;
+  label?: string;
 }) {
-  const { isSignedIn } = useAuth();
   const navigate = useNavigate();
-  const inner = (
-    <>
-      Start 7-day free trial
+  return (
+    <button
+      className={className}
+      type="button"
+      onClick={() => {
+        track("open_app_clicked", { source: "landing" });
+        navigate("/dashboard");
+      }}
+    >
+      {label}
       {arrow && (
         <span className="lp-cta-arrow" aria-hidden>
           →
         </span>
       )}
-    </>
-  );
-  if (isSignedIn) {
-    return (
-      <button
-        className={className}
-        type="button"
-        onClick={() => navigate("/dashboard")}
-      >
-        {inner}
-      </button>
-    );
-  }
-  return (
-    <SignUpButton mode="modal" forceRedirectUrl="/?signup=1">
-      <button className={className} type="button">
-        {inner}
-      </button>
-    </SignUpButton>
+    </button>
   );
 }
 
 function NavBar() {
-  const { isSignedIn } = useAuth();
   const navigate = useNavigate();
   return (
     <header className="lp-nav">
@@ -358,42 +73,17 @@ function NavBar() {
       </a>
       <nav className="lp-nav-links" aria-label="Primary">
         <a href="#how">How it works</a>
-        <a href="#pricing">Pricing</a>
+        <a href="#pricing">Free access</a>
         <a href="#faq">FAQ</a>
       </nav>
       <div className="lp-nav-cta">
-        {/* Sign-in CTAs branch on auth state:
-            - Signed-out: Clerk modal opens for sign-in / sign-up.
-            - Signed-in: a single "Go to dashboard" button — no Clerk
-              modal (Clerk's SignInButton/SignUpButton silently no-op
-              when the user is already authenticated, which the user
-              reported as "buttons don't work"). Routing straight to
-              /dashboard lets AuthGate decide what to show:
-                · admin email → actual dashboard (admin bypass)
-                · paying user → actual dashboard
-                · never subscribed → "Start 7-day free trial" paywall */}
-        {isSignedIn ? (
-          <button
-            className="lp-cta-pill"
-            onClick={() => navigate("/dashboard")}
-            type="button"
-          >
-            Go to dashboard
-          </button>
-        ) : (
-          <>
-            <SignInButton mode="modal" forceRedirectUrl="/dashboard">
-              <button className="lp-link" type="button">
-                Sign in
-              </button>
-            </SignInButton>
-            <SignUpButton mode="modal" forceRedirectUrl="/?signup=1">
-              <button className="lp-cta-pill" type="button">
-                Start free trial
-              </button>
-            </SignUpButton>
-          </>
-        )}
+        <button
+          className="lp-cta-pill"
+          onClick={() => navigate("/dashboard")}
+          type="button"
+        >
+          Open app
+        </button>
       </div>
     </header>
   );
@@ -418,17 +108,17 @@ function Hero() {
           a unit.
         </p>
         <div className="lp-cta-row">
-          <PrimaryTrialCta className="lp-cta-primary" arrow />
+          <PrimaryCta className="lp-cta-primary" arrow />
         </div>
         <div className="lp-trust-row">
           <span className="lp-trust-item">
-            <Check /> $0 charged for 7 days
+            <Check /> 100% free — no account needed
           </span>
           <span className="lp-trust-item">
-            <Check /> Cancel in one click
+            <Check /> Every pick shows its math
           </span>
           <span className="lp-trust-item">
-            <Check /> Stripe-secured checkout
+            <Check /> Accuracy published openly
           </span>
         </div>
       </div>
@@ -525,8 +215,8 @@ function SamplePickCard() {
 //     refresh, before books typically move).
 //   - "22" matches the documented count of distinct factor labels
 //     emitted by matchupAnalyzer (see HARD_ZERO_LABELS + active set).
-//   - "$15" rounds the actual $14.99/mo price; long-form is in the
-//     Pricing section below.
+//   - "$0" — the whole product is free (July 2026); the tile contrasts
+//     against paid Discord tout services.
 //
 // What we removed and why:
 //   - "5 sportsbooks compared" → every prop tool does this, not a
@@ -544,12 +234,12 @@ function ProofBar() {
       label: "Numbered factors so you see why before you bet.",
     },
     {
-      value: "$15",
-      label: "Not $99 like the Discord. Math instead of vibes.",
+      value: "$0",
+      label: "Not $99 like the Discord. Math instead of vibes — free.",
     },
     {
-      value: "1 tap",
-      label: "Cancel from the dashboard. No retention call.",
+      value: "0 logins",
+      label: "No account, no paywall. Open the app and read the math.",
     },
   ];
   return (
@@ -840,97 +530,31 @@ function Testimonials() {
   );
 }
 
-function Pricing({
-  onStartCheckout,
-}: {
-  // Fires for signed-in users — opens Stripe Checkout directly. For
-  // signed-out users we instead route through Clerk SignUp, and the
-  // post-signup useEffect on LandingPage picks the cycle back up
-  // from the URL (?cycle=yearly) and resumes the checkout flow.
-  onStartCheckout: (cycle: "monthly" | "yearly") => void;
-}) {
-  const { isSignedIn } = useAuth();
-  const navigate = useNavigate();
-  const [cycle, setCycle] = useState<"monthly" | "yearly">("monthly");
+function Pricing() {
   const features = [
     "Daily Best Bets — top edge plays curated",
     "Full factor breakdown on every pick",
     "Public model accuracy (we publish wins AND losses)",
-    "Daily digest email",
     "Matchup explorer · every game · every projection",
-    "Cancel anytime · no contract",
+    "Team ELO ratings + per-player deep dives",
+    "No account, no card, no catch",
   ];
-  const isYearly = cycle === "yearly";
-
-  // Inline handler — signed-in users go straight to Stripe; signed-out
-  // users see the Clerk SignUp modal via SignUpButton instead. We
-  // mount one or the other below.
-  const handleSignedInClick = () => {
-    if (isSignedIn) {
-      onStartCheckout(cycle);
-      return;
-    }
-    navigate("/dashboard");
-  };
 
   return (
     <section className="lp-section lp-pricing-section" id="pricing">
-      <div className="lp-section-eyebrow">Pricing</div>
-      <h2 className="lp-h2">One plan. Pay monthly or save 20% with annual.</h2>
-
-      {/* Monthly / Yearly toggle. Native button + role="tab" so keyboard
-          users can switch with arrow keys and screen readers announce
-          the selected state. Visually the active option gets a filled
-          pill background; styling lives in styles.css under .lp-billing-* */}
-      <div className="lp-billing-toggle" role="tablist" aria-label="Billing cycle">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={!isYearly}
-          className={`lp-billing-option ${!isYearly ? "is-active" : ""}`}
-          onClick={() => setCycle("monthly")}
-        >
-          Monthly
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={isYearly}
-          className={`lp-billing-option ${isYearly ? "is-active" : ""}`}
-          onClick={() => setCycle("yearly")}
-        >
-          Yearly <span className="lp-billing-save">save 20%</span>
-        </button>
-      </div>
+      <div className="lp-section-eyebrow">Free access</div>
+      <h2 className="lp-h2">Everything. Free. For everyone.</h2>
 
       <div className="lp-price-card">
         <div className="lp-price-tier">
           <span className="lp-price-tier-name">Hoop Sniper</span>
-          <span className="lp-price-tier-tag">
-            {isYearly ? "Annual" : "Monthly"}
-          </span>
+          <span className="lp-price-tier-tag">Free</span>
         </div>
         <div className="lp-price-amount">
           <span className="lp-price-currency">$</span>
-          {isYearly ? (
-            <>
-              <span className="lp-price-num">11</span>
-              <span className="lp-price-cents">.99</span>
-              <span className="lp-price-period">/ month</span>
-            </>
-          ) : (
-            <>
-              <span className="lp-price-num">14</span>
-              <span className="lp-price-cents">.99</span>
-              <span className="lp-price-period">/ month</span>
-            </>
-          )}
+          <span className="lp-price-num">0</span>
+          <span className="lp-price-period">/ forever</span>
         </div>
-        {isYearly && (
-          <p className="lp-price-billed">
-            $143.88 billed annually · save $36 vs monthly
-          </p>
-        )}
         <ul className="lp-price-list">
           {features.map((f) => (
             <li key={f}>
@@ -939,39 +563,11 @@ function Pricing({
           ))}
         </ul>
 
-        {/* CTA. Signed-out path opens Clerk SignUp; we encode the
-            selected cycle in the post-signup redirect URL so the
-            useEffect on this page can resume with the right plan.
-            Signed-in path goes straight to Stripe via the parent. */}
-        {isSignedIn ? (
-          <button
-            type="button"
-            className="lp-cta-primary lp-cta-block"
-            onClick={handleSignedInClick}
-          >
-            {isYearly
-              ? "Subscribe annually · $143.88"
-              : "Start 7-day free trial"}
-          </button>
-        ) : (
-          <SignUpButton
-            mode="modal"
-            forceRedirectUrl={
-              isYearly ? "/?signup=1&cycle=yearly" : "/?signup=1"
-            }
-          >
-            <button type="button" className="lp-cta-primary lp-cta-block">
-              {isYearly
-                ? "Subscribe annually · $143.88"
-                : "Start 7-day free trial"}
-            </button>
-          </SignUpButton>
-        )}
+        <PrimaryCta className="lp-cta-primary lp-cta-block" />
 
         <p className="lp-price-note">
-          {isYearly
-            ? "$143.88 billed today, then once a year. Cancel anytime in one click from your account settings; access continues until your renewal date."
-            : "7 days free, then $14.99/month. Cancel inside 7 days and you pay $0. Cancel anytime after in one click."}
+          No sign-up, no subscription, no trial countdown. Open the app
+          and start reading the model&apos;s picks right now.
         </p>
       </div>
     </section>
@@ -990,11 +586,11 @@ function FAQ() {
     },
     {
       q: "What about the off-season?",
-      a: "Right now we cover NBA only — late October through June. When the regular season + playoffs wrap, you can cancel anytime from your account settings to avoid being charged through the off-season.",
+      a: "We cover NBA only — late October through June. During the off-season the slate is empty, but the model accuracy history and player pages stay live.",
     },
     {
-      q: "Can I really cancel anytime?",
-      a: "Yes. One click in your account settings. Access continues until the end of the billing month you cancel in, then stops — no further charges.",
+      q: "Is it really free? What's the catch?",
+      a: "Really free. No account, no card, no trial that converts. It's a solo-built analytics project — if it's useful, share it with someone who bets props.",
     },
     {
       q: "Does this work with PrizePicks / DraftKings / FanDuel?",
@@ -1002,7 +598,7 @@ function FAQ() {
     },
     {
       q: "Do you sell my data?",
-      a: "No. Stripe handles payments, Clerk handles auth, our model handles analysis. No data brokers, no resale. Email us to request deletion at any time.",
+      a: "No. There are no accounts and we collect nothing beyond anonymous page analytics. No data brokers, no resale.",
     },
   ];
   return (
@@ -1030,7 +626,7 @@ function FinalCTA() {
           7 days on us. No charge. No contract. If the picks don&apos;t move the
           needle, cancel and you pay nothing.
         </p>
-        <PrimaryTrialCta className="lp-cta-primary" arrow />
+        <PrimaryCta className="lp-cta-primary" arrow />
       </div>
     </section>
   );
