@@ -21,6 +21,20 @@ function row(overrides: Partial<ReconciledPropRow> & {
 }
 
 describe("deriveFactorCorrections", () => {
+  // deriveFactorCorrections applies a 21-day recency half-life anchored
+  // to Date.now(), and the fixture hardcodes reconciledAt = 2026-04-15.
+  // Pin the clock to that same instant so every row carries weight 1 —
+  // otherwise the expected scales decay a little more every real day
+  // and the assertions rot on the wall clock. Safe to pin here: the
+  // implementation reads Date.now() inside the call, not at import.
+  beforeAll(() => {
+    jest.useFakeTimers({ now: new Date("2026-04-15T00:00:00Z") });
+  });
+
+  afterAll(() => {
+    jest.useRealTimers();
+  });
+
   it("returns no corrections on cold start", () => {
     const c = deriveFactorCorrections([]);
     expect(c).toEqual({});
@@ -45,12 +59,12 @@ describe("deriveFactorCorrections", () => {
 
   it("computes a calibrated scale once the factor has fired enough times", () => {
     // Predicted +2 each time, actual delta averages +1 → factor over-eager
-    // by 50% → rawScale = 0.5. With SHRINK_K_LABEL=40, N=20 →
-    // shrinkWeight ≈ 0.33, but the new directional-correlation gate also
-    // multiplies in (May 2026): trust = shrinkWeight * directionalWeight,
-    // and directionalWeight is ~0.5 on this borderline case because the
-    // actuals undershoot the factor's predicted delta. Net trust ~0.17 →
-    // scale = 1 + 0.17*(0.5-1) ≈ 0.913.
+    // by 50% → rawScale = 0.5. Every actual is same-signed as the
+    // prediction, so hitRate = 1 and the directional-correlation gate
+    // saturates (directionalWeight = 1) — trust is pure shrinkage. With
+    // the clock pinned each row weighs 1, so for the label-only tier
+    // (SHRINK_K_LABEL=40): shrinkWeight = 20/(20+40) = 1/3 →
+    // scale = 1 + (1/3)·(0.5 − 1) = 0.8333.
     const rows = Array.from({ length: 20 }, () =>
       row({
         baseline: 18,
@@ -61,14 +75,12 @@ describe("deriveFactorCorrections", () => {
     const c = deriveFactorCorrections(rows);
     expect(c["*::Heating up"].samples).toBe(20);
     expect(c["*::Heating up"].rawScale).toBeCloseTo(0.5, 1);
-    // Updated May 2026: directional-weight calibration tuning shifted
-    // the trust weighting slightly. Expected value re-derived from
-    // current deriveFactorCorrections output for this exact input.
-    expect(c["*::Heating up"].scale).toBeCloseTo(0.922, 2);
+    expect(c["*::Heating up"].scale).toBeCloseTo(0.8333, 2);
   });
 
   it("shrinks more aggressively with smaller samples (just above MIN_FIRES)", () => {
-    // 16 fires — just past the gate, so shrinkage stays heavy.
+    // 16 fires — just past the gate, so shrinkage stays heavy:
+    // shrinkWeight = 16/(16+40) = 0.286 → scale = 1 − 0.5·0.286 = 0.8571.
     const rows = Array.from({ length: 16 }, () =>
       row({
         baseline: 18,
@@ -77,7 +89,7 @@ describe("deriveFactorCorrections", () => {
       }),
     );
     const c = deriveFactorCorrections(rows);
-    expect(c["*::Heating up"].scale).toBeCloseTo(0.935, 2);
+    expect(c["*::Heating up"].scale).toBeCloseTo(0.8571, 2);
   });
 
   it("leaves a factor untouched when below MIN_FIRES even if data is consistent", () => {
@@ -107,11 +119,11 @@ describe("deriveFactorCorrections", () => {
       }),
     );
     const c = deriveFactorCorrections(rows);
-    // Large-sample limit: shrinkage weight ≈ 0.83, current directional
-    // calibration converges scale to ~0.675 for a 0.5 rawScale with
-    // consistent same-sign actuals. Re-derive from
-    // deriveFactorCorrections output when shrinkage constants change.
-    expect(c["*::Heating up"].scale).toBeCloseTo(0.675, 2);
+    // Large-sample limit: shrinkWeight = 200/(200+40) ≈ 0.83 and the
+    // directional gate saturates on consistent same-sign actuals, so
+    // scale = 1 + 0.83·(0.5 − 1) = 0.5833 — most of the way from the
+    // prior (1) to the rawScale (0.5).
+    expect(c["*::Heating up"].scale).toBeCloseTo(0.5833, 2);
   });
 
   it("leaves a factor untouched when actual deltas are wrong-signed (directional gate)", () => {
@@ -135,10 +147,12 @@ describe("deriveFactorCorrections", () => {
   });
 
   it("clamps the scale to the tier cap when a factor consistently undershoots", () => {
-    // Factor predicts +1 but actuals come in +5 → rawScale = 5.
-    // Label-only tier uses SCALE_MAX = 2.0 (was 1.5 before the May 2026
-    // audit re-widened it). Per-player tier still uses SCALE_MAX_PLAYER
-    // = 1.5; verified separately.
+    // Factor predicts +1 but actuals come in +5 → rawScale = 5. The
+    // unclamped scale is 1 + (200/240)·4 ≈ 4.33, so the clamp is doing
+    // real work here, not just grazing the cap. Label-only tier uses
+    // SCALE_MAX = 2.0 (was 1.5 before the May 2026 audit re-widened
+    // it). Per-player tier still uses SCALE_MAX_PLAYER = 1.5; verified
+    // separately.
     const rows = Array.from({ length: 200 }, () =>
       row({
         baseline: 18,

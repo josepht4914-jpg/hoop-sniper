@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
   BookLine,
@@ -16,6 +16,10 @@ import {
   fetchUpcomingGames,
 } from "../api";
 import { DocumentHead } from "../components/DocumentHead";
+// Shared avatar (headshot + tinted silhouette fallback) — replaces a
+// private copy that had drifted (hard-coded light photo backdrop that
+// broke dark theme).
+import { PlayerAvatar } from "../components/PlayerAvatar";
 import { ShareButton } from "../components/ShareButton";
 import { PlayerStatChartModal } from "../components/PlayerStatChartModal";
 import { useTheme } from "../hooks/useTheme";
@@ -2556,23 +2560,32 @@ function SportsbookCompare({
   // schema-update analyses). The structured form carries the rationale
   // factors used in the per-player "why over/under" panel.
   const structuredProjections = data.playerProjections ?? null;
-  const players: PlayerProjection[] = structuredProjections
-    ? structuredProjections.map((p) => ({
-        name: p.name,
-        team: p.teamAbbr ?? (p.team === "home" ? data.game?.homeTeam.name ?? "" : data.game?.awayTeam.name ?? ""),
-        recentPpg: p.recentPpg,
-        low: p.low,
-        mid: p.mid,
-        high: p.high,
-      }))
-    : parsePlayerProjections(data.summary);
+  const players: PlayerProjection[] = useMemo(
+    () =>
+      structuredProjections
+        ? structuredProjections.map((p) => ({
+            name: p.name,
+            team: p.teamAbbr ?? (p.team === "home" ? data.game?.homeTeam.name ?? "" : data.game?.awayTeam.name ?? ""),
+            recentPpg: p.recentPpg,
+            low: p.low,
+            mid: p.mid,
+            high: p.high,
+          }))
+        : parsePlayerProjections(data.summary),
+    [structuredProjections, data.summary, data.game],
+  );
   // Build a lookup so we can show the rationale for each rendered player.
-  const projectionByName = new Map<string, PlayerScoringProjection>();
-  if (structuredProjections) {
-    for (const p of structuredProjections) {
-      projectionByName.set(canonClient(p.name), p);
+  // Memoized so the name canonicalization runs once per payload, not on
+  // every keystroke in the manual spread/total inputs below.
+  const projectionByName = useMemo(() => {
+    const byName = new Map<string, PlayerScoringProjection>();
+    if (structuredProjections) {
+      for (const p of structuredProjections) {
+        byName.set(canonClient(p.name), p);
+      }
     }
-  }
+    return byName;
+  }, [structuredProjections]);
   const homeAbbr = data.game?.homeTeam.abbreviation ?? "HOME";
   const awayAbbr = data.game?.awayTeam.abbreviation ?? "AWAY";
   const gameId = data.game?.id;
@@ -2697,6 +2710,187 @@ function SportsbookCompare({
           sameSideSpreadLines.map((l) => ({ ...l, line: Math.abs(l.line ?? 0) })),
         )
       : null;
+
+  // Group the payload's prop lines by canonicalized player name once per
+  // payload. canonClient() does unicode normalization + regex stripping,
+  // so canonicalizing every line's playerName for every player made the
+  // evaluation pass below O(players × lines) string churn per run.
+  const propLinesByPlayer = useMemo(() => {
+    const byPlayer = new Map<string, BookLine[]>();
+    if (lines?.playerProps) {
+      for (const arr of Object.values(lines.playerProps)) {
+        for (const l of arr) {
+          if (!l.playerName) continue;
+          const key = canonClient(l.playerName);
+          const bucket = byPlayer.get(key);
+          if (bucket) bucket.push(l);
+          else byPlayer.set(key, [l]);
+        }
+      }
+    }
+    return byPlayer;
+  }, [lines]);
+
+  // Player props — for each player, evaluate ALL stats (points, rebounds,
+  // assists, threes, PRA) and pick the one with the biggest relative edge
+  // as the headline. A player with a 1.0-rebound edge (1.25× the rebound
+  // threshold) ranks above the same player's 1.5-point edge (1.0× the
+  // points threshold), so we don't always surface points when something
+  // else has more value. Players with no qualifying edge in any stat are
+  // filtered out entirely. Memoized on its actual inputs — this pipeline
+  // used to re-run on every render, including keystrokes in the manual
+  // spread/total inputs and chart-modal open/close.
+  const evaluated = useMemo(() => {
+    type StatCandidate = {
+      stat: StatKind;
+      proj: {
+        mid: number;
+        low: number;
+        high: number;
+        baseline: number;
+        factors: Array<{ label: string; delta: number; detail: string }>;
+        last10?: number;
+        last5?: number;
+        last3?: number;
+        marketSignal?: StatProjection["marketSignal"];
+        // Single best-priority bookLine + isPregame lock flag, used
+        // by the prose to display the locked pregame value when the
+        // game has tipped (instead of the live drifting line).
+        bookLine?: StatProjection["bookLine"];
+      };
+      best: NonNullable<ReturnType<typeof pickBestValueClient>>;
+      edgeAbs: number;
+      edgeRatio: number; // edgeAbs / threshold — for cross-stat ranking
+    };
+    return players
+      .map((p) => {
+        const canonName = canonClient(p.name);
+        const liveLines = propLinesByPlayer.get(canonName) ?? [];
+        // STANDARD lines only — drop alternates (PrizePicks demons/goblins,
+        // DK alt markets). They have skewed odds so comparing them on the
+        // same axis as standard lines would mis-rank "best value".
+        const standardLines = liveLines.filter((l) => !l.isAlternate);
+        const proj = projectionByName.get(canonName);
+        const projsByStat = new Map<StatKind, StatCandidate["proj"]>();
+        // Always seed points from the top-level projection (works even
+        // for legacy/cached analyses without `projections` array).
+        // Pull points marketSignal from the dedicated points entry in
+        // projections[] when present, since the top-level fields don't
+        // carry it.
+        const pointsSp = (proj?.projections ?? []).find((sp) => sp.stat === "points");
+        projsByStat.set("points", {
+          mid: p.mid,
+          low: p.low,
+          high: p.high,
+          baseline: proj?.baselinePpg ?? p.mid,
+          factors: proj?.factors ?? [],
+          last10: proj?.ppgLast10,
+          last5: proj?.ppgLast5,
+          last3: proj?.ppgLast3,
+          marketSignal: pointsSp?.marketSignal ?? null,
+        });
+        for (const sp of proj?.projections ?? []) {
+          projsByStat.set(sp.stat, {
+            mid: sp.mid,
+            low: sp.low,
+            high: sp.high,
+            baseline: sp.baseline,
+            factors: sp.factors,
+            last10: sp.last10,
+            last5: sp.last5,
+            last3: sp.last3,
+            marketSignal: sp.marketSignal ?? null,
+            // Pass through the structured bookLine (with isPregame
+            // flag) so the prose can render the locked pregame
+            // value vs the live in-game value distinctly.
+            bookLine: sp.bookLine ?? null,
+          });
+        }
+        const candidates: StatCandidate[] = [];
+        for (const stat of ["points", "rebounds", "assists", "threes", "pra"] as StatKind[]) {
+          const sProj = projsByStat.get(stat);
+          if (!sProj) continue;
+          const market = STAT_TO_MARKET[stat];
+          let sLines = standardLines.filter((l) => l.market === market);
+          // Underdog/PrizePicks resilience: when no live line is
+          // available for this stat (upstream blocked, rate-limited,
+          // or all sources timed out), fall back to the LOCKED
+          // pregame bookLine that was captured on the projection
+          // at first-analysis time. Without this, every player on
+          // every stat was filtered out the moment Underdog went
+          // down — leaving the matchup tab visibly empty. Shows
+          // the user the model's edge against the most recent
+          // line we ever captured rather than nothing.
+          if (sLines.length === 0 && sProj.bookLine?.value != null) {
+            sLines = [
+              {
+                book: sProj.bookLine.book,
+                market,
+                line: sProj.bookLine.value,
+                playerName: p.name,
+                fetchedAt: sProj.bookLine.capturedAt,
+              } as BookLine,
+            ];
+          }
+          if (sLines.length === 0) continue;
+          const best = pickBestValueClient(sProj.mid, sLines);
+          if (!best) continue;
+          const edgeAbs = Math.abs(best.edge);
+          const threshold = STAT_EDGE_THRESHOLD[stat];
+          if (edgeAbs < threshold) continue;
+          candidates.push({
+            stat,
+            proj: sProj,
+            best,
+            edgeAbs,
+            edgeRatio: edgeAbs / threshold,
+          });
+        }
+        if (candidates.length === 0) return null;
+        // Best stat by edge-relative-to-threshold becomes the headline.
+        candidates.sort((a, b) => b.edgeRatio - a.edgeRatio);
+        return {
+          p,
+          proj,
+          playerId: proj?.playerId ?? null,
+          primary: candidates[0],
+          others: candidates.slice(1),
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null)
+      // Sort the player list strictly by confidence tier first, then
+      // by edge magnitude within tier — so STRONG picks always sit
+      // above any MODERATE or LEAN, and the most confident pick is
+      // at the very top of the list.
+      //
+      // The tier MUST come from `strengthFromEdge` — the same helper
+      // that drives the displayed badge color — otherwise a pick the
+      // UI shows as green "strong" can sort below a gray "lean"
+      // because the raw edge band disagrees with the market-signal-
+      // adjusted tier shown to the user. Using the same function for
+      // both guarantees the visible ordering matches the visible
+      // strength chips on every card.
+      .sort((a, b) => {
+        const tierRank = (cand: typeof a.primary): number => {
+          const tier = strengthFromEdge(
+            cand.edgeAbs,
+            cand.stat,
+            cand.proj.marketSignal,
+          );
+          if (tier === "strong") return 3;
+          if (tier === "moderate") return 2;
+          return 1; // "lean"
+        };
+        const ra = tierRank(a.primary);
+        const rb = tierRank(b.primary);
+        if (ra !== rb) return rb - ra;
+        // Within the same tier, the most signal floats up. Use raw
+        // absolute edge magnitude (not edgeRatio) so cross-stat
+        // comparisons reflect "how far past the threshold" in
+        // absolute terms — matches the chip's emphasis on edge size.
+        return b.primary.edgeAbs - a.primary.edgeAbs;
+      });
+  }, [players, projectionByName, propLinesByPlayer]);
 
   return (
     <section
@@ -2902,171 +3096,10 @@ function SportsbookCompare({
         </div>
       </div>
 
-      {/* Player props — for each player, evaluate ALL stats (points,
-          rebounds, assists, threes, PRA) and pick the one with the biggest
-          relative edge as the headline. A player with a 1.0-rebound edge
-          (1.25× the rebound threshold) ranks above the same player's
-          1.5-point edge (1.0× the points threshold), so we don't always
-          surface points when something else has more value. Players with
-          no qualifying edge in any stat are filtered out entirely. */}
+      {/* Player props — the evaluation pipeline lives in the memoized
+          `evaluated` above; this block only handles empty states and
+          rendering. */}
       {(() => {
-        type StatCandidate = {
-          stat: StatKind;
-          proj: {
-            mid: number;
-            low: number;
-            high: number;
-            baseline: number;
-            factors: Array<{ label: string; delta: number; detail: string }>;
-            last10?: number;
-            last5?: number;
-            last3?: number;
-            marketSignal?: StatProjection["marketSignal"];
-            // Single best-priority bookLine + isPregame lock flag, used
-            // by the prose to display the locked pregame value when the
-            // game has tipped (instead of the live drifting line).
-            bookLine?: StatProjection["bookLine"];
-          };
-          best: NonNullable<ReturnType<typeof pickBestValueClient>>;
-          edgeAbs: number;
-          edgeRatio: number; // edgeAbs / threshold — for cross-stat ranking
-        };
-        const evaluated = players
-          .map((p) => {
-            const liveLines: BookLine[] = [];
-            if (lines?.playerProps) {
-              for (const arr of Object.values(lines.playerProps)) {
-                for (const l of arr) {
-                  if (l.playerName && canonClient(l.playerName) === canonClient(p.name)) {
-                    liveLines.push(l);
-                  }
-                }
-              }
-            }
-            // STANDARD lines only — drop alternates (PrizePicks demons/goblins,
-            // DK alt markets). They have skewed odds so comparing them on the
-            // same axis as standard lines would mis-rank "best value".
-            const standardLines = liveLines.filter((l) => !l.isAlternate);
-            const proj = projectionByName.get(canonClient(p.name));
-            const projsByStat = new Map<StatKind, StatCandidate["proj"]>();
-            // Always seed points from the top-level projection (works even
-            // for legacy/cached analyses without `projections` array).
-            // Pull points marketSignal from the dedicated points entry in
-            // projections[] when present, since the top-level fields don't
-            // carry it.
-            const pointsSp = (proj?.projections ?? []).find((sp) => sp.stat === "points");
-            projsByStat.set("points", {
-              mid: p.mid,
-              low: p.low,
-              high: p.high,
-              baseline: proj?.baselinePpg ?? p.mid,
-              factors: proj?.factors ?? [],
-              last10: proj?.ppgLast10,
-              last5: proj?.ppgLast5,
-              last3: proj?.ppgLast3,
-              marketSignal: pointsSp?.marketSignal ?? null,
-            });
-            for (const sp of proj?.projections ?? []) {
-              projsByStat.set(sp.stat, {
-                mid: sp.mid,
-                low: sp.low,
-                high: sp.high,
-                baseline: sp.baseline,
-                factors: sp.factors,
-                last10: sp.last10,
-                last5: sp.last5,
-                last3: sp.last3,
-                marketSignal: sp.marketSignal ?? null,
-                // Pass through the structured bookLine (with isPregame
-                // flag) so the prose can render the locked pregame
-                // value vs the live in-game value distinctly.
-                bookLine: sp.bookLine ?? null,
-              });
-            }
-            const candidates: StatCandidate[] = [];
-            for (const stat of ["points", "rebounds", "assists", "threes", "pra"] as StatKind[]) {
-              const sProj = projsByStat.get(stat);
-              if (!sProj) continue;
-              const market = STAT_TO_MARKET[stat];
-              let sLines = standardLines.filter((l) => l.market === market);
-              // Underdog/PrizePicks resilience: when no live line is
-              // available for this stat (upstream blocked, rate-limited,
-              // or all sources timed out), fall back to the LOCKED
-              // pregame bookLine that was captured on the projection
-              // at first-analysis time. Without this, every player on
-              // every stat was filtered out the moment Underdog went
-              // down — leaving the matchup tab visibly empty. Shows
-              // the user the model's edge against the most recent
-              // line we ever captured rather than nothing.
-              if (sLines.length === 0 && sProj.bookLine?.value != null) {
-                sLines = [
-                  {
-                    book: sProj.bookLine.book,
-                    market,
-                    line: sProj.bookLine.value,
-                    playerName: p.name,
-                    fetchedAt: sProj.bookLine.capturedAt,
-                  } as BookLine,
-                ];
-              }
-              if (sLines.length === 0) continue;
-              const best = pickBestValueClient(sProj.mid, sLines);
-              if (!best) continue;
-              const edgeAbs = Math.abs(best.edge);
-              const threshold = STAT_EDGE_THRESHOLD[stat];
-              if (edgeAbs < threshold) continue;
-              candidates.push({
-                stat,
-                proj: sProj,
-                best,
-                edgeAbs,
-                edgeRatio: edgeAbs / threshold,
-              });
-            }
-            if (candidates.length === 0) return null;
-            // Best stat by edge-relative-to-threshold becomes the headline.
-            candidates.sort((a, b) => b.edgeRatio - a.edgeRatio);
-            return {
-              p,
-              playerId: proj?.playerId ?? null,
-              primary: candidates[0],
-              others: candidates.slice(1),
-            };
-          })
-          .filter((x): x is NonNullable<typeof x> => x !== null)
-          // Sort the player list strictly by confidence tier first, then
-          // by edge magnitude within tier — so STRONG picks always sit
-          // above any MODERATE or LEAN, and the most confident pick is
-          // at the very top of the list.
-          //
-          // The tier MUST come from `strengthFromEdge` — the same helper
-          // that drives the displayed badge color — otherwise a pick the
-          // UI shows as green "strong" can sort below a gray "lean"
-          // because the raw edge band disagrees with the market-signal-
-          // adjusted tier shown to the user. Using the same function for
-          // both guarantees the visible ordering matches the visible
-          // strength chips on every card.
-          .sort((a, b) => {
-            const tierRank = (cand: typeof a.primary): number => {
-              const tier = strengthFromEdge(
-                cand.edgeAbs,
-                cand.stat,
-                cand.proj.marketSignal,
-              );
-              if (tier === "strong") return 3;
-              if (tier === "moderate") return 2;
-              return 1; // "lean"
-            };
-            const ra = tierRank(a.primary);
-            const rb = tierRank(b.primary);
-            if (ra !== rb) return rb - ra;
-            // Within the same tier, the most signal floats up. Use raw
-            // absolute edge magnitude (not edgeRatio) so cross-stat
-            // comparisons reflect "how far past the threshold" in
-            // absolute terms — matches the chip's emphasis on edge size.
-            return b.primary.edgeAbs - a.primary.edgeAbs;
-          });
-
         if (evaluated.length === 0 && players.length > 0 && !linesLoading) {
           return (
             <div>
@@ -3120,8 +3153,7 @@ function SportsbookCompare({
               </span>
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: 22 }}>
-              {evaluated.map(({ p, playerId, primary, others }, rank) => {
-                const proj = projectionByName.get(canonClient(p.name));
+              {evaluated.map(({ p, proj, playerId, primary, others }, rank) => {
                 // Prefer the structured teamAbbr (real 3-letter code, drives
                 // teamColor lookup) — fall back to whatever was on the
                 // PlayerProjection's `team` field, which may be the full name.
@@ -3199,23 +3231,16 @@ function SportsbookCompare({
                         position: "relative",
                       }}
                     >
-                      {/* Avatar — NBA headshot when available, falls back to
-                          a colored circle with the player's initials. */}
-                      <div
-                        style={{
-                          position: "relative",
-                          width: 52,
-                          height: 52,
-                          borderRadius: "50%",
-                          padding: 2,
-                          background: `linear-gradient(135deg, ${tColor}, color-mix(in srgb, ${tColor} 45%, transparent))`,
-                          flexShrink: 0,
-                        }}
-                      >
+                      {/* Avatar — shared PlayerAvatar (headshot with tinted
+                          silhouette fallback); it draws its own gradient
+                          ring, so the wrapper only anchors the rank chip. */}
+                      <div style={{ position: "relative", flexShrink: 0 }}>
                         <PlayerAvatar
                           name={p.name}
                           headshotUrl={proj?.headshotUrl ?? null}
                           tintColor={tColor}
+                          size={52}
+                          ringWidth={2}
                         />
                         {/* Tiny rank chip in the corner so users can scan
                             "this is pick #N" at a glance. */}
@@ -3378,7 +3403,6 @@ function SportsbookCompare({
                         projection. Hidden when there are no signals (rare,
                         means baseline drives the projection). */}
                     {(() => {
-                      const proj = projectionByName.get(canonClient(p.name));
                       if (!proj) return null;
                       return (
                         <div
@@ -4200,92 +4224,6 @@ function canonClient(s: string): string {
     .replace(/[.'"`\-]/g, "")
     .trim()
     .toLowerCase();
-}
-
-// Avatar inner: tries the NBA headshot first, swaps to a tinted player
-// silhouette SVG if the URL is missing or the CDN 404s. The silhouette
-// reads as a "portrait" rather than a name initial, which keeps the visual
-// language consistent across players (player photo or stylized photo —
-// never a text bubble).
-function PlayerAvatar({
-  name,
-  headshotUrl,
-  tintColor,
-}: {
-  name: string;
-  headshotUrl: string | null;
-  tintColor: string;
-}) {
-  const [failed, setFailed] = useState(false);
-  const showImage = !!headshotUrl && !failed;
-  return (
-    <div
-      style={{
-        width: "100%",
-        height: "100%",
-        borderRadius: "50%",
-        // NBA headshots ship with a light grey gradient backdrop baked into
-        // the PNG, so the avatar circle uses a matching off-white so the
-        // photo doesn't look cut out. The silhouette path also sits on
-        // that surface in either theme.
-        background: "#e2e8f0",
-        overflow: "hidden",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-      }}
-    >
-      {showImage ? (
-        <img
-          src={headshotUrl!}
-          alt={name}
-          loading="lazy"
-          referrerPolicy="no-referrer"
-          onError={() => setFailed(true)}
-          style={{
-            width: "100%",
-            height: "100%",
-            objectFit: "cover",
-            objectPosition: "center 12%",
-          }}
-        />
-      ) : (
-        <SilhouetteSvg tint={tintColor} />
-      )}
-    </div>
-  );
-}
-
-function SilhouetteSvg({ tint }: { tint: string }) {
-  // Stylized basketball-player silhouette. Uses currentColor for the body
-  // and a separate fill for the negative-space accent, both tinted by the
-  // team color via inline styles so each tile feels custom.
-  return (
-    <svg
-      viewBox="0 0 64 64"
-      width="100%"
-      height="100%"
-      aria-hidden
-      style={{ color: tint, display: "block" }}
-    >
-      {/* Soft team-color wash behind the figure */}
-      <defs>
-        <linearGradient id="silhouetteBg" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor={tint} stopOpacity="0.18" />
-          <stop offset="100%" stopColor={tint} stopOpacity="0.05" />
-        </linearGradient>
-      </defs>
-      <rect width="64" height="64" fill="url(#silhouetteBg)" />
-      {/* Head */}
-      <circle cx="32" cy="24" r="11" fill="currentColor" opacity="0.85" />
-      {/* Shoulders / torso */}
-      <path
-        d="M12 64 C12 47 21 38 32 38 C43 38 52 47 52 64 Z"
-        fill="currentColor"
-        opacity="0.85"
-      />
-    </svg>
-  );
 }
 
 // Per-stat config for picking the headline player-prop bet. Edge thresholds

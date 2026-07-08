@@ -1324,12 +1324,22 @@ function blockOddsApiForQuota(): void {
   oddsApiQuotaBlockedUntil = Date.now() + ODDS_API_QUOTA_BACKOFF_MS;
 }
 
+// Positive cache for the OddsAPI slate. One request returns EVERY NBA
+// game's spreads/totals/h2h, so a per-game-view fetch was pure quota
+// burn: 500 free credits/month is ~16/day, which a handful of users
+// browsing the slate exhausted in hours. Game lines move slowly
+// pregame, so 45 min of staleness is invisible next to losing the
+// source entirely mid-month. Inflight coalescing mirrors the SGO
+// cache above — a burst of concurrent game views costs one credit.
+const ODDS_API_CACHE_MS = 45 * 60 * 1000;
+let oddsApiCache: { games: OddsApiGame[]; errors: string[]; fetchedAt: number } | null = null;
+let oddsApiInflight: Promise<{ games: OddsApiGame[]; errors: string[] }> | null = null;
+
 export async function fetchOddsApiLines(opts: {
   apiKey?: string;
   fetchImpl?: typeof fetch;
 } = {}): Promise<{ games: OddsApiGame[]; errors: string[] }> {
   const apiKey = opts.apiKey ?? process.env.ODDS_API_KEY;
-  const errors: string[] = [];
   if (!apiKey) {
     return {
       games: [],
@@ -1339,32 +1349,62 @@ export async function fetchOddsApiLines(opts: {
   if (isOddsApiQuotaBlocked()) {
     return { games: [], errors: ["odds_api_quota_exhausted"] };
   }
-  const fetchImpl = opts.fetchImpl ?? fetch;
-  const url = `${ODDS_API_BASE}?apiKey=${encodeURIComponent(apiKey)}&regions=us&markets=spreads,totals,h2h&oddsFormat=american`;
-  try {
-    const res = await fetchImpl(url, { headers: { Accept: "application/json" } });
-    if (!res.ok) {
-      const body = await res.text().catch(() => "");
-      // Detect the "quota exhausted" case explicitly. The body either
-      // includes OUT_OF_USAGE_CREDITS or the status itself is 401 — either
-      // way, mark this key as blocked for the backoff window so we don't
-      // spam the same error on every page load.
-      if (
-        res.status === 401 ||
-        res.status === 429 ||
-        /out_of_usage_credits|usage quota/i.test(body)
-      ) {
-        blockOddsApiForQuota();
-        errors.push("odds_api_quota_exhausted");
-      } else {
-        errors.push(`OddsAPI ${res.status}: ${body.slice(0, 200)}`);
-      }
-      return { games: [], errors };
+  const now = Date.now();
+  if (oddsApiCache && now - oddsApiCache.fetchedAt < ODDS_API_CACHE_MS) {
+    return { games: oddsApiCache.games, errors: oddsApiCache.errors };
+  }
+  if (oddsApiInflight) return oddsApiInflight;
+  oddsApiInflight = doFetchOddsApi({
+    apiKey,
+    fetchImpl: opts.fetchImpl ?? fetch,
+  }).finally(() => {
+    oddsApiInflight = null;
+  });
+  return oddsApiInflight;
+}
+
+async function doFetchOddsApi(opts: {
+  apiKey: string;
+  fetchImpl: typeof fetch;
+}): Promise<{ games: OddsApiGame[]; errors: string[] }> {
+  const errors: string[] = [];
+  const url = `${ODDS_API_BASE}?apiKey=${encodeURIComponent(opts.apiKey)}&regions=us&markets=spreads,totals,h2h&oddsFormat=american`;
+  const res = await fetchWithTimeout(
+    url,
+    { headers: { Accept: "application/json" } },
+    8_000,
+    opts.fetchImpl,
+  );
+  if (!res) {
+    errors.push("OddsAPI fetch timed out.");
+    return { games: [], errors };
+  }
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    // Detect the "quota exhausted" case explicitly. The body either
+    // includes OUT_OF_USAGE_CREDITS or the status itself is 401 — either
+    // way, mark this key as blocked for the backoff window so we don't
+    // spam the same error on every page load.
+    if (
+      res.status === 401 ||
+      res.status === 429 ||
+      /out_of_usage_credits|usage quota/i.test(body)
+    ) {
+      blockOddsApiForQuota();
+      errors.push("odds_api_quota_exhausted");
+    } else {
+      errors.push(`OddsAPI ${res.status}: ${body.slice(0, 200)}`);
     }
+    return { games: [], errors };
+  }
+  try {
     const json = (await res.json()) as OddsApiGame[];
+    // Empty slate is a real signal (nothing bookable in the window) —
+    // cache it too so off-hours traffic doesn't drip credits away.
+    oddsApiCache = { games: json, errors, fetchedAt: Date.now() };
     return { games: json, errors };
   } catch (err) {
-    errors.push(`OddsAPI fetch error: ${(err as Error).message}`);
+    errors.push(`OddsAPI parse error: ${(err as Error).message}`);
     return { games: [], errors };
   }
 }
@@ -1494,23 +1534,29 @@ export async function getLinesForGame(gameId: string): Promise<GameLines | null>
   const enablePrizePicks = process.env.FETCH_PRIZEPICKS === "1";
   const enableDraftKings = process.env.FETCH_DRAFTKINGS === "1";
 
-  // Game-level lines: try OddsAPI first (free 500/mo, has 6h cache).
-  // If OddsAPI returns nothing or hits its quota cooldown, auto-fall-
-  // back to SGO. SGO has a 30-min cache + 2.5K objects/month quota,
-  // and one fetch returns BOTH game-level (spread/total/h2h) AND
-  // player props at no extra cost — so the fallback also fills the
+  // Game-level lines: try OddsAPI first (free 500/mo, has 45-min
+  // cache). If OddsAPI returns nothing or hits its quota cooldown,
+  // auto-fall-back to SGO. SGO has a 30-min cache + 2.5K objects/month
+  // quota, and one fetch returns BOTH game-level (spread/total/h2h)
+  // AND player props at no extra cost — so the fallback also fills the
   // player_props gap. The user doesn't have to set FETCH_SGO=1
   // manually for this fallback to fire.
-  const oddsResult = await fetchOddsApiLines();
-  const oddsExhausted = oddsResult.errors.some((e) =>
-    /quota|exhausted|429/i.test(e),
-  );
-  const oddsGotData = (oddsResult.games?.length ?? 0) > 0;
-  const useSgoFallback = enableSgoForce || oddsExhausted || !oddsGotData;
-  const [sgoResult, udResult, ppResult, dkResult] = await Promise.all([
-    useSgoFallback
+  //
+  // The SGO decision depends on the OddsAPI outcome, so it chains off
+  // that promise — but everything else (Underdog etc.) has no such
+  // dependency and runs concurrently with OddsAPI instead of behind it.
+  const oddsPromise = fetchOddsApiLines();
+  const sgoPromise = oddsPromise.then((odds) => {
+    const oddsExhausted = odds.errors.some((e) => /quota|exhausted|429/i.test(e));
+    const oddsGotData = (odds.games?.length ?? 0) > 0;
+    const useSgoFallback = enableSgoForce || oddsExhausted || !oddsGotData;
+    return useSgoFallback
       ? fetchSportsGameOddsNba()
-      : Promise.resolve({ lines: [], errors: [] as string[] }),
+      : { lines: [] as BookLine[], errors: [] as string[] };
+  });
+  const [oddsResult, sgoResult, udResult, ppResult, dkResult] = await Promise.all([
+    oddsPromise,
+    sgoPromise,
     fetchUnderdogNba(),
     enablePrizePicks
       ? fetchPrizePicksNba()

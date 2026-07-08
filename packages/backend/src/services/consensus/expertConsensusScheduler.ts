@@ -24,7 +24,11 @@
 //     than re-extracting unchanged Reddit comments).
 
 import type { PrismaClient } from "@prisma/client";
-import { checkStaleSources, fetchExpertConsensus } from "./expertConsensus";
+import {
+  checkStaleSources,
+  cleanupUnmatchedExpertPickDuplicates,
+  fetchExpertConsensus,
+} from "./expertConsensus";
 import { reconcileExpertPicks } from "./expertSourceAccuracy";
 
 // How often a tick fires. Each tick refreshes EVERY upcoming game — we
@@ -160,6 +164,26 @@ export function startExpertConsensusScheduler(prisma: PrismaClient): () => void 
   // First tick after a small startup delay so we don't pay the
   // CLI-spinup cost on every dev hot-reload.
   const initial = setTimeout(() => {
+    // Heal duplicate unmatched-pick rows left by the pre-fix upsert
+    // (NULL playerId never matched the unique key, so every tick
+    // re-inserted them). Idempotent, so once-per-start is fine —
+    // fire-and-forget so a slow delete can't delay the first tick.
+    cleanupUnmatchedExpertPickDuplicates(prisma)
+      .then((removed) => {
+        if (removed > 0) {
+          // eslint-disable-next-line no-console
+          console.log(
+            `[expertConsensus] removed ${removed} duplicate unmatched expert_picks rows`,
+          );
+        }
+      })
+      .catch((e) => {
+        // eslint-disable-next-line no-console
+        console.warn(
+          "[expertConsensus] duplicate cleanup failed:",
+          (e as Error).message,
+        );
+      });
     runRefreshTick(prisma).catch((e) => {
       // eslint-disable-next-line no-console
       console.warn("[expertConsensus] initial tick failed:", (e as Error).message);

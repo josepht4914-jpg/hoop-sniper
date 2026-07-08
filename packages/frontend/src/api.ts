@@ -73,7 +73,10 @@ function ttlForPath(path: string): number {
   // (limit=15 for summary, limit=20 for table) — caching dedups the
   // overlap. Both stat-stable on the second-to-second timescale.
   if (path.startsWith("/games/best-bets")) return 60_000;
-  if (path.includes("/recent-games")) return 60_000;
+  // 30s (down from 60s): post-game box scores land within seconds of
+  // ingest, and the server now sends Cache-Control on this endpoint —
+  // the shorter client TTL keeps the two layers from compounding.
+  if (path.includes("/recent-games")) return 30_000;
   // /elo and /source-accuracy are aggregate snapshots that change
   // only when scores ingest (every 5 min via score-fast-poll) — a
   // 60s cache is safe.

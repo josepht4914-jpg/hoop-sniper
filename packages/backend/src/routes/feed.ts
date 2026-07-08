@@ -15,7 +15,7 @@
 
 import { FastifyInstance } from "fastify";
 import prisma from "../db";
-import { computeBestBets } from "../services/bestBets/computeBestBets";
+import { getOrComputeSnapshot } from "../services/bestBets/bestBetsSnapshot";
 
 const FRONTEND_URL = (process.env.FRONTEND_URL ?? "https://hoopsniper.app").replace(/\/$/, "");
 const FEED_TITLE = "Hoop Sniper — Tonight's NBA Best Bets";
@@ -48,12 +48,20 @@ export async function feedRoutes(app: FastifyInstance): Promise<void> {
 async function buildAtomXml(
   prismaClient: import("@prisma/client").PrismaClient,
 ): Promise<string> {
-  // Pull today's best bets via the shared computeBestBets pipeline —
-  // same ranking the email + frontend show, so feed readers see
-  // EXACTLY what the live page shows. Falls back gracefully when
-  // there's nothing today (no picks → empty feed with a single
-  // "no picks today" entry so subscribers know the source is alive).
-  const { data: bets, gameBets } = await computeBestBets(prismaClient);
+  // Read today's picks from the daily snapshot (July 2026 perf audit)
+  // — the same row /api/games/best-bets serves — instead of re-running
+  // the full computeBestBets pipeline per feed rebuild. Feed readers
+  // poll on schedules we don't control; each cache-miss rebuild was
+  // paying the whole multi-query compute AND could surface different
+  // picks than the page the entries deep-link to whenever upstream
+  // inputs shifted intra-day. The snapshot pins both: cheap read,
+  // byte-identical picks to /best-bets. getOrComputeSnapshot falls
+  // back to a live compute (and writes the row) only when no snapshot
+  // exists for today yet. Falls back gracefully when there's nothing
+  // today (no picks → empty feed with a single "no picks today" entry
+  // so subscribers know the source is alive).
+  const { result } = await getOrComputeSnapshot(prismaClient);
+  const { data: bets, gameBets } = result;
 
   const updatedIso = new Date().toISOString();
   const entries: string[] = [];

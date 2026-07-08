@@ -110,13 +110,23 @@ async function fetchMatchups(
       signal: controller.signal,
     });
     if (res.status === 429) {
-      // Rate-limited. Sleep 5s and retry once.
+      // Rate-limited. Sleep 5s and retry once — with its own abort
+      // timer. The retry used to go out signal-less, so a wedged
+      // socket on THIS attempt could hang the whole game-walk
+      // indefinitely (the outer timer only guards the first attempt).
       await sleep(5_000);
-      const retry = await fetchImpl(url, {
-        headers: STATS_HEADERS,
-      });
-      if (!retry.ok) return null;
-      return (await retry.json()) as MatchupResponse;
+      const retryController = new AbortController();
+      const retryTimer = setTimeout(() => retryController.abort(), 25_000);
+      try {
+        const retry = await fetchImpl(url, {
+          headers: STATS_HEADERS,
+          signal: retryController.signal,
+        });
+        if (!retry.ok) return null;
+        return (await retry.json()) as MatchupResponse;
+      } finally {
+        clearTimeout(retryTimer);
+      }
     }
     if (!res.ok) return null;
     return (await res.json()) as MatchupResponse;

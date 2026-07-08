@@ -187,15 +187,22 @@ const WEIGHT_MAX = 1.5;
 export async function getSourceAccuracy(
   prisma: PrismaClient,
 ): Promise<SourceAccuracy[]> {
-  const rows = await prisma.expertPick.findMany({
-    where: { reconciledAt: { not: null }, hit: { not: null } },
-    select: { source: true, hit: true },
+  // groupBy instead of loading every graded row — this runs on every
+  // Best Bets request and the graded-pick table grows without bound,
+  // so the row-per-pick scan got slower every day. Grouping on
+  // (source, hit) returns at most two rows per source and the counts
+  // are all the shrinkage math needs. `hit != null` implies the row
+  // was reconciled, so the old reconciledAt filter is redundant.
+  const rows = await prisma.expertPick.groupBy({
+    by: ["source", "hit"],
+    where: { hit: { not: null } },
+    _count: true,
   });
   const agg = new Map<string, { picks: number; hits: number }>();
   for (const r of rows) {
     const cur = agg.get(r.source) ?? { picks: 0, hits: 0 };
-    cur.picks++;
-    if (r.hit) cur.hits++;
+    cur.picks += r._count;
+    if (r.hit) cur.hits += r._count;
     agg.set(r.source, cur);
   }
   const out: SourceAccuracy[] = [];
@@ -220,14 +227,23 @@ export async function getSourceAccuracy(
   return out;
 }
 
-// Cached lookup: source → weight. Refreshed on each Best Bets request
-// (cheap) so as more picks reconcile, the weights stay fresh without
-// us having to invalidate anywhere.
+// Cached lookup: source → weight. Weights only move when picks
+// reconcile (once per 20-min scheduler tick at most), so a 5-min memo
+// keeps the hot Best Bets path from re-running the aggregation on
+// every request while staying fresher than the reconcile cadence.
+const WEIGHTS_MEMO_TTL_MS = 5 * 60 * 1000;
+let weightsMemo: { weights: Record<string, number>; fetchedAt: number } | null = null;
+
 export async function getSourceWeights(
   prisma: PrismaClient,
 ): Promise<Record<string, number>> {
+  const now = Date.now();
+  if (weightsMemo && now - weightsMemo.fetchedAt < WEIGHTS_MEMO_TTL_MS) {
+    return weightsMemo.weights;
+  }
   const acc = await getSourceAccuracy(prisma);
   const out: Record<string, number> = {};
   for (const a of acc) out[a.source] = a.weight;
+  weightsMemo = { weights: out, fetchedAt: now };
   return out;
 }
