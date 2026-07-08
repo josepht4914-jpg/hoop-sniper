@@ -79,6 +79,21 @@ async function postOnce(
   return (await res.json()) as AnthropicResponse;
 }
 
+// A fallback-model retry only helps when the failure is about the
+// requested MODEL itself (retired id, no access on this key). Rate
+// limits, overload, billing exhaustion, and network failures are
+// account/host-wide — retrying them on another model doubles the
+// doomed call, and for cheap-model callers (haiku extraction) it
+// silently re-runs the request on a pricier model.
+function isModelUnavailableError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  const status = msg.match(/^Anthropic API (\d{3}):/)?.[1];
+  if (!status) return false; // network / non-API failure
+  if (status === "404") return msg.includes("not_found_error");
+  if (status === "400" || status === "403") return /model/i.test(msg);
+  return false;
+}
+
 export async function claudeMessage(
   userPrompt: string,
   opts: ClaudeMessageOpts = {},
@@ -100,8 +115,14 @@ export async function claudeMessage(
   try {
     response = await postOnce(body, model, 0);
   } catch (err) {
-    // Fall back to sonnet if opus request fails (unknown model, access, etc.)
-    if (model !== FALLBACK_MODEL) {
+    // Fall back to sonnet ONLY when the requested model is the problem
+    // (unknown id, access). Everything else rethrows for the caller's
+    // own error handling (billing short-circuits, provider chains).
+    if (model !== FALLBACK_MODEL && isModelUnavailableError(err)) {
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[claude] model ${model} unavailable, retrying on ${FALLBACK_MODEL}: ${(err as Error).message.slice(0, 200)}`,
+      );
       response = await postOnce(body, FALLBACK_MODEL, 0);
     } else {
       throw err;

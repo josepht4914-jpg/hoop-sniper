@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "tsx watch src/index.ts",
-    "build": "tsc && node -e \"require('node:fs').cpSync('src/services/social/assets','dist/services/social/assets',{recursive:true})\"",
+    "build": "tsc",
     "start": "node dist/index.js",
     "test": "jest --forceExit --detectOpenHandles",
     "seed": "tsx src/scripts/seed.ts",

@@ -24,6 +24,7 @@
 //     └─ return count for the caller
 
 import { spawn } from "child_process";
+import { createHash } from "crypto";
 import { mkdtempSync, writeFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -88,6 +89,30 @@ interface ArticleSource {
 // Keys match the `source` string written to expert_picks.
 export const SOURCE_TIER: Record<string, SourceTier> = {};
 
+// Every outbound fetch in this file gets a hard timeout. Without one,
+// a single hung host (WAF tarpit, slow origin, dead TCP peer) stalls
+// the whole scheduler tick — the per-source catch paths only fire on
+// errors, and a hang isn't an error until the socket gives up (which
+// can be minutes). Mirrors sportsbookLines' fetchWithTimeout: returns
+// null on timeout/network error so callers keep their existing
+// fail-soft return-[] behavior.
+const FETCH_TIMEOUT_MS = 8_000;
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = FETCH_TIMEOUT_MS,
+): Promise<Response | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // ----------------------------------------------------------------------------
 // Source: Reddit r/sportsbook daily thread
 // ----------------------------------------------------------------------------
@@ -110,8 +135,10 @@ async function fetchRedditDailyThread(opts: {
     "q=NBA&restrict_sr=1&sort=new&t=day&limit=10";
   let listing: { data?: { children?: Array<{ data: { url: string; title: string; permalink: string } }> } };
   try {
-    const res = await fetch(url, { headers: { "User-Agent": REDDIT_USER_AGENT } });
-    if (!res.ok) return [];
+    const res = await fetchWithTimeout(url, {
+      headers: { "User-Agent": REDDIT_USER_AGENT },
+    });
+    if (!res || !res.ok) return [];
     listing = (await res.json()) as typeof listing;
   } catch {
     return [];
@@ -150,10 +177,10 @@ async function fetchRedditDailyThread(opts: {
       if (!permalink) return;
       const commentsUrl = `https://www.reddit.com${permalink}.json?limit=200&sort=top`;
       try {
-        const r = await fetch(commentsUrl, {
+        const r = await fetchWithTimeout(commentsUrl, {
           headers: { "User-Agent": REDDIT_USER_AGENT },
         });
-        if (!r.ok) return;
+        if (!r || !r.ok) return;
         const json = (await r.json()) as Array<{ data?: { children?: Array<{ data?: { body?: string; permalink?: string } }> } }>;
         const comments = json[1]?.data?.children ?? [];
         for (const c of comments) {
@@ -376,6 +403,61 @@ async function pooledMap<T, R>(
 // per cycle, well under any reasonable rate limit.
 const MAX_ARTICLES_PER_LISTING = 15;
 
+// Per-tick page cache. Every source URL is slate-wide (the listing
+// pages cover ALL of tonight's games), yet fetchExpertConsensus runs
+// once per game — so a 6-game slate was re-crawling the exact same
+// ~90 pages six times per scheduler tick. Caching the converted text
+// (plus the extracted article links, which are derived from the same
+// HTML) for one tick window means each page is fetched once per tick
+// regardless of slate size. The inflight map coalesces concurrent
+// callers so parallel per-source fetches for two games don't race
+// into duplicate requests. 15-min TTL < the 20-min tick cadence, so
+// every tick still sees fresh pages.
+interface CachedPage {
+  text: string;
+  links: string[];
+}
+const PAGE_CACHE_TTL_MS = 15 * 60 * 1000;
+const pageCache = new Map<string, { page: CachedPage | null; fetchedAt: number }>();
+const pageInflight = new Map<string, Promise<CachedPage | null>>();
+
+async function fetchPage(url: string): Promise<CachedPage | null> {
+  const hit = pageCache.get(url);
+  if (hit && Date.now() - hit.fetchedAt < PAGE_CACHE_TTL_MS) return hit.page;
+  const inflight = pageInflight.get(url);
+  if (inflight) return inflight;
+  const p = (async (): Promise<CachedPage | null> => {
+    const res = await fetchWithTimeout(url, {
+      headers: {
+        "User-Agent": BROWSER_UA,
+        Accept: "text/html,application/xhtml+xml",
+      },
+    });
+    if (!res || !res.ok) return null;
+    let html: string;
+    try {
+      html = await res.text();
+    } catch {
+      return null;
+    }
+    return { text: htmlToText(html), links: extractArticleLinks(html, url) };
+  })()
+    .then((page) => {
+      // Failures are cached too — a hard-down host shouldn't get
+      // re-hit by every remaining game on the slate within one tick.
+      for (const [k, v] of pageCache) {
+        if (Date.now() - v.fetchedAt >= PAGE_CACHE_TTL_MS) pageCache.delete(k);
+      }
+      pageCache.set(url, { page, fetchedAt: Date.now() });
+      return page;
+    })
+    .finally(() => {
+      pageInflight.delete(url);
+    });
+  pageInflight.set(url, p);
+  return p;
+}
+
 // Fetch HTML for a list of URLs, slice each for relevance against
 // tonight's player names, and return article-slice records ready for
 // Claude. Per-URL failures don't sink the run — we log and continue.
@@ -407,27 +489,20 @@ async function fetchHtmlArticles(opts: {
     }
   }
   const slices: ArticleSlice[] = [];
+  // Dedupe article URLs ACROSS listings, not just within one — a
+  // source's picks index and matchups index routinely link the same
+  // article, and drilling it from both produced duplicate slices
+  // (each of which cost a Claude extraction call downstream).
+  const seenArticleUrls = new Set<string>();
   for (const listingUrl of opts.urls) {
-    let listingHtml: string;
-    try {
-      const res = await fetch(listingUrl, {
-        headers: {
-          "User-Agent": BROWSER_UA,
-          Accept: "text/html,application/xhtml+xml",
-        },
-      });
-      if (!res.ok) continue;
-      listingHtml = await res.text();
-    } catch {
-      continue;
-    }
+    const listing = await fetchPage(listingUrl);
+    if (!listing) continue;
     // (a) Parse the listing page for relevance — single-page sources
     // (oddsshark, fantasypros) have their picks here directly, and
     // even multi-article sources sometimes inline a "today's slate"
     // summary on the index.
     {
-      const text = htmlToText(listingHtml);
-      const chunks = sliceForRelevance(text, wantNames, 3500);
+      const chunks = sliceForRelevance(listing.text, wantNames, 3500);
       for (const chunk of chunks) {
         slices.push({ source: opts.source, sourceUrl: listingUrl, text: chunk });
       }
@@ -435,32 +510,21 @@ async function fetchHtmlArticles(opts: {
     // (b) Drill into individual articles. For sources with no real
     // article structure (oddsshark, fantasypros), this typically
     // returns 0 candidates and the loop is a no-op.
-    const articleUrls = extractArticleLinks(listingHtml, listingUrl).slice(
-      0,
-      MAX_ARTICLES_PER_LISTING,
-    );
+    const articleUrls = listing.links
+      .filter((u) => !seenArticleUrls.has(u))
+      .slice(0, MAX_ARTICLES_PER_LISTING);
+    for (const u of articleUrls) seenArticleUrls.add(u);
     const articleSlices = await pooledMap(
       articleUrls,
       async (articleUrl): Promise<ArticleSlice[]> => {
-        try {
-          const ares = await fetch(articleUrl, {
-            headers: {
-              "User-Agent": BROWSER_UA,
-              Accept: "text/html,application/xhtml+xml",
-            },
-          });
-          if (!ares.ok) return [];
-          const ahtml = await ares.text();
-          const atext = htmlToText(ahtml);
-          const achunks = sliceForRelevance(atext, wantNames, 3500);
-          return achunks.map((chunk) => ({
-            source: opts.source,
-            sourceUrl: articleUrl,
-            text: chunk,
-          }));
-        } catch {
-          return [];
-        }
+        const page = await fetchPage(articleUrl);
+        if (!page) return [];
+        const achunks = sliceForRelevance(page.text, wantNames, 3500);
+        return achunks.map((chunk) => ({
+          source: opts.source,
+          sourceUrl: articleUrl,
+          text: chunk,
+        }));
       },
       3, // concurrency
     );
@@ -732,13 +796,13 @@ async function fetchBettingProsProps(opts: {
   const url = "https://www.bettingpros.com/nba/picks/prop-bets/";
   let html: string;
   try {
-    const res = await fetch(url, {
+    const res = await fetchWithTimeout(url, {
       headers: {
         "User-Agent": BROWSER_UA,
         Accept: "text/html,application/xhtml+xml",
       },
     });
-    if (!res.ok) return [];
+    if (!res || !res.ok) return [];
     html = await res.text();
   } catch {
     return [];
@@ -1157,10 +1221,16 @@ async function extractPicksViaCli(text: string, systemPrompt: string): Promise<s
   });
 }
 
+// Returns null when EVERY provider failed to produce output (billing
+// wall, rate limit, CLI crash) — the caller must NOT mark the slice
+// as processed in that case, so the next tick retries it. An empty
+// array means a provider DID answer and found no picks (or returned
+// unparseable output, which is deterministic for the same input);
+// both are safe to remember.
 async function extractPicks(
   text: string,
   systemPrompt: string,
-): Promise<ExtractedPick[]> {
+): Promise<ExtractedPick[] | null> {
   let raw: string | null = null;
   // Provider chain: Gemini (free tier) → Anthropic API → Claude Code
   // CLI. Whichever returns valid output first wins. The CLI is kept
@@ -1182,11 +1252,11 @@ async function extractPicks(
     if (!raw && hasClaudeApiKey()) raw = await extractPicksViaApi(text, systemPrompt);
     if (!raw && hasGeminiApiKey()) raw = await extractPicksViaGemini(text, systemPrompt);
   } else if (CLAUDE_BACKEND === "api") {
-    if (!hasClaudeApiKey()) return [];
+    if (!hasClaudeApiKey()) return null;
     raw = await extractPicksViaApi(text, systemPrompt);
     if (!raw) raw = await extractPicksViaCli(text, systemPrompt);
   } else if (CLAUDE_BACKEND === "gemini") {
-    if (!hasGeminiApiKey()) return [];
+    if (!hasGeminiApiKey()) return null;
     raw = await extractPicksViaGemini(text, systemPrompt);
     if (!raw && hasClaudeApiKey()) raw = await extractPicksViaApi(text, systemPrompt);
   } else {
@@ -1195,7 +1265,7 @@ async function extractPicks(
     if (!raw && hasClaudeApiKey()) raw = await extractPicksViaApi(text, systemPrompt);
     if (!raw) raw = await extractPicksViaCli(text, systemPrompt);
   }
-  if (!raw) return [];
+  if (!raw) return null;
 
   // Strip code fences if Claude wrapped the array in ```json ... ```.
   const fenced = raw.match(/```(?:json)?\s*([\s\S]+?)\s*```/);
@@ -1240,6 +1310,59 @@ async function extractPicks(
     });
   }
   return out;
+}
+
+// ----------------------------------------------------------------------------
+// Seen-slice cache
+// ----------------------------------------------------------------------------
+
+// Article slices barely change between ticks — a Covers preview or a
+// Reddit comment is the same text at 7:00 and at 7:20 — yet every
+// tick was re-sending each one to a PAID extraction call. Remembering
+// (gameId, sha256(text)) for 12h means an unchanged slice costs one
+// extraction per half-day instead of one per tick (~36x fewer calls).
+// Any edit to the article produces a new hash and re-extracts
+// immediately, so fresh picks still land within one tick. Keyed per
+// game because the same slate-wide article yields different picks
+// under each game's game-specific system prompt.
+const SLICE_SEEN_TTL_MS = 12 * 60 * 60 * 1000;
+// Hard cap so a pathological source (infinite-scroll listing, hash-
+// busting CDN chrome) can't grow the map without bound. ~90 pages ×
+// a few slices × a dozen games is well under this in practice.
+const SLICE_SEEN_MAX = 20_000;
+const seenSlices = new Map<string, number>(); // key → expiry epoch ms
+
+function sliceSeenKey(gameId: string, text: string): string {
+  return `${gameId}:${createHash("sha256").update(text).digest("hex")}`;
+}
+
+function isSliceSeen(key: string): boolean {
+  const expiry = seenSlices.get(key);
+  if (expiry == null) return false;
+  if (expiry <= Date.now()) {
+    seenSlices.delete(key);
+    return false;
+  }
+  return true;
+}
+
+function markSliceSeen(key: string): void {
+  const now = Date.now();
+  if (seenSlices.size >= SLICE_SEEN_MAX) {
+    // Sweep expired entries first; if the map is still full (all
+    // fresh), evict oldest-inserted — Map iterates in insertion order.
+    for (const [k, expiry] of seenSlices) {
+      if (expiry <= now) seenSlices.delete(k);
+    }
+    let excess = seenSlices.size - SLICE_SEEN_MAX + 1;
+    if (excess > 0) {
+      for (const k of seenSlices.keys()) {
+        seenSlices.delete(k);
+        if (--excess <= 0) break;
+      }
+    }
+  }
+  seenSlices.set(key, now + SLICE_SEEN_TTL_MS);
 }
 
 // ----------------------------------------------------------------------------
@@ -1431,6 +1554,45 @@ export async function checkStaleSources(
   return stale;
 }
 
+// One-shot heal for the duplicate rows the old NULL-playerId upsert
+// left behind (the `playerId: ""` lookup never matched a NULL row, so
+// every 20-min tick re-inserted the same unmatched picks). Keeps the
+// NEWEST row per (gameId, playerNameRaw, stat, source) and deletes
+// the rest. Idempotent — a healthy table is a no-op — so it's safe to
+// run on every process start; called from the consensus scheduler's
+// startup path so prod data heals on deploy without a manual script.
+export async function cleanupUnmatchedExpertPickDuplicates(
+  prisma: PrismaClient,
+): Promise<number> {
+  const rows = await prisma.expertPick.findMany({
+    where: { playerId: null },
+    select: {
+      id: true,
+      gameId: true,
+      playerNameRaw: true,
+      stat: true,
+      source: true,
+    },
+    // Newest first so the first row seen per natural key is the keeper.
+    orderBy: { fetchedAt: "desc" },
+  });
+  const kept = new Set<string>();
+  const doomed: string[] = [];
+  for (const r of rows) {
+    const key = `${r.gameId}::${r.playerNameRaw}::${r.stat}::${r.source}`;
+    if (kept.has(key)) doomed.push(r.id);
+    else kept.add(key);
+  }
+  // Chunked deletes keep the IN-list parameter count sane even after
+  // months of duplicate accumulation.
+  for (let i = 0; i < doomed.length; i += 1000) {
+    await prisma.expertPick.deleteMany({
+      where: { id: { in: doomed.slice(i, i + 1000) } },
+    });
+  }
+  return doomed.length;
+}
+
 export async function fetchExpertConsensus(
   prisma: PrismaClient,
   gameId: string,
@@ -1543,9 +1705,18 @@ export async function fetchExpertConsensus(
 
   // Extract picks from each slice. Sequential (not parallel) — Anthropic
   // rate limits free-tier accounts and we'd rather be slow than 429.
+  // Slices already extracted for this game within the seen-cache TTL
+  // are skipped — their picks are in expert_picks from the earlier
+  // tick and re-extracting identical text just re-produces them.
   const allPicks: Array<{ pick: ExtractedPick; source: string; sourceUrl: string | null }> = [];
   for (const sl of slices) {
+    const seenKey = sliceSeenKey(gameId, sl.text);
+    if (isSliceSeen(seenKey)) continue;
     const picks = await extractPicks(sl.text, systemPrompt);
+    // null = every provider failed — leave the slice unmarked so the
+    // next tick retries it once the provider recovers.
+    if (picks == null) continue;
+    markSliceSeen(seenKey);
     for (const p of picks) {
       allPicks.push({ pick: p, source: sl.source, sourceUrl: sl.sourceUrl });
     }
@@ -1599,37 +1770,66 @@ export async function fetchExpertConsensus(
   for (const { pick, source, sourceUrl } of allPicks) {
     const playerId = nameToPlayerId.get(canonName(pick.playerName)) ?? null;
     if (playerId) result.picksMatched++;
+    const playerNameRaw = pick.playerName.slice(0, 120);
+    const updateData = {
+      side: pick.side,
+      line: pick.line,
+      rationale: pick.rationale ?? null,
+      extractionConfidence: pick.confidence,
+      sourceUrl,
+      fetchedAt: new Date(),
+    };
+    const createData = {
+      gameId,
+      playerId,
+      playerNameRaw,
+      stat: pick.stat,
+      side: pick.side,
+      line: pick.line,
+      source,
+      sourceUrl,
+      extractionConfidence: pick.confidence,
+      rationale: pick.rationale ?? null,
+    };
     try {
-      await prisma.expertPick.upsert({
-        where: {
-          uniq_expert_pick: {
+      if (playerId) {
+        await prisma.expertPick.upsert({
+          where: {
+            uniq_expert_pick: {
+              gameId,
+              playerId,
+              stat: pick.stat,
+              source,
+            },
+          },
+          update: updateData,
+          create: createData,
+        });
+      } else {
+        // Unmatched picks store playerId NULL, and SQL NULL never
+        // equals NULL — so the compound-unique upsert above can't
+        // find them (the old `playerId: ""` lookup matched nothing
+        // and inserted a fresh duplicate row every tick). Emulate
+        // the upsert by hand, keyed on the raw name instead.
+        const existing = await prisma.expertPick.findFirst({
+          where: {
             gameId,
-            playerId: playerId ?? "",
+            playerId: null,
             stat: pick.stat,
             source,
+            playerNameRaw,
           },
-        },
-        update: {
-          side: pick.side,
-          line: pick.line,
-          rationale: pick.rationale ?? null,
-          extractionConfidence: pick.confidence,
-          sourceUrl,
-          fetchedAt: new Date(),
-        },
-        create: {
-          gameId,
-          playerId,
-          playerNameRaw: pick.playerName.slice(0, 120),
-          stat: pick.stat,
-          side: pick.side,
-          line: pick.line,
-          source,
-          sourceUrl,
-          extractionConfidence: pick.confidence,
-          rationale: pick.rationale ?? null,
-        },
-      });
+          select: { id: true },
+        });
+        if (existing) {
+          await prisma.expertPick.update({
+            where: { id: existing.id },
+            data: updateData,
+          });
+        } else {
+          await prisma.expertPick.create({ data: createData });
+        }
+      }
       result.picksWritten++;
       const stat = result.perSource[source];
       if (stat) stat.picksWritten++;

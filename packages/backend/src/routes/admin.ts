@@ -219,8 +219,27 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       include: {
         homeTeam: { select: { id: true, name: true, abbreviation: true } },
         awayTeam: { select: { id: true, name: true, abbreviation: true } },
-        predictions: true,
-        matchupAnalyses: { take: 1, orderBy: { generatedAt: "desc" } },
+        // Only what the grading below reads. predictions[0] feeds the
+        // total/spread/moneyline rows; matchupAnalyses[0] contributes
+        // playerProjections (the per-stat entries being graded) and
+        // generatedAt (the pre-tipoff check that rejects drifted
+        // in-game bookLines). Everything else on those rows — the
+        // calibration context features, the four tendencies blobs —
+        // is dead weight for this endpoint.
+        predictions: {
+          select: {
+            predictedTotal: true,
+            predictedHomeMargin: true,
+            predictedHomeWinProb: true,
+            bookSpreadHome: true,
+            bookSpreadBook: true,
+          },
+        },
+        matchupAnalyses: {
+          take: 1,
+          orderBy: { generatedAt: "desc" },
+          select: { playerProjections: true, generatedAt: true },
+        },
       },
     });
 

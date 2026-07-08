@@ -711,6 +711,11 @@ export async function playerRoutes(app: FastifyInstance): Promise<void> {
         };
       });
 
+      // Same 60s public cache the sibling aggregate endpoints
+      // (/shotchart, /onoff) send — box-score rows only change when a
+      // finished game's logs ingest, so a short shared cache absorbs
+      // the pick-tile chart's repeat fetches without staleness risk.
+      reply.header("Cache-Control", "public, max-age=60");
       return {
         data: {
           player: { id: player.id, name: `${player.firstName} ${player.lastName}` },
@@ -746,14 +751,42 @@ export async function playerRoutes(app: FastifyInstance): Promise<void> {
     if (from) dateFilter.date = { ...dateFilter.date, gte: new Date(from) };
     if (to) dateFilter.date = { ...dateFilter.date, lte: new Date(to) };
 
+    // Filter in Postgres, not JS (July 2026 perf audit). This used to
+    // load the ENTIRE lineup_snapshots table per request and let
+    // computeOnOff walk it — tens of thousands of rows over the wire
+    // to use a few hundred. "On" stints are any snapshot whose CSV
+    // lineup contains the player (the `contains` arms — also covers
+    // pre-trade stints with an old team). "Off" stints only make sense
+    // within the player's team's games, so we scope to those rather
+    // than counting every league-wide game the player sat (which the
+    // old full-table scan silently did, from the home team's
+    // perspective — pure noise in the off-court denominator).
+    // Most-recent-first + cap bounds the worst case; one team plays
+    // ~2.5k stints a season, so the cap only bites on multi-season
+    // backfills, and drops the oldest data first when it does.
+    const SNAPSHOT_CAP = 25_000;
     const snapshots = await prisma.lineupSnapshot.findMany({
-      where: { game: dateFilter },
+      where: {
+        game: dateFilter,
+        OR: [
+          ...(player.teamId
+            ? [
+                { game: { homeTeamId: player.teamId } },
+                { game: { awayTeamId: player.teamId } },
+              ]
+            : []),
+          { homePlayers: { contains: id } },
+          { awayPlayers: { contains: id } },
+        ],
+      },
       select: {
         homePlayers: true,
         awayPlayers: true,
         homePoints: true,
         awayPoints: true,
       },
+      orderBy: { game: { date: "desc" } },
+      take: SNAPSHOT_CAP,
     });
 
     const result = computeOnOff(id, snapshots);

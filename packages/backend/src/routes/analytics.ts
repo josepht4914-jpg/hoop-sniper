@@ -25,14 +25,52 @@ export async function analyticsRoutes(app: FastifyInstance): Promise<void> {
     if (from) dateFilter.date = { ...dateFilter.date, gte: new Date(from) };
     if (to) dateFilter.date = { ...dateFilter.date, lte: new Date(to) };
 
+    // Filter in Postgres, not JS (July 2026 perf audit — same fix as
+    // /players/:id/onoff). This used to load the ENTIRE
+    // lineup_snapshots table per request and let computeWowy walk it.
+    // The on-court splits are any snapshot whose CSV lineup contains
+    // either player (the `contains` arms — covers pre-trade stints);
+    // the both-off split only means anything within the two players'
+    // teams' games, so we scope to those instead of counting every
+    // unrelated league game as a "both off" stint (which the old
+    // full-table scan silently did). Most-recent-first + cap bounds
+    // the worst case; two teams play ~5k stints a season combined, so
+    // the cap only bites on multi-season backfills, and drops the
+    // oldest data first when it does.
+    const SNAPSHOT_CAP = 25_000;
+    const pair = await prisma.player.findMany({
+      where: { id: { in: [playerA, playerB] } },
+      select: { teamId: true },
+    });
+    const teamIds = [
+      ...new Set(
+        pair.map((p) => p.teamId).filter((t): t is string => t != null),
+      ),
+    ];
     const snapshots = await prisma.lineupSnapshot.findMany({
-      where: { game: dateFilter },
+      where: {
+        game: dateFilter,
+        OR: [
+          ...(teamIds.length > 0
+            ? [
+                { game: { homeTeamId: { in: teamIds } } },
+                { game: { awayTeamId: { in: teamIds } } },
+              ]
+            : []),
+          { homePlayers: { contains: playerA } },
+          { awayPlayers: { contains: playerA } },
+          { homePlayers: { contains: playerB } },
+          { awayPlayers: { contains: playerB } },
+        ],
+      },
       select: {
         homePlayers: true,
         awayPlayers: true,
         homePoints: true,
         awayPoints: true,
       },
+      orderBy: { game: { date: "desc" } },
+      take: SNAPSHOT_CAP,
     });
 
     const result = computeWowy(playerA, playerB, snapshots);

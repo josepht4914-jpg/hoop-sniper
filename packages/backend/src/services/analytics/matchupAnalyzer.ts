@@ -26,8 +26,8 @@ import {
 import { loadEffectsForBeneficiary } from "./teammateOutEffects";
 import { loadOpponentPresenceEffects } from "./opponentPresenceEffects";
 import {
-  loadDefenderEffectForShooter,
-  loadAllDefenderEffectsForShooter,
+  loadDefenderEffectsForShooter,
+  createDefenderFallbackCache,
   type DefenderEffectLookup,
 } from "./defenderEffects";
 import {
@@ -453,7 +453,7 @@ export async function analyzeMatchup(
   // the two call paths can't drift). NBA externalIds prefix `004` for
   // playoffs.
   const isPlayoffTargetGame = /(?:^|_)004\d/.test(game.externalId ?? "");
-  const [homeContext, awayContext, headToHead, corrections, leagueRanks] = await Promise.all([
+  const [homeContext, awayContext, headToHead, corrections] = await Promise.all([
     buildTeamContext(prisma, game.homeTeamId, game.date, {
       opponentTeamId: game.awayTeamId,
       isHome: true,
@@ -464,19 +464,10 @@ export async function analyzeMatchup(
     }, isPlayoffTargetGame),
     computeHeadToHead(prisma, game.homeTeamId, game.awayTeamId, game.date),
     getCurrentCorrections(prisma),
-    computeLeagueRanks(prisma, game.date),
   ]);
-  // Series context — counts H2H wins in the recent 30 days to identify
-  // playoff series state. closeoutOpportunity = THIS team can clinch
-  // tonight (3+ wins, opponent <4); eliminationGame = THIS team faces
-  // a series-ending loss (opponent 3+ wins, this team <4). Empty in
-  // regular-season matchups (where last-30-day H2H rarely shows >=3 games).
-  const seriesContext = await computeSeriesContext(
-    prisma,
-    game.homeTeamId,
-    game.awayTeamId,
-    game.date,
-  );
+  // (League ranks + series context feed ONLY the blocking Claude
+  // payload; they load inside that gate below so the template-summary
+  // path — the one currently live — doesn't pay their 2 queries.)
   // Schedule context + referee crew — already ingested and feed per-
   // player factors; load them HERE so they can also shape the team-
   // level total/margin projection (the audit found these were missing
@@ -1034,6 +1025,17 @@ export async function analyzeMatchup(
     (homeTendencies.sampleGames + awayTendencies.sampleGames) > 0
   ) {
     try {
+      // League ranks + series context are consumed only by this payload,
+      // so their queries live inside the gate. Series context counts H2H
+      // wins in the recent 30 days to identify playoff series state.
+      // closeoutOpportunity = THIS team can clinch tonight (3+ wins,
+      // opponent <4); eliminationGame = THIS team faces a series-ending
+      // loss (opponent 3+ wins, this team <4). Empty in regular-season
+      // matchups (where last-30-day H2H rarely shows >=3 games).
+      const [leagueRanks, seriesContext] = await Promise.all([
+        computeLeagueRanks(prisma, game.date),
+        computeSeriesContext(prisma, game.homeTeamId, game.awayTeamId, game.date),
+      ]);
       // Per-contributor splits vs top/bottom-tier defenses, computed once
       // for both teams' top 5. Lets the prompt say "Jalen Johnson averages
       // 7.2 APG vs top-10 defenses, 9.4 APG vs bottom-10" without Claude
@@ -1623,17 +1625,176 @@ export async function analyzeMatchup(
         (homeContext.advanced.season.defRating ?? 0)
       : null;
 
-  for (const c of homeContext.topContributors.filter((c) => !sittingHome.has(c.playerId)).slice(0, 7)) {
+  // Matchup pace for the defender-effect per-100 → per-game conversion.
+  // The identical expression previously sat inline at every defender
+  // load call site; the per-player load bundles below share one value.
+  const defenderMatchupPace =
+    ((homeContext.advanced?.last15?.pace ?? homeContext.advanced?.season?.pace ?? 99) +
+      (awayContext.advanced?.last15?.pace ?? awayContext.advanced?.season?.pace ?? 99)) /
+    2;
+
+  // ─── Per-player I/O load phase ─────────────────────────────────────
+  // The contributor loops below used to issue ~8 loader round-trips per
+  // player, one player at a time — ~14 players × serial awaits was the
+  // dominant latency term on the matchup endpoint. All of these loaders
+  // are pure reads, so the I/O now runs concurrently HERE while the
+  // CPU-side factor/apply passes keep executing sequentially in the
+  // original player order — projections come out identical to the
+  // serial path. Two dependency chains are preserved inside each
+  // bundle: the scenario baseline keys off the picked defender's
+  // identity, and the career-vs-opponent dedup gate reads the recent
+  // baseline. The opponent-presence and multi-defender loads (formerly
+  // conditional on !scenarioApplied) are loaded eagerly and simply
+  // ignored when the scenario baseline takes primacy — read-only, so
+  // only the I/O shape changes, never the outputs.
+  const defenderFallbackCache = createDefenderFallbackCache();
+  const loadContributorBundle = async (
+    c: TeamContext["topContributors"][number],
+    opponentTeamId: string,
+    // Opponent players out tonight — filters the eligible defenders.
+    opponentOutIds: Set<string>,
+    // THIS player's teammates out tonight — keys the scenario baseline.
+    ownOutIds: Set<string>,
+  ) => {
+    const baselinePromise = loadRecentBaselineContext(
+      prisma,
+      c.playerId,
+      undefined,
+      game.date,
+    ).catch(() => null);
+    const defenderPromise = loadDefenderEffectsForShooter(
+      prisma,
+      c.playerId,
+      opponentTeamId,
+      opponentOutIds,
+      c.minutesPerGame,
+      defenderMatchupPace,
+      // Shooter's position drives the position-fallback compatibility
+      // gate so a backup C (Kornet) can't be returned as the "best
+      // aggregate defender" against a guard (Edwards). See N1 fix.
+      c.position ?? null,
+      defenderFallbackCache,
+    ).catch(() => ({ single: null, all: [] as DefenderEffectLookup[] }));
+    // Dedup flag for the career-vs-opponent factor: the shorter-window
+    // (120-day in-season) vs-opponent factor fires off c.splits.vsOpponent
+    // with sample ≥3; when it will fire, the career factor is suppressed
+    // — both encode "this player historically underperforms vs this
+    // opponent" and would double-count.
+    const shorterVsOppEmitted = (c.splits?.vsOpponent?.sample ?? 0) >= 3;
+    const [
+      ridgeEffects,
+      baseline,
+      defenderEffects,
+      scenario,
+      oppEffects,
+      injuryReturn,
+      careerVs,
+      foulTrouble,
+    ] = await Promise.all([
+      loadEffectsForBeneficiary(prisma, c.playerId, game.date).catch(
+        () => new Map() as Awaited<ReturnType<typeof loadEffectsForBeneficiary>>,
+      ),
+      baselinePromise,
+      defenderPromise,
+      defenderPromise
+        .then((d) =>
+          loadScenarioBaseline(
+            prisma,
+            c.playerId,
+            d.single?.defenderId ?? null,
+            [...ownOutIds],
+            365,
+            game.date, // asOf — strict upper bound prevents back-test leakage
+          ),
+        )
+        .catch(() => null),
+      loadOpponentPresenceEffects(prisma, c.playerId, game.date).catch(
+        () => new Map() as Awaited<ReturnType<typeof loadOpponentPresenceEffects>>,
+      ),
+      loadInjuryReturnContext(prisma, c.playerId, game.date).catch(() => null),
+      baselinePromise
+        .then((b) =>
+          loadCareerVsOpponentDelta(
+            prisma,
+            c.playerId,
+            opponentTeamId,
+            c.baselinePpg,
+            b,
+            game.date,
+            shorterVsOppEmitted,
+          ),
+        )
+        .catch(() => null),
+      loadFoulTroubleHistory(prisma, c.playerId, game.date).catch(() => null),
+    ]);
+    return {
+      c,
+      ridgeEffects,
+      baseline,
+      defenderEffects,
+      scenario,
+      oppEffects,
+      injuryReturn,
+      careerVs,
+      foulTrouble,
+    };
+  };
+  // Chunked fan-out: each bundle issues ~6 concurrent queries, home and
+  // away sides load together, and the default Prisma pool holds 10
+  // connections — unbounded fan-out would only queue on the pool (and
+  // risks pool timeouts on slow nights), so cap bundles per side.
+  const CONTRIBUTOR_LOAD_CHUNK = 5;
+  const loadSideBundles = async (
+    contributors: TeamContext["topContributors"],
+    opponentTeamId: string,
+    opponentOutIds: Set<string>,
+    ownOutIds: Set<string>,
+  ): Promise<Awaited<ReturnType<typeof loadContributorBundle>>[]> => {
+    const out: Awaited<ReturnType<typeof loadContributorBundle>>[] = [];
+    for (let i = 0; i < contributors.length; i += CONTRIBUTOR_LOAD_CHUNK) {
+      const chunk = contributors.slice(i, i + CONTRIBUTOR_LOAD_CHUNK);
+      out.push(
+        ...(await Promise.all(
+          chunk.map((c) =>
+            loadContributorBundle(c, opponentTeamId, opponentOutIds, ownOutIds),
+          ),
+        )),
+      );
+    }
+    return out;
+  };
+  const homeActiveContributors = homeContext.topContributors
+    .filter((c) => !sittingHome.has(c.playerId))
+    .slice(0, 7);
+  const awayActiveContributors = awayContext.topContributors
+    .filter((c) => !sittingAway.has(c.playerId))
+    .slice(0, 7);
+  const [homeBundles, awayBundles] = await Promise.all([
+    loadSideBundles(
+      homeActiveContributors,
+      awayContext.teamId,
+      awayOutForCorrelation,
+      homeOutForCorrelation,
+    ),
+    loadSideBundles(
+      awayActiveContributors,
+      homeContext.teamId,
+      homeOutForCorrelation,
+      awayOutForCorrelation,
+    ),
+  ]);
+
+  for (const bundle of homeBundles) {
+    const c = bundle.c;
     const usage = homeUsageBoosts[c.playerId];
     // Cold-start pre-check: does this player have ANY rows in the
     // ridge TeammateOutEffect table? If not, the per-pair layer below
     // will fire nothing and we should let the heuristic usageBoost
     // emit at half-strength as a directional fallback. Cheap indexed
-    // read on (beneficiaryId, stat) — same query the layered apply
-    // step runs anyway, only earlier so the projector gets the flag.
-    const homeRidgeEffects = await loadEffectsForBeneficiary(prisma, c.playerId, game.date).catch(
-      () => new Map() as Awaited<ReturnType<typeof loadEffectsForBeneficiary>>,
-    );
+    // read on (beneficiaryId, stat) — same rows the layered apply
+    // step consumes, pre-loaded in the bundle so the projector gets
+    // the flag.
+    const homeRidgeEffects = bundle.ridgeEffects;
     const homeColdStart = homeRidgeEffects.size === 0;
     // Pick the opposing (away) team's primary rebounder for tonight.
     // Drives the big-on-big "Competing rebounder" factor on the
@@ -1676,46 +1837,21 @@ export async function analyzeMatchup(
       archetype: archetypeByPlayer.get(c.playerId) ?? null,
       teammateOutColdStart: homeColdStart,
     });
-    // Recent-baseline context — loaded ONCE per shooter, reused below.
-    // Pass game.date as asOf so the baseline only looks at games BEFORE
+    // Recent-baseline context — loaded ONCE per shooter (in the bundle),
+    // reused below. game.date as asOf keeps the baseline to games BEFORE
     // tonight's tip — protects back-test/replay paths from leakage.
-    const homeBaseline = await loadRecentBaselineContext(
-      prisma,
-      c.playerId,
-      undefined,
-      game.date,
-    ).catch(() => null);
-    // Pick tonight's likely primary defender FIRST — both the scenario
-    // baseline AND the layered defender factor key off this player's
-    // identity. Lineup-aware (filters tonight's OUTs).
-    const homeDefenderEffect = await loadDefenderEffectForShooter(
-      prisma,
-      c.playerId,
-      awayContext.teamId,
-      awayOutForCorrelation,
-      c.minutesPerGame,
-      ((homeContext.advanced?.last15?.pace ?? homeContext.advanced?.season?.pace ?? 99) +
-        (awayContext.advanced?.last15?.pace ?? awayContext.advanced?.season?.pace ?? 99)) /
-        2,
-      // Shooter's position drives the position-fallback compatibility
-      // gate so a backup C (Kornet) can't be returned as the "best
-      // aggregate defender" against a guard (Edwards). See N1 fix.
-      c.position ?? null,
-    ).catch(() => null);
-    // Scenario-matched baseline: find historical games where THIS
-    // shooter played against THIS defender with THESE same teammates
-    // out, and pull the actual stat-line averages. When sample is
-    // strong (≥5 matched games), we apply this and skip the layered
-    // defender + teammate-out factors below — those would double-count
-    // since their effects are already in the matched games.
-    const homeScenario = await loadScenarioBaseline(
-      prisma,
-      c.playerId,
-      homeDefenderEffect?.defenderId ?? null,
-      [...homeOutForCorrelation],
-      365,
-      game.date, // asOf — strict upper bound prevents back-test leakage
-    ).catch(() => null);
+    const homeBaseline = bundle.baseline;
+    // Tonight's likely primary defender — both the scenario baseline
+    // AND the layered defender factor key off this player's identity.
+    // Lineup-aware (filters tonight's OUTs).
+    const homeDefenderEffect = bundle.defenderEffects.single;
+    // Scenario-matched baseline: historical games where THIS shooter
+    // played against THIS defender with THESE same teammates out, with
+    // the actual stat-line averages. When sample is strong (≥5 matched
+    // games), we apply this and skip the layered defender +
+    // teammate-out factors below — those would double-count since
+    // their effects are already in the matched games.
+    const homeScenario = bundle.scenario;
     const homeScenarioApplied = applyScenarioBaselineToProjections(
       allStats,
       homeScenario,
@@ -1757,9 +1893,7 @@ export async function analyzeMatchup(
       // player is on the floor, beneficiary's stat shifts by X."
       // Captures Wemby/Rudy-type matchups team-aggregates miss.
       // Double-dip gated by exposureToOpponentPlayer.
-      const homeOppEffects = await loadOpponentPresenceEffects(prisma, c.playerId, game.date).catch(
-        () => new Map() as Awaited<ReturnType<typeof loadOpponentPresenceEffects>>,
-      );
+      const homeOppEffects = bundle.oppEffects;
       const awayActivePlayerIds = awayContext.topContributors
         .filter((tc) => !sittingAway.has(tc.playerId))
         .map((tc) => tc.playerId);
@@ -1777,17 +1911,8 @@ export async function analyzeMatchup(
       // contributions across ALL eligible opposing defenders, not
       // just the single top-by-samples pick. Falls back to the
       // single-defender path when there are no measurable pair
-      // effects (position-fallback path inside loadDefenderEffectForShooter).
-      const allHomeDefenders = await loadAllDefenderEffectsForShooter(
-        prisma,
-        c.playerId,
-        awayContext.teamId,
-        awayOutForCorrelation,
-        c.minutesPerGame,
-        ((homeContext.advanced?.last15?.pace ?? homeContext.advanced?.season?.pace ?? 99) +
-          (awayContext.advanced?.last15?.pace ?? awayContext.advanced?.season?.pace ?? 99)) /
-          2,
-      ).catch(() => [] as Awaited<ReturnType<typeof loadAllDefenderEffectsForShooter>>);
+      // effects (position-fallback path inside the defender loader).
+      const allHomeDefenders = bundle.defenderEffects.all;
       // Multi-defender first IF measured pairs exist; otherwise fall back
       // to single-defender + position-fallback. We DON'T attempt a
       // double-fallback ("if multi returned 0 points-delta, also run
@@ -1823,30 +1948,11 @@ export async function analyzeMatchup(
     // emitted with an exposure-aware initial delta and gets
     // calibrated by the global factor-correction loop over time.
     {
-      const injuryReturn = await loadInjuryReturnContext(
-        prisma,
-        c.playerId,
-        game.date,
-      ).catch(() => null);
-      // Dedup: the shorter-window (120-day in-season) vs-opponent
-      // factor fires off c.splits.vsOpponent with sample ≥3. When it's
-      // going to fire, suppress the career-vs-opp factor — both encode
-      // "this player historically underperforms vs this opponent" and
-      // would double-count.
-      const homeShorterVsOppEmitted =
-        (c.splits?.vsOpponent?.sample ?? 0) >= 3;
-      const careerVs = await loadCareerVsOpponentDelta(
-        prisma,
-        c.playerId,
-        awayContext.teamId,
-        c.baselinePpg,
-        homeBaseline,
-        game.date,
-        homeShorterVsOppEmitted,
-      ).catch(() => null);
-      const foulTrouble = await loadFoulTroubleHistory(prisma, c.playerId, game.date).catch(
-        () => null,
-      );
+      const injuryReturn = bundle.injuryReturn;
+      // careerVs already carries the dedup vs the shorter-window
+      // vs-opponent factor — see the bundle loader's shorterVsOppEmitted.
+      const careerVs = bundle.careerVs;
+      const foulTrouble = bundle.foulTrouble;
       applyContextFactorsToProjections(
         allStats,
         homeBaseline,
@@ -1958,12 +2064,11 @@ export async function analyzeMatchup(
       usageBoost: usage,
     });
   }
-  for (const c of awayContext.topContributors.filter((c) => !sittingAway.has(c.playerId)).slice(0, 7)) {
+  for (const bundle of awayBundles) {
+    const c = bundle.c;
     const usage = awayUsageBoosts[c.playerId];
     // Cold-start pre-check (mirror of the home loop).
-    const awayRidgeEffects = await loadEffectsForBeneficiary(prisma, c.playerId, game.date).catch(
-      () => new Map() as Awaited<ReturnType<typeof loadEffectsForBeneficiary>>,
-    );
+    const awayRidgeEffects = bundle.ridgeEffects;
     const awayColdStart = awayRidgeEffects.size === 0;
     // Pick the opposing (home) team's primary rebounder for tonight.
     // Symmetric to the home-loop above.
@@ -2002,32 +2107,9 @@ export async function analyzeMatchup(
     });
     // Recent-baseline context (mirror of the home loop). Same asOf
     // guard — game.date upper bound prevents back-test leakage.
-    const awayBaseline = await loadRecentBaselineContext(
-      prisma,
-      c.playerId,
-      undefined,
-      game.date,
-    ).catch(() => null);
-    const awayDefenderEffect = await loadDefenderEffectForShooter(
-      prisma,
-      c.playerId,
-      homeContext.teamId,
-      homeOutForCorrelation,
-      c.minutesPerGame,
-      ((homeContext.advanced?.last15?.pace ?? homeContext.advanced?.season?.pace ?? 99) +
-        (awayContext.advanced?.last15?.pace ?? awayContext.advanced?.season?.pace ?? 99)) /
-        2,
-      // Shooter position for position-fallback compat (see N1 fix).
-      c.position ?? null,
-    ).catch(() => null);
-    const awayScenario = await loadScenarioBaseline(
-      prisma,
-      c.playerId,
-      awayDefenderEffect?.defenderId ?? null,
-      [...awayOutForCorrelation],
-      365,
-      game.date, // asOf — strict upper bound prevents back-test leakage
-    ).catch(() => null);
+    const awayBaseline = bundle.baseline;
+    const awayDefenderEffect = bundle.defenderEffects.single;
+    const awayScenario = bundle.scenario;
     const awayScenarioApplied = applyScenarioBaselineToProjections(
       allStats,
       awayScenario,
@@ -2057,9 +2139,7 @@ export async function analyzeMatchup(
       );
       // Opponent-presence effects (mirror of home-block) — opposing
       // team for an away player IS the home team.
-      const awayOppEffects = await loadOpponentPresenceEffects(prisma, c.playerId, game.date).catch(
-        () => new Map() as Awaited<ReturnType<typeof loadOpponentPresenceEffects>>,
-      );
+      const awayOppEffects = bundle.oppEffects;
       const homeActivePlayerIds = homeContext.topContributors
         .filter((tc) => !sittingHome.has(tc.playerId))
         .map((tc) => tc.playerId);
@@ -2076,16 +2156,7 @@ export async function analyzeMatchup(
       // Multi-defender summation (May 2026 v4) — same approach as
       // home block above. See applyMultiDefenderEffectsToProjections
       // for the full methodology.
-      const allAwayDefenders = await loadAllDefenderEffectsForShooter(
-        prisma,
-        c.playerId,
-        homeContext.teamId,
-        homeOutForCorrelation,
-        c.minutesPerGame,
-        ((homeContext.advanced?.last15?.pace ?? homeContext.advanced?.season?.pace ?? 99) +
-          (awayContext.advanced?.last15?.pace ?? awayContext.advanced?.season?.pace ?? 99)) /
-          2,
-      ).catch(() => [] as Awaited<ReturnType<typeof loadAllDefenderEffectsForShooter>>);
+      const allAwayDefenders = bundle.defenderEffects.all;
       // Multi-defender first IF measured pairs exist; otherwise fall back
       // to single-defender + position-fallback. Same gate as home block
       // — no double-fallback because multi has already mutated sp.mid
@@ -2105,27 +2176,11 @@ export async function analyzeMatchup(
     );
     // Mirror of the home-loop new-factor emission.
     {
-      const injuryReturn = await loadInjuryReturnContext(
-        prisma,
-        c.playerId,
-        game.date,
-      ).catch(() => null);
-      // Dedup: see home-loop comment above. Suppress the career-vs-opp
-      // factor when the shorter-window vs-opp factor will already fire.
-      const awayShorterVsOppEmitted =
-        (c.splits?.vsOpponent?.sample ?? 0) >= 3;
-      const careerVs = await loadCareerVsOpponentDelta(
-        prisma,
-        c.playerId,
-        homeContext.teamId,
-        c.baselinePpg,
-        awayBaseline,
-        game.date,
-        awayShorterVsOppEmitted,
-      ).catch(() => null);
-      const foulTrouble = await loadFoulTroubleHistory(prisma, c.playerId, game.date).catch(
-        () => null,
-      );
+      const injuryReturn = bundle.injuryReturn;
+      // Dedup vs the shorter-window vs-opponent factor is baked into
+      // the bundle load — see loadContributorBundle.
+      const careerVs = bundle.careerVs;
+      const foulTrouble = bundle.foulTrouble;
       applyContextFactorsToProjections(
         allStats,
         awayBaseline,
@@ -6328,7 +6383,7 @@ async function buildTeamContext(
   isPlayoffTargetGame: boolean = false,
 ): Promise<TeamContext> {
   const team = await prisma.team.findUnique({ where: { id: teamId }, select: { name: true } });
-  const [eloRow, recentGames, roster, advancedRows, playerStatsRows, playerGameLogs, careerGameLogs] = await Promise.all([
+  const [eloRow, recentGames, roster, advancedRows, playerStatsRows, careerGameLogs] = await Promise.all([
     prisma.eloRating.findUnique({ where: { teamId }, select: { rating: true } }),
     prisma.game.findMany({
       where: {
@@ -6381,14 +6436,23 @@ async function buildTeamContext(
         threesMadePerGame: true,
       },
     }),
+    // Career window: 18 months back. Used as a Bayesian prior for
+    // home/road splits — Edwards has hundreds of career games, so the
+    // career split has high effective N and stabilizes a noisy
+    // current-season split. Decayed/capped at projection time so
+    // career data acts like ~30 games of evidence rather than dominating.
+    //
+    // The 120-day "recent" window (bumped 75 → 120 for home/road split
+    // sample size) used to be its own query, but it's a strict subset
+    // of this one — same finished-game + asOf bounds, narrower gte —
+    // so it's now derived in memory below instead of re-reading ~25%
+    // of the same rows in a second round-trip. The select is the union
+    // of what both windows need.
     prisma.playerGameLog.findMany({
-      // Recent window: bumped 75 → 120 days. Captures ~10-12 more
-      // games per starter, which directly raises the sample-size
-      // confidence on home/road splits without changing the formula.
       where: {
         player: { teamId },
         game: {
-          date: { lt: asOf, gte: new Date(asOf.getTime() - 120 * 86_400_000) },
+          date: { lt: asOf, gte: new Date(asOf.getTime() - 540 * 86_400_000) },
           // CRITICAL: only include FINISHED games. Without this filter,
           // a game that's tipped off but hasn't ended yet (homeScore
           // still null because NBA Stats hasn't sent the final box) can
@@ -6432,38 +6496,15 @@ async function buildTeamContext(
         },
       },
     }),
-    // Career window: 18 months back. Used as a Bayesian prior for
-    // home/road splits — Edwards has hundreds of career games, so the
-    // career split has high effective N and stabilizes a noisy
-    // current-season split. Decayed/capped at projection time so
-    // career data acts like ~30 games of evidence rather than dominating.
-    prisma.playerGameLog.findMany({
-      where: {
-        player: { teamId },
-        game: {
-          date: { lt: asOf, gte: new Date(asOf.getTime() - 540 * 86_400_000) },
-          homeScore: { not: null },
-          awayScore: { not: null },
-        },
-      },
-      orderBy: { game: { date: "desc" } },
-      select: {
-        playerId: true,
-        points: true,
-        rebounds: true,
-        assists: true,
-        threesMade: true,
-        minutes: true,
-        game: {
-          select: {
-            date: true,
-            homeTeamId: true,
-            awayTeamId: true,
-          },
-        },
-      },
-    }),
   ]);
+  // Recent (120-day) rows, carved out of the career window in memory.
+  // The gte bound matches the old standalone query exactly (inclusive),
+  // and filtering the date-desc list preserves its ordering — same rows,
+  // same order, one query instead of two.
+  const recentLogCutoffMs = asOf.getTime() - 120 * 86_400_000;
+  const playerGameLogs = careerGameLogs.filter(
+    (row) => row.game.date.getTime() >= recentLogCutoffMs,
+  );
 
   const playerById = new Map(roster.map((p) => [p.id, p]));
   const impactByPlayer: Record<string, number> = {};
@@ -7458,7 +7499,12 @@ async function buildTeamContext(
   // ingested, which is a subset. That made pace look like 5-10 shots/game
   // for teams with sparse PBP coverage. Counting unique gameIds in the Shot
   // table gives the correct denominator.
-  const paceShotRows = await prisma.shot.findMany({
+  //
+  // Only COUNTS are consumed here, so aggregate in Postgres via groupBy
+  // instead of shipping ~15k raw rows per team just to count them —
+  // per-game counts sum to the same total / distinct-game denominator.
+  const paceShotGroups = await prisma.shot.groupBy({
+    by: ["gameId"],
     where: {
       teamId,
       game: {
@@ -7466,12 +7512,14 @@ async function buildTeamContext(
         homeScore: { not: null },
       },
     },
-    select: { gameId: true },
+    _count: { _all: true },
   });
-  const paceGames = new Set(paceShotRows.map((s) => s.gameId));
+  const paceShotCount = paceShotGroups.reduce((s, g) => s + g._count._all, 0);
   const pace = {
-    shotsPerGame: paceGames.size ? round(paceShotRows.length / paceGames.size, 1) : 0,
-    sampleSize: paceGames.size,
+    shotsPerGame: paceShotGroups.length
+      ? round(paceShotCount / paceShotGroups.length, 1)
+      : 0,
+    sampleSize: paceShotGroups.length,
   };
 
   // Build defense-by-zone index (ePts allowed) for player projection math.

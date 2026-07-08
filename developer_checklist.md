@@ -8,8 +8,8 @@ cd lfg
 npm install
 
 # Copy environment
-cp .env.example .env
-# Edit .env — set DATABASE_URL to your PostgreSQL instance
+cp packages/backend/.env.example packages/backend/.env
+# Edit it — set DATABASE_URL to your PostgreSQL instance
 
 # Generate Prisma client
 cd packages/backend

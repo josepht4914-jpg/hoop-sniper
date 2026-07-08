@@ -66,10 +66,22 @@ async function fetchSummary(
       signal: controller.signal,
     });
     if (res.status === 429) {
+      // Rate-limited retry gets its own abort timer — a signal-less
+      // retry on a wedged socket would hang the whole game-walk (the
+      // outer timer only guards the first attempt).
       await sleep(5_000);
-      const retry = await fetchImpl(url, { headers: STATS_HEADERS });
-      if (!retry.ok) return null;
-      return (await retry.json()) as SummaryResponse;
+      const retryController = new AbortController();
+      const retryTimer = setTimeout(() => retryController.abort(), 25_000);
+      try {
+        const retry = await fetchImpl(url, {
+          headers: STATS_HEADERS,
+          signal: retryController.signal,
+        });
+        if (!retry.ok) return null;
+        return (await retry.json()) as SummaryResponse;
+      } finally {
+        clearTimeout(retryTimer);
+      }
     }
     if (!res.ok) return null;
     return (await res.json()) as SummaryResponse;

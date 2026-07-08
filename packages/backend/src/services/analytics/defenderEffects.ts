@@ -582,6 +582,33 @@ function positionsCompatible(
   return true;
 }
 
+// Candidate rows for one (shooter, opponent roster) lookup. Pulls all
+// pair effects for this shooter on the opposing team; includes the
+// defender's player record so we can check current teamId (filter out
+// players who've been traded since accumulating matchups against this
+// shooter). Shared by the single-defender pick AND the multi-defender
+// list — the analyzer needs both per player, and this query used to
+// run twice with identical arguments per shooter per analyze.
+async function fetchPairCandidates(
+  prisma: PrismaClient,
+  shooterId: string,
+  opponentTeamId: string,
+) {
+  return prisma.defenderShooterEffect.findMany({
+    where: {
+      shooterId,
+      defender: { teamId: opponentTeamId },
+    },
+    include: {
+      defender: {
+        select: { id: true, firstName: true, lastName: true },
+      },
+    },
+    orderBy: { samples: "desc" },
+  });
+}
+type PairCandidates = Awaited<ReturnType<typeof fetchPairCandidates>>;
+
 export async function loadDefenderEffectForShooter(
   prisma: PrismaClient,
   shooterId: string,
@@ -594,24 +621,31 @@ export async function loadDefenderEffectForShooter(
   // against a guard. When null, fallback is unfiltered (legacy
   // behavior — used by callers without position data).
   shooterPosition?: string | null,
+  fallbackCache?: DefenderFallbackCache,
 ): Promise<DefenderEffectLookup | null> {
-  // Pull all candidates for this shooter on the opposing team. We
-  // include the defender's player record so we can check current
-  // teamId (filter out players who've been traded since accumulating
-  // matchups against this shooter).
-  const candidates = await prisma.defenderShooterEffect.findMany({
-    where: {
-      shooterId,
-      defender: { teamId: opponentTeamId },
-    },
-    include: {
-      defender: {
-        select: { id: true, firstName: true, lastName: true },
-      },
-    },
-    orderBy: { samples: "desc" },
-  });
+  const candidates = await fetchPairCandidates(prisma, shooterId, opponentTeamId);
+  return deriveSingleDefenderFromCandidates(
+    prisma,
+    candidates,
+    opponentTeamId,
+    outOpponentIds,
+    shooterMinutesPerGame,
+    matchupPace,
+    shooterPosition ?? null,
+    fallbackCache,
+  );
+}
 
+async function deriveSingleDefenderFromCandidates(
+  prisma: PrismaClient,
+  candidates: PairCandidates,
+  opponentTeamId: string,
+  outOpponentIds: Set<string>,
+  shooterMinutesPerGame: number,
+  matchupPace: number,
+  shooterPosition: string | null,
+  fallbackCache?: DefenderFallbackCache,
+): Promise<DefenderEffectLookup | null> {
   // Filter out OUT/DOUBTFUL defenders (lineup-awareness — see plan).
   // This is the user's specific concern: when Holiday is out, Murphy
   // should be picked instead.
@@ -648,7 +682,8 @@ export async function loadDefenderEffectForShooter(
       opponentTeamId,
       outOpponentIds,
       expectedPossessions,
-      shooterPosition ?? null,
+      shooterPosition,
+      fallbackCache,
     );
   }
 
@@ -659,7 +694,8 @@ export async function loadDefenderEffectForShooter(
       opponentTeamId,
       outOpponentIds,
       expectedPossessions,
-      shooterPosition ?? null,
+      shooterPosition,
+      fallbackCache,
     );
   }
 
@@ -768,6 +804,21 @@ export async function loadAllDefenderEffectsForShooter(
   shooterMinutesPerGame: number,
   matchupPace: number,
 ): Promise<DefenderEffectLookup[]> {
+  const candidates = await fetchPairCandidates(prisma, shooterId, opponentTeamId);
+  return deriveAllDefendersFromCandidates(
+    candidates,
+    outOpponentIds,
+    shooterMinutesPerGame,
+    matchupPace,
+  );
+}
+
+function deriveAllDefendersFromCandidates(
+  candidates: PairCandidates,
+  outOpponentIds: Set<string>,
+  shooterMinutesPerGame: number,
+  matchupPace: number,
+): DefenderEffectLookup[] {
   // Note: NO position-compatibility filter is applied here.
   // boxscorematchupsv3 records ACTUAL defender-shooter possessions
   // including switches — a backup C briefly guarding a guard during
@@ -778,18 +829,6 @@ export async function loadAllDefenderEffectsForShooter(
   // measured pairs are kept regardless of position; the existing
   // per-100 caps + credibility weighting + share-weighting handle
   // thin-sample switching residue without needing a position gate.
-  const candidates = await prisma.defenderShooterEffect.findMany({
-    where: {
-      shooterId,
-      defender: { teamId: opponentTeamId },
-    },
-    include: {
-      defender: {
-        select: { id: true, firstName: true, lastName: true },
-      },
-    },
-    orderBy: { samples: "desc" },
-  });
   const eligible = candidates.filter(
     (c) => !outOpponentIds.has(c.defenderId) && c.samples >= PAIR_MIN_SAMPLES,
   );
@@ -817,6 +856,46 @@ export async function loadAllDefenderEffectsForShooter(
   return results;
 }
 
+// Combined lookup for callers that need BOTH the single-defender pick
+// and the multi-defender list for the same shooter (the matchup
+// analyzer needs both per contributor). One candidates query serves
+// both derivations — the standalone loaders above each re-run the
+// identical query, which doubled the round-trips per player.
+export interface DefenderEffectsForShooter {
+  single: DefenderEffectLookup | null;
+  all: DefenderEffectLookup[];
+}
+
+export async function loadDefenderEffectsForShooter(
+  prisma: PrismaClient,
+  shooterId: string,
+  opponentTeamId: string,
+  outOpponentIds: Set<string>,
+  shooterMinutesPerGame: number,
+  matchupPace: number,
+  shooterPosition?: string | null,
+  fallbackCache?: DefenderFallbackCache,
+): Promise<DefenderEffectsForShooter> {
+  const candidates = await fetchPairCandidates(prisma, shooterId, opponentTeamId);
+  const single = await deriveSingleDefenderFromCandidates(
+    prisma,
+    candidates,
+    opponentTeamId,
+    outOpponentIds,
+    shooterMinutesPerGame,
+    matchupPace,
+    shooterPosition ?? null,
+    fallbackCache,
+  );
+  const all = deriveAllDefendersFromCandidates(
+    candidates,
+    outOpponentIds,
+    shooterMinutesPerGame,
+    matchupPace,
+  );
+  return { single, all };
+}
+
 // Minimum minutes-per-game thresholds for the position-level fallback.
 // Without a minutes filter, an end-of-bench wing with strong per-possession
 // defense (e.g. Javonte Green at ~13.9 mpg on DET) can outrank a 30-mpg
@@ -834,23 +913,37 @@ export async function loadAllDefenderEffectsForShooter(
 const FALLBACK_STARTER_MPG = 18;
 const FALLBACK_ROTATION_MPG = 12;
 
-// Position-level fallback: pick the OPPONENT's best perimeter
-// defender — measured as the player with the most-negative average
-// `shrunkPtsDelta` across all their shooter pairs (with sample ≥ 30
-// per pair). Used when the specific shooter doesn't have enough
-// pair-level history with anyone on the opponent.
-async function positionLevelFallback(
+type FallbackDefenderAgg = {
+  defenderId: string;
+  name: string;
+  position: string | null;
+  weightedPts: number;
+  weightedThrees: number;
+  weightedAst: number;
+  totalSamples: number;
+};
+interface FallbackAggregate {
+  defenders: FallbackDefenderAgg[];
+  mpgByDefender: Map<string, number>;
+}
+
+// Per-analyze cache for the fallback aggregate. The two queries behind
+// positionLevelFallback depend ONLY on opponentTeamId — the out-tonight,
+// position, and minutes filters all run in memory afterwards — yet the
+// aggregate was re-queried for every shooter on the side (~7 shooters ×
+// 2 queries per team per analyze). Callers that loop over a roster
+// create one cache per analyze and pass it through; the promise value
+// gives concurrent shooters single-flight semantics.
+export type DefenderFallbackCache = Map<string, Promise<FallbackAggregate>>;
+
+export function createDefenderFallbackCache(): DefenderFallbackCache {
+  return new Map();
+}
+
+async function loadFallbackAggregate(
   prisma: PrismaClient,
   opponentTeamId: string,
-  outOpponentIds: Set<string>,
-  expectedPossessions: number,
-  // Shooter's position. When non-null, only return defenders whose
-  // position is compatible (same broad bucket) with the shooter's.
-  // Prevents the "Kornet vs Edwards" matchup-impossibility bug where
-  // a backup C wins the fallback for an entire opposing roster of
-  // guards because his aggregate shrunkPtsDelta is most negative.
-  shooterPosition: string | null,
-): Promise<DefenderEffectLookup | null> {
+): Promise<FallbackAggregate> {
   // Pull all the opponent's defender effects with at least 30
   // possessions. Group by defender, average their pts deltas. Also
   // pull defender position so we can filter by compatibility.
@@ -870,16 +963,7 @@ async function positionLevelFallback(
       },
     },
   });
-  type DefenderAgg = {
-    defenderId: string;
-    name: string;
-    position: string | null;
-    weightedPts: number;
-    weightedThrees: number;
-    weightedAst: number;
-    totalSamples: number;
-  };
-  const agg = new Map<string, DefenderAgg>();
+  const agg = new Map<string, FallbackDefenderAgg>();
   for (const e of allEffects) {
     const cur =
       agg.get(e.defenderId) ?? {
@@ -915,13 +999,57 @@ async function positionLevelFallback(
   for (const r of mpgRows) {
     mpgByDefender.set(r.playerId, r.minutesPerGame);
   }
+  return { defenders: [...agg.values()], mpgByDefender };
+}
+
+function getFallbackAggregate(
+  prisma: PrismaClient,
+  opponentTeamId: string,
+  cache?: DefenderFallbackCache,
+): Promise<FallbackAggregate> {
+  if (!cache) return loadFallbackAggregate(prisma, opponentTeamId);
+  let promise = cache.get(opponentTeamId);
+  if (!promise) {
+    promise = loadFallbackAggregate(prisma, opponentTeamId);
+    cache.set(opponentTeamId, promise);
+    // Don't let one failed load poison every later shooter on this
+    // side — evict so the next caller retries, matching the old
+    // per-shooter query semantics where each attempt was independent.
+    void promise.catch(() => cache.delete(opponentTeamId));
+  }
+  return promise;
+}
+
+// Position-level fallback: pick the OPPONENT's best perimeter
+// defender — measured as the player with the most-negative average
+// `shrunkPtsDelta` across all their shooter pairs (with sample ≥ 30
+// per pair). Used when the specific shooter doesn't have enough
+// pair-level history with anyone on the opponent.
+async function positionLevelFallback(
+  prisma: PrismaClient,
+  opponentTeamId: string,
+  outOpponentIds: Set<string>,
+  expectedPossessions: number,
+  // Shooter's position. When non-null, only return defenders whose
+  // position is compatible (same broad bucket) with the shooter's.
+  // Prevents the "Kornet vs Edwards" matchup-impossibility bug where
+  // a backup C wins the fallback for an entire opposing roster of
+  // guards because his aggregate shrunkPtsDelta is most negative.
+  shooterPosition: string | null,
+  fallbackCache?: DefenderFallbackCache,
+): Promise<DefenderEffectLookup | null> {
+  const { defenders, mpgByDefender } = await getFallbackAggregate(
+    prisma,
+    opponentTeamId,
+    fallbackCache,
+  );
   // Filter to playing defenders, then pick the most-suppressing one
   // (most-negative average pts delta). When a shooter position is
   // supplied, also drop defenders whose position bucket can't plausibly
   // cover the shooter (G never defends C, etc.) — see positionsCompatible
   // for the bucket rules. This prevents the "Kornet (C) vs Edwards (G)"
   // misfire where the fallback over-fires across an entire roster.
-  let eligible = [...agg.values()]
+  let eligible = defenders
     .filter((d) => !outOpponentIds.has(d.defenderId))
     .filter((d) => d.totalSamples >= 100); // total across shooters
   if (shooterPosition) {
@@ -947,7 +1075,7 @@ async function positionLevelFallback(
   // A defender with no PlayerStats row gets mpg=0 and is treated as
   // ineligible; this is the safe default for two-way / G-League call-ups
   // who don't have a season scope row yet.
-  const mpgFor = (d: DefenderAgg) => mpgByDefender.get(d.defenderId) ?? 0;
+  const mpgFor = (d: FallbackDefenderAgg) => mpgByDefender.get(d.defenderId) ?? 0;
   let mpgFiltered = eligible.filter(
     (d) => mpgFor(d) >= FALLBACK_STARTER_MPG,
   );

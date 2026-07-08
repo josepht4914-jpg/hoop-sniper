@@ -106,6 +106,10 @@ export interface NbaIngestResult {
   seasonYear: string;
   teamsUpserted: number;
   gamesUpserted: number;
+  // Rows whose stored state already matches the feed — no write issued.
+  // The 5-min score poll runs against a mostly-static window, so on a
+  // steady-state tick nearly everything lands here.
+  gamesUnchanged: number;
   gamesSkipped: number;
   skipReasons: {
     notYetPlayed: number;
@@ -227,32 +231,38 @@ export async function ingestNbaSchedule(
     }
   }
 
-  // Upsert teams (keyed on externalId = `nba_<teamId>`).
+  // Upsert teams (keyed on externalId = `nba_<teamId>`). One findMany
+  // powers both the unchanged-row skip and the FK map below — team
+  // names/tricodes essentially never change mid-season, so on a warm
+  // run this loop issues zero writes.
+  const allIds = Array.from(teams.keys()).map(teamIdToExternal);
+  const dbTeams = await prisma.team.findMany({
+    where: { externalId: { in: allIds } },
+    select: { id: true, externalId: true, name: true, abbreviation: true },
+  });
+  const teamByExt = new Map(dbTeams.map((row) => [row.externalId, row]));
   let teamsUpserted = 0;
   for (const t of teams.values()) {
-    await prisma.team.upsert({
-      where: { externalId: teamIdToExternal(t.teamId) },
-      create: {
-        externalId: teamIdToExternal(t.teamId),
-        name: `${t.teamCity} ${t.teamName}`.trim(),
-        abbreviation: normalizeTricode(t.teamTricode),
-      },
-      update: {
-        name: `${t.teamCity} ${t.teamName}`.trim(),
-        abbreviation: normalizeTricode(t.teamTricode),
-      },
+    const externalId = teamIdToExternal(t.teamId);
+    const name = `${t.teamCity} ${t.teamName}`.trim();
+    const abbreviation = normalizeTricode(t.teamTricode);
+    const existing = teamByExt.get(externalId);
+    if (existing && existing.name === name && existing.abbreviation === abbreviation) {
+      continue;
+    }
+    const row = await prisma.team.upsert({
+      where: { externalId },
+      create: { externalId, name, abbreviation },
+      update: { name, abbreviation },
+      select: { id: true, externalId: true, name: true, abbreviation: true },
     });
+    teamByExt.set(externalId, row);
     teamsUpserted++;
   }
 
   // Build tricode → team.id map to resolve FKs.
   const teamIdMap = new Map<number, string>();
-  const allIds = Array.from(teams.keys()).map(teamIdToExternal);
-  const dbTeams = await prisma.team.findMany({
-    where: { externalId: { in: allIds } },
-    select: { id: true, externalId: true },
-  });
-  for (const row of dbTeams) {
+  for (const row of teamByExt.values()) {
     const rawId = Number(row.externalId.replace(/^nba_/, ""));
     teamIdMap.set(rawId, row.id);
   }
@@ -266,7 +276,23 @@ export async function ingestNbaSchedule(
     const bMs = new Date(b.gameDateTimeUTC ?? b.gameDateEst).getTime();
     return aMs - bMs;
   });
+  // Preload existing rows once so unchanged games skip the upsert
+  // entirely. The score fast-poll re-runs this ingest every 5 minutes;
+  // without the diff that was ~1,300 serial upserts per tick against
+  // rows that hadn't moved.
+  const existingGames = await prisma.game.findMany({
+    where: { externalId: { in: games.map((g) => `nbagame_${g.gameId}`) } },
+    select: {
+      externalId: true,
+      date: true,
+      season: true,
+      homeScore: true,
+      awayScore: true,
+    },
+  });
+  const existingByExt = new Map(existingGames.map((g) => [g.externalId, g]));
   let gamesUpserted = 0;
+  let gamesUnchanged = 0;
   for (const g of games) {
     const homeId = teamIdMap.get(g.homeTeam.teamId);
     const awayId = teamIdMap.get(g.awayTeam.teamId);
@@ -307,6 +333,21 @@ export async function ingestNbaSchedule(
       updatePayload.homeScore = homeScoreNum;
       updatePayload.awayScore = awayScoreNum;
     }
+    // Skip the write when the stored row already matches everything the
+    // update would set. Score comparison mirrors the never-null-out
+    // guard above: without feed scores, stored scores aren't touched,
+    // so they can't make the row "changed".
+    const existing = existingByExt.get(externalId);
+    if (
+      existing &&
+      existing.date.getTime() === tipTime.getTime() &&
+      existing.season === seasonYear &&
+      (!hasScores ||
+        (existing.homeScore === homeScoreNum && existing.awayScore === awayScoreNum))
+    ) {
+      gamesUnchanged++;
+      continue;
+    }
     await prisma.game.upsert({
       where: { externalId },
       create: {
@@ -338,6 +379,7 @@ export async function ingestNbaSchedule(
     seasonYear,
     teamsUpserted,
     gamesUpserted,
+    gamesUnchanged,
     gamesSkipped,
     skipReasons: skip,
     range: { from: earliest, to: latest },

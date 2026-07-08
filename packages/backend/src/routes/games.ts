@@ -353,28 +353,31 @@ export async function gamesRoutes(app: FastifyInstance): Promise<void> {
         }
       : null;
 
-    if (!refresh) {
+    // POST-TIPOFF FREEZE (May 2026 audit fix v2, hardened July 2026):
+    // the tipped check is hoisted ABOVE the version-mismatch detector
+    // so a version bump cannot retroactively regenerate predictions
+    // for in-progress or finished games. The original v1 fix only
+    // blocked source-data invalidation, not version-bump invalidation
+    // — every projection-version bump (6 of them, v25→v31) was
+    // silently rewriting cached predictions for tipped games on next
+    // read. The bettor's pregame snapshot must stay frozen regardless
+    // of what new data lands or what code we ship later. `?refresh=1`
+    // used to bypass the freeze entirely; now that the site is public
+    // and account-less, any anonymous caller could use it to rewrite
+    // frozen predictions — so refresh is a no-op once the game has
+    // tipped (the cached path below serves the frozen analysis) and
+    // only forces a regen for un-tipped games.
+    const tipped =
+      game != null &&
+      (game.homeScore != null ||
+        game.awayScore != null ||
+        game.date.getTime() <= Date.now());
+
+    if (!refresh || tipped) {
       const cached = await prisma.matchupAnalysis.findUnique({ where: { gameId: id } });
       const cachedProjectionList = Array.isArray(cached?.playerProjections)
         ? (cached?.playerProjections as Array<Record<string, unknown>>)
         : [];
-      // POST-TIPOFF FREEZE (May 2026 audit fix v2): the tipped check
-      // is hoisted ABOVE the version-mismatch detector so a version
-      // bump cannot retroactively regenerate predictions for in-
-      // progress or finished games. The original v1 fix only blocked
-      // source-data invalidation (the `if (... && !tipped)` block
-      // below), not version-bump invalidation — every projection-
-      // version bump (today: 6 of them, v25→v31) was silently
-      // rewriting cached predictions for tipped games on next read.
-      // The bettor's pregame snapshot must stay frozen regardless of
-      // what new data lands or what code we ship later. Admin can
-      // still force-regenerate via `?refresh=1` — that path bypasses
-      // this entire block (gated by `if (!refresh)` above).
-      const tipped =
-        game != null &&
-        (game.homeScore != null ||
-          game.awayScore != null ||
-          game.date.getTime() <= Date.now());
       // Bump the version constant in matchupAnalyzer.ts when prose/prompt/
       // template wording changes. Any cached row whose projectionVersion
       // doesn't match the current one auto-refreshes on next view —
@@ -727,7 +730,25 @@ export async function gamesRoutes(app: FastifyInstance): Promise<void> {
       include: {
         homeTeam: { select: { id: true, name: true, abbreviation: true } },
         awayTeam: { select: { id: true, name: true, abbreviation: true } },
-        matchupAnalyses: { orderBy: { generatedAt: "desc" }, take: 1 },
+        // Only the analysis fields the slate actually consumes: the
+        // payload mapper reads the mismatch scores + summary, and
+        // prewarmMatchupAnalyses reads generatedAt + playerProjections
+        // + modelProjection for its staleness checks. The four
+        // tendencies JSON blobs + injury notes are matchup-page
+        // payload — pulling them here quadrupled the /upcoming row
+        // size for data nothing on this route ever touched.
+        matchupAnalyses: {
+          orderBy: { generatedAt: "desc" },
+          take: 1,
+          select: {
+            generatedAt: true,
+            homeMismatchScore: true,
+            awayMismatchScore: true,
+            summary: true,
+            playerProjections: true,
+            modelProjection: true,
+          },
+        },
       },
     });
   }
