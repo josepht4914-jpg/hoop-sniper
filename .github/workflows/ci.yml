@@ -27,6 +27,7 @@ jobs:
 
     env:
       DATABASE_URL: postgresql://lfg:lfg_password@localhost:5432/lfg_basketball_test?schema=public
+      JWT_SECRET: ci-test-secret
       NODE_ENV: test
 
     steps:
@@ -54,9 +55,6 @@ jobs:
       - name: Build frontend
         run: npm run build -w packages/frontend
 
-  # Container-build smoke test. Only worth the ~5 min of runner time
-  # when the container inputs actually changed — the images are built
-  # and discarded, so running it on every push to main was pure waste.
   docker:
     runs-on: ubuntu-latest
     needs: test
@@ -64,18 +62,7 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 2
-
-      - name: Check whether container inputs changed
-        id: filter
-        run: |
-          CHANGED=$(git diff --name-only HEAD^ HEAD -- \
-            'packages/backend/Dockerfile' 'packages/frontend/Dockerfile' \
-            'docker-compose.yml' 'package-lock.json' '.dockerignore' | wc -l)
-          echo "changed=$CHANGED" >> "$GITHUB_OUTPUT"
 
       - name: Build Docker images
-        if: steps.filter.outputs.changed != '0'
         run: |
           docker compose build

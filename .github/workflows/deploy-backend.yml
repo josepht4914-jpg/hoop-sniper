@@ -125,6 +125,17 @@ jobs:
         working-directory: _staging
         run: npm install --omit=dev --no-audit --no-fund
 
+      # @resvg/resvg-js's optional native binding for Linux must be
+      # explicitly installed since it's an optionalDependencies pull
+      # and npm's optional-resolution can drop the linux-x64-gnu
+      # variant on certain runners. Force-install with --no-save so
+      # the staged package.json stays unchanged.
+      - name: Install Linux native bindings
+        working-directory: _staging
+        run: |
+          npm install --omit=dev --no-save --no-audit --no-fund --force \
+            "@resvg/resvg-js-linux-x64-gnu" || true
+
       # In an npm workspaces setup, `@prisma/client` hoists to ROOT
       # `node_modules/` and `prisma generate` writes its output to
       # wherever it resolved `@prisma/client` from. That can be EITHER
