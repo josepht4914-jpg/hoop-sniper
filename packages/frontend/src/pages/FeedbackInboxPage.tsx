@@ -1,18 +1,15 @@
 // Feedback inbox — operator-only view of submissions from the
-// floating widget. Reads from GET /api/feedback (Clerk-auth gated)
-// and lets you mark items resolved with an optional note.
+// floating widget. Reads from GET /api/feedback (gated by the shared
+// ADMIN_TOKEN, sent as x-admin-token) and lets you mark items
+// resolved with an optional note.
 //
 // Filter tabs:
 //   Open      — unresolved only (default; the inbox view)
 //   Resolved  — already-handled items
 //   All       — everything
-//
-// For now this is gated only by Clerk auth (any signed-in user can
-// see it). Since you're the only operator, that's sufficient. To
-// restrict further, gate on `user.email === "your-email"` here.
 
 import { useEffect, useState } from "react";
-import { useAuth } from "@clerk/clerk-react";
+import { getAdminToken } from "../api";
 import { DocumentHead } from "../components/DocumentHead";
 
 interface FeedbackRow {
@@ -40,7 +37,6 @@ const CATEGORY_META: Record<string, { label: string; color: string }> = {
 };
 
 export function FeedbackInboxPage() {
-  const { getToken } = useAuth();
   const [rows, setRows] = useState<FeedbackRow[]>([]);
   const [filter, setFilter] = useState<Filter>("open");
   const [loading, setLoading] = useState(true);
@@ -50,10 +46,9 @@ export function FeedbackInboxPage() {
     setLoading(true);
     setErr(null);
     try {
-      const token = await getToken();
       const res = await fetch(
         `${import.meta.env.VITE_API_URL ?? ""}/api/feedback?resolved=${filter}&limit=100`,
-        { headers: { Authorization: `Bearer ${token}` } },
+        { headers: { "x-admin-token": getAdminToken() ?? "" } },
       );
       if (!res.ok) {
         const body = (await res.json().catch(() => ({}))) as { error?: string };
@@ -77,13 +72,12 @@ export function FeedbackInboxPage() {
     const note = window.prompt("Disposition note (optional):");
     if (note === null) return; // user cancelled
     try {
-      const token = await getToken();
       const res = await fetch(
         `${import.meta.env.VITE_API_URL ?? ""}/api/feedback/${id}/resolve`,
         {
           method: "POST",
           headers: {
-            Authorization: `Bearer ${token}`,
+            "x-admin-token": getAdminToken() ?? "",
             "Content-Type": "application/json",
           },
           body: JSON.stringify({ note: note || undefined }),

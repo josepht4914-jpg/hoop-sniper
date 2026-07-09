@@ -137,9 +137,18 @@ export async function ingestNbaInjuries(
     }
   }
 
-  // Load most-recent existing report per player in one query.
+  // Load most-recent existing report per player in one query. Bounded
+  // to the same 14-day window the clearance pass uses — without the
+  // cutoff this pulled every player's full report history (hundreds of
+  // rows per long-tenured player) just to read the top one. A latest
+  // row older than 14 days has already aged out of the analyzer's
+  // window anyway, so treating it as "no prior report" and writing a
+  // fresh row is the behavior we want.
   const latest = await prisma.injuryReport.findMany({
-    where: { playerId: { in: Array.from(matchedPlayerIds) } },
+    where: {
+      playerId: { in: Array.from(matchedPlayerIds) },
+      reportedAt: { gte: new Date(now.getTime() - 14 * 86_400_000) },
+    },
     orderBy: { reportedAt: "desc" },
     select: { id: true, playerId: true, status: true, note: true, reportedAt: true },
   });
@@ -154,7 +163,7 @@ export async function ingestNbaInjuries(
   }
 
   let injuriesWritten = 0;
-  let injuriesTouched = 0;
+  const touchIds: string[] = [];
   for (const m of matchedInjuries) {
     const prev = latestByPlayer.get(m.playerId);
     if (prev && prev.status === m.status && prev.note === m.note) {
@@ -162,16 +171,33 @@ export async function ingestNbaInjuries(
       // current. Critical for long-term injuries (OFS, multi-month recovery):
       // the matchup analyzer filters by a recent window, so a row from weeks
       // ago would drop out and the player would disappear from the report.
-      await prisma.injuryReport.update({
-        where: { id: prev.id },
-        data: { reportedAt: m.reportedAt },
-      });
-      injuriesTouched++;
+      // Collected here and touched in ONE updateMany below — on a full
+      // slate this loop was ~100 serial UPDATEs every 3-minute poll for
+      // rows that hadn't changed. Stamped with `now` (not the feed's
+      // date, which for long-term injuries stays pinned to the original
+      // report and would drag reportedAt backwards).
+      touchIds.push(prev.id);
       continue;
     }
-    const created = await prisma.injuryReport.create({ data: m });
+    // Clamp the stored timestamp into the 14-day lookup window. The
+    // feed's date stays pinned to the ORIGINAL report for long-term
+    // injuries, so writing it verbatim would create a row the next
+    // tick's bounded findMany above can't see — which would create
+    // ANOTHER copy, every poll, forever (and the stale date would also
+    // keep the player outside the analyzer's recency window).
+    const cutoff = new Date(now.getTime() - 14 * 86_400_000);
+    const created = await prisma.injuryReport.create({
+      data: { ...m, reportedAt: m.reportedAt >= cutoff ? m.reportedAt : now },
+    });
     latestByPlayer.set(m.playerId, { id: created.id, status: m.status, note: m.note });
     injuriesWritten++;
+  }
+  const injuriesTouched = touchIds.length;
+  if (touchIds.length > 0) {
+    await prisma.injuryReport.updateMany({
+      where: { id: { in: touchIds } },
+      data: { reportedAt: now },
+    });
   }
 
   // Clearance pass: any player whose latest record is an active-injury

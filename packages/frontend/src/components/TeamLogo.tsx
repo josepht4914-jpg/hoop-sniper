@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { teamColor } from "../pages/UpcomingGamesPage";
+import { teamColor } from "../lib/teamColors";
 
 // Round team logo with a colored-abbreviation fallback. ESPN's CDN
 // hosts every NBA team logo at a stable, abbreviation-keyed URL so

@@ -3,7 +3,7 @@ import { fetchPlayers, fetchMatchup, fetchShotChart, Player, MatchupData, ShotBi
 import { ShotChart } from "../components/ShotChart";
 import { DocumentHead } from "../components/DocumentHead";
 import { PlayerAvatar, nbaHeadshotUrl } from "../components/PlayerAvatar";
-import { teamColor } from "./UpcomingGamesPage";
+import { teamColor } from "../lib/teamColors";
 import { track } from "../lib/analytics";
 
 export function MatchupExplorer() {

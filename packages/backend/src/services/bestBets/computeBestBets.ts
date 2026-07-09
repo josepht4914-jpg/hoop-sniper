@@ -230,9 +230,17 @@ export async function computeBestBets(prisma: PrismaClient): Promise<BestBetsRes
   // SPECIFIC game has zero expert picks scraped for it (regardless
   // of how covered the rest of the slate is).
   const upcomingGameIds = upcoming.map((g) => g.id);
+  // playerId filter matches allExpertPicks below — rows that never
+  // resolved to a roster player can't feed the consensus join, so
+  // counting them as "coverage" would suppress the model-only
+  // fallback for games whose only picks are unusable.
   const perGameExpertCounts = await prisma.expertPick.groupBy({
     by: ["gameId"],
-    where: { gameId: { in: upcomingGameIds }, side: { not: null } },
+    where: {
+      gameId: { in: upcomingGameIds },
+      playerId: { not: null },
+      side: { not: null },
+    },
     _count: true,
   });
   const expertPicksByGame = new Map<string, number>();

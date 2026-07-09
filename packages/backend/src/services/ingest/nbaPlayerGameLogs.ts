@@ -9,6 +9,7 @@
 // specific date range from the admin panel.
 
 import prisma from "../../db";
+import { lastRosterSyncCompletedAt } from "./nbaRosters";
 
 const STATS_URL = "https://stats.nba.com/stats/leaguegamelog";
 
@@ -46,6 +47,9 @@ export interface PlayerGameLogIngestResult {
   // errors — 400 responses for out-of-window phase queries are
   // expected and not flagged.
   buckets?: Record<string, { rows: number; failed: boolean; reason?: string }>;
+  // Players whose Player.teamId was corrected from the game-log feed's
+  // TEAM_ABBREVIATION — the fastest trade signal we ingest.
+  teamMovesApplied?: number;
 }
 
 export async function ingestPlayerGameLogs(opts: {
@@ -216,7 +220,7 @@ export async function ingestPlayerGameLogs(opts: {
   const [players, games] = await Promise.all([
     prisma.player.findMany({
       where: { externalId: { in: playerExternalIds } },
-      select: { id: true, externalId: true },
+      select: { id: true, externalId: true, teamId: true },
     }),
     prisma.game.findMany({
       where: { externalId: { in: gameExternalIds } },
@@ -224,6 +228,7 @@ export async function ingestPlayerGameLogs(opts: {
     }),
   ]);
   const playerIdByExt = new Map(players.map((p) => [p.externalId, p.id]));
+  const currentTeamByPlayer = new Map(players.map((p) => [p.id, p.teamId]));
   // Map raw NBA gameId → internal id, regardless of which prefix variant
   // the games table happens to store.
   const gameIdByRaw = new Map<string, string>();
@@ -234,7 +239,61 @@ export async function ingestPlayerGameLogs(opts: {
 
   const unmatchedPlayers = new Set<string>();
   let unmatchedGames = 0;
-  let rowsWritten = 0;
+
+  // Stat columns compared when deciding whether an existing row needs a
+  // rewrite. Keep in sync with the `parsed` shape below.
+  const STAT_FIELDS = [
+    "points",
+    "rebounds",
+    "assists",
+    "threesMade",
+    "minutes",
+    "fgMade",
+    "fgAttempted",
+    "ftMade",
+    "ftAttempted",
+    "threesAttempted",
+    "steals",
+    "blocks",
+    "turnovers",
+    "personalFouls",
+    "offensiveReb",
+    "defensiveReb",
+    "plusMinus",
+  ] as const;
+  type StatData = {
+    points: number;
+    rebounds: number;
+    assists: number;
+    threesMade: number;
+    minutes: number;
+    fgMade: number;
+    fgAttempted: number;
+    ftMade: number;
+    ftAttempted: number;
+    threesAttempted: number | null;
+    steals: number | null;
+    blocks: number | null;
+    turnovers: number | null;
+    personalFouls: number | null;
+    offensiveReb: number | null;
+    defensiveReb: number | null;
+    plusMinus: number | null;
+  };
+
+  // Parse first, write second. Batching lets us do ONE findMany of
+  // existing (playerId, gameId) rows + ONE createMany for new rows,
+  // instead of ~450 serial awaited upserts per hourly tick — most of
+  // which were rewriting identical stats on already-final games.
+  const parsedByKey = new Map<string, { playerId: string; gameId: string; data: StatData }>();
+  // Trade propagation: each game-log row carries TEAM_ABBREVIATION —
+  // the fastest trade signal we get (a traded player's first game for
+  // the new team lands here hours before the 12-hour roster sync, and
+  // still lands if that sync fails). NOTE: the feed sorts DATE DESC
+  // *per season-type bucket*, but we concatenate Regular Season /
+  // PlayIn / Playoffs buckets, so "most recent row" must be tracked by
+  // max game date rather than first-seen order.
+  const latestTeamByPlayer = new Map<string, { ts: number; teamAbbr: string }>();
 
   for (const row of dash.rowSet) {
     const rawPlayerId = String(row[i.playerId] ?? "");
@@ -249,6 +308,14 @@ export async function ingestPlayerGameLogs(opts: {
       unmatchedGames++;
       continue;
     }
+    if (i.teamAbbr >= 0 && i.gameDate >= 0) {
+      const teamAbbr = String(row[i.teamAbbr] ?? "").toUpperCase();
+      const ts = Date.parse(String(row[i.gameDate] ?? ""));
+      if (teamAbbr && Number.isFinite(ts)) {
+        const cur = latestTeamByPlayer.get(playerId);
+        if (!cur || ts > cur.ts) latestTeamByPlayer.set(playerId, { ts, teamAbbr });
+      }
+    }
     // Pull every column NBA.com gives us. The required base stats
     // default to 0 if missing; the extended fields (steals, blocks,
     // etc.) stay null so we can tell "not ingested" from a real 0
@@ -259,7 +326,7 @@ export async function ingestPlayerGameLogs(opts: {
       const v = toInt(row[col]);
       return v ?? null;
     };
-    const data = {
+    const data: StatData = {
       points: toInt(row[i.pts]) ?? 0,
       rebounds: toInt(row[i.reb]) ?? 0,
       assists: toInt(row[i.ast]) ?? 0,
@@ -278,12 +345,113 @@ export async function ingestPlayerGameLogs(opts: {
       defensiveReb: readInt(safeIdx(i.dreb)),
       plusMinus: readInt(safeIdx(i.plusMinus)),
     };
-    await prisma.playerGameLog.upsert({
-      where: { playerId_gameId: { playerId, gameId } },
-      create: { playerId, gameId, ...data, fetchedAt: new Date() },
-      update: { ...data, fetchedAt: new Date() },
+    parsedByKey.set(`${playerId}:${gameId}`, { playerId, gameId, data });
+  }
+
+  let rowsWritten = 0;
+  if (parsedByKey.size > 0) {
+    const parsed = Array.from(parsedByKey.values());
+    const existingRows = await prisma.playerGameLog.findMany({
+      where: {
+        playerId: { in: Array.from(new Set(parsed.map((p) => p.playerId))) },
+        gameId: { in: Array.from(new Set(parsed.map((p) => p.gameId))) },
+      },
+      select: {
+        playerId: true,
+        gameId: true,
+        points: true,
+        rebounds: true,
+        assists: true,
+        threesMade: true,
+        minutes: true,
+        fgMade: true,
+        fgAttempted: true,
+        ftMade: true,
+        ftAttempted: true,
+        threesAttempted: true,
+        steals: true,
+        blocks: true,
+        turnovers: true,
+        personalFouls: true,
+        offensiveReb: true,
+        defensiveReb: true,
+        plusMinus: true,
+      },
     });
-    rowsWritten++;
+    const existingByKey = new Map(
+      existingRows.map((r) => [`${r.playerId}:${r.gameId}`, r]),
+    );
+    const fetchedAt = new Date();
+    const creates: Array<{ playerId: string; gameId: string; fetchedAt: Date } & StatData> = [];
+    const updates: Array<{ playerId: string; gameId: string; data: StatData }> = [];
+    for (const p of parsed) {
+      const prev = existingByKey.get(`${p.playerId}:${p.gameId}`);
+      if (!prev) {
+        creates.push({ playerId: p.playerId, gameId: p.gameId, fetchedAt, ...p.data });
+        continue;
+      }
+      if (STAT_FIELDS.some((f) => prev[f] !== p.data[f])) {
+        updates.push({ playerId: p.playerId, gameId: p.gameId, data: p.data });
+      }
+    }
+    if (creates.length > 0) {
+      // skipDuplicates guards the preload→insert window against a
+      // concurrent ingest (startup sweep + hourly tick can overlap).
+      const created = await prisma.playerGameLog.createMany({
+        data: creates,
+        skipDuplicates: true,
+      });
+      rowsWritten += created.count;
+    }
+    // Stat corrections after the fact (NBA.com scorer adjustments) are
+    // rare — individual updates here stay in the single digits.
+    for (const u of updates) {
+      await prisma.playerGameLog.update({
+        where: { playerId_gameId: { playerId: u.playerId, gameId: u.gameId } },
+        data: { ...u.data, fetchedAt },
+      });
+      rowsWritten++;
+    }
+  }
+
+  // Apply team moves detected above. Guards (July 2026 review):
+  //  1. Unknown tricode never moves a player (must map to a Team row).
+  //  2. Historical backfills never touch current rosters: when the
+  //     caller passed a dateTo in the past, the "latest game" in the
+  //     window says nothing about who the player plays for TODAY.
+  //  3. The roster feed is authoritative. A traded player's most
+  //     recent GAME is for his OLD team until he suits up for the new
+  //     one — without this gate, every hourly ingest flipped a freshly
+  //     roster-synced player back to the old team. Game-log evidence
+  //     only wins when it postdates the last completed roster sync
+  //     (+36h slack: game dates are midnight-anchored) AND is recent
+  //     enough (72h) that it plausibly reflects the current roster.
+  const nowMs = Date.now();
+  const isCurrentWindow = dateTo.getTime() >= nowMs - 24 * 3_600_000;
+  let teamMovesApplied = 0;
+  if (isCurrentWindow) {
+    const teamRows = await prisma.team.findMany({
+      select: { id: true, abbreviation: true },
+    });
+    const teamIdByAbbr = new Map(teamRows.map((t) => [t.abbreviation, t.id]));
+    const movesByTeam = new Map<string, string[]>();
+    for (const [playerId, latest] of latestTeamByPlayer) {
+      const mappedTeamId = teamIdByAbbr.get(latest.teamAbbr);
+      if (!mappedTeamId) continue;
+      if (currentTeamByPlayer.get(playerId) === mappedTeamId) continue;
+      if (latest.ts < nowMs - 72 * 3_600_000) continue;
+      if (latest.ts + 36 * 3_600_000 < lastRosterSyncCompletedAt) continue;
+      const list = movesByTeam.get(mappedTeamId) ?? [];
+      list.push(playerId);
+      movesByTeam.set(mappedTeamId, list);
+    }
+    for (const [teamId, playerIds] of movesByTeam) {
+      await prisma.player.updateMany({
+        where: { id: { in: playerIds } },
+        data: { teamId },
+      });
+      teamMovesApplied += playerIds.length;
+    }
   }
 
   // After any new game-log rows are written, kick off a background
@@ -311,6 +479,7 @@ export async function ingestPlayerGameLogs(opts: {
     dateFrom: mmddyyyy(dateFrom),
     dateTo: mmddyyyy(dateTo),
     buckets: perBucket,
+    teamMovesApplied,
   };
 }
 

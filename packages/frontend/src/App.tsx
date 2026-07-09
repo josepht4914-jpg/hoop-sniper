@@ -1,37 +1,70 @@
-import { useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useState } from "react";
 import { BrowserRouter, Routes, Route, NavLink, useLocation } from "react-router-dom";
-import { ClerkProvider, UserButton } from "@clerk/clerk-react";
 import { Analytics } from "@vercel/analytics/react";
 import { SpeedInsights } from "@vercel/speed-insights/react";
-import { PlayersPage } from "./pages/PlayersPage";
-import { PlayerPage } from "./pages/PlayerPage";
-import { MatchupExplorer } from "./pages/MatchupExplorer";
-import { AdminPage } from "./pages/AdminPage";
-import { DashboardPage } from "./pages/DashboardPage";
-import { EloPage } from "./pages/EloPage";
-import { EloTeamPage } from "./pages/EloTeamPage";
-import { UpcomingGamesPage, GameMatchupPage } from "./pages/UpcomingGamesPage";
-import { BestBetsPage } from "./pages/BestBetsPage";
-import { FeedbackInboxPage } from "./pages/FeedbackInboxPage";
-import { LandingPage } from "./pages/LandingPage";
-import {
-  OnboardingSuccessPage,
-  OnboardingCancelPage,
-} from "./pages/OnboardingPages";
 import { ThemeProvider, useTheme } from "./hooks/useTheme";
-import { AuthGate } from "./components/AuthGate";
 import { Logo } from "./components/Logo";
 import { FeedbackWidget } from "./components/FeedbackWidget";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { useIsAdmin } from "./hooks/useIsAdmin";
 
+// Route-level code splitting (July 2026 perf fix): every page used to
+// ship in one eager chunk, so a first-time visitor downloaded the
+// 2,400-line admin console and every D3 chart before the landing page
+// could paint. React.lazy splits each route into its own chunk that
+// loads on navigation; the shell (nav, theme, footer) stays eager.
+const LandingPage = lazy(() =>
+  import("./pages/LandingPage").then((m) => ({ default: m.LandingPage })),
+);
+const PlayersPage = lazy(() =>
+  import("./pages/PlayersPage").then((m) => ({ default: m.PlayersPage })),
+);
+const PlayerPage = lazy(() =>
+  import("./pages/PlayerPage").then((m) => ({ default: m.PlayerPage })),
+);
+const MatchupExplorer = lazy(() =>
+  import("./pages/MatchupExplorer").then((m) => ({ default: m.MatchupExplorer })),
+);
+const AdminPage = lazy(() =>
+  import("./pages/AdminPage").then((m) => ({ default: m.AdminPage })),
+);
+const DashboardPage = lazy(() =>
+  import("./pages/DashboardPage").then((m) => ({ default: m.DashboardPage })),
+);
+const EloPage = lazy(() =>
+  import("./pages/EloPage").then((m) => ({ default: m.EloPage })),
+);
+const EloTeamPage = lazy(() =>
+  import("./pages/EloTeamPage").then((m) => ({ default: m.EloTeamPage })),
+);
+const UpcomingGamesPage = lazy(() =>
+  import("./pages/UpcomingGamesPage").then((m) => ({ default: m.UpcomingGamesPage })),
+);
+const GameMatchupPage = lazy(() =>
+  import("./pages/UpcomingGamesPage").then((m) => ({ default: m.GameMatchupPage })),
+);
+const BestBetsPage = lazy(() =>
+  import("./pages/BestBetsPage").then((m) => ({ default: m.BestBetsPage })),
+);
+const FeedbackInboxPage = lazy(() =>
+  import("./pages/FeedbackInboxPage").then((m) => ({ default: m.FeedbackInboxPage })),
+);
+
+function RouteFallback() {
+  return (
+    <div className="dash-empty" style={{ marginTop: "2rem" }} aria-busy="true">
+      <p>Loading…</p>
+    </div>
+  );
+}
+
 interface NavLinkSpec {
   to: string;
   label: string;
   end?: boolean;
-  // adminOnly = hidden from nav for non-admins AND a guard redirects
-  // any non-admin who types the URL directly. Cosmetic on the
-  // frontend; the backend route is independently enforced.
+  // adminOnly = hidden from nav unless the operator token is present.
+  // Cosmetic on the frontend; the backend route is independently
+  // enforced via x-admin-token.
   adminOnly?: boolean;
 }
 
@@ -72,9 +105,9 @@ function PrimaryNav() {
   useEffect(() => {
     setOpen(false);
   }, [location.pathname]);
-  // Filter out admin-only links for non-admin users. The actual
-  // route protection is handled by AdminRouteGuard below — this is
-  // just the visible nav surface.
+  // Filter out admin-only links unless the operator token is present.
+  // The actual protection is the backend token check — this is just
+  // the visible nav surface.
   const visibleLinks = NAV_LINKS.filter((l) => !l.adminOnly || isAdmin);
   return (
     <nav className="lfg-nav" aria-label="Primary">
@@ -106,27 +139,9 @@ function PrimaryNav() {
       </div>
       <div style={{ display: "flex", alignItems: "center", gap: "0.75rem" }}>
         <ThemeToggle />
-        <UserButton afterSignOutUrl="/" />
       </div>
     </nav>
   );
-}
-
-// Wrap admin-only routes so a non-admin who types /admin or
-// /feedback into the URL bar gets bounced back to the dashboard.
-// Backend routes are independently gated; this is just the UX layer
-// to avoid showing them an error page or a blank protected screen.
-function AdminRouteGuard({ children }: { children: React.ReactNode }) {
-  const isAdmin = useIsAdmin();
-  if (!isAdmin) {
-    return (
-      <div className="dash-empty" style={{ marginTop: "2rem" }}>
-        <h3>Not available</h3>
-        <p>This area is only visible to operators of the site.</p>
-      </div>
-    );
-  }
-  return <>{children}</>;
 }
 
 function AppShell() {
@@ -149,134 +164,84 @@ function AppShell() {
             margin: "0 auto",
           }}
         >
-          <Routes>
-            <Route path="/dashboard" element={<DashboardPage />} />
-            <Route path="/elo" element={<EloPage />} />
-            <Route path="/elo/:teamId" element={<EloTeamPage />} />
-            <Route path="/best-bets" element={<BestBetsPage />} />
-            <Route path="/upcoming" element={<UpcomingGamesPage />} />
-            <Route path="/games/:id" element={<GameMatchupPage />} />
-            <Route path="/players" element={<PlayersPage />} />
-            <Route path="/players/:id" element={<PlayerPage />} />
-            <Route path="/matchups" element={<MatchupExplorer />} />
-            <Route
-              path="/admin"
-              element={
-                <AdminRouteGuard>
-                  <AdminPage />
-                </AdminRouteGuard>
-              }
-            />
-            <Route
-              path="/feedback"
-              element={
-                <AdminRouteGuard>
-                  <FeedbackInboxPage />
-                </AdminRouteGuard>
-              }
-            />
-          </Routes>
+          <Suspense fallback={<RouteFallback />}>
+            <Routes>
+              <Route path="/dashboard" element={<DashboardPage />} />
+              <Route path="/elo" element={<EloPage />} />
+              <Route path="/elo/:teamId" element={<EloTeamPage />} />
+              <Route path="/best-bets" element={<BestBetsPage />} />
+              <Route path="/upcoming" element={<UpcomingGamesPage />} />
+              <Route path="/games/:id" element={<GameMatchupPage />} />
+              <Route path="/players" element={<PlayersPage />} />
+              <Route path="/players/:id" element={<PlayerPage />} />
+              <Route path="/matchups" element={<MatchupExplorer />} />
+              <Route path="/admin" element={<AdminPage />} />
+              <Route path="/feedback" element={<FeedbackInboxPage />} />
+              <Route
+                path="*"
+                element={
+                  <div className="dash-empty" style={{ marginTop: "2rem" }}>
+                    <h3>Page not found</h3>
+                    <p>That page doesn&apos;t exist. Try the Dashboard.</p>
+                  </div>
+                }
+              />
+            </Routes>
+          </Suspense>
         </main>
 
         <footer className="lfg-footer">
           <span className="lfg-footer-brand">Hoop Sniper</span>
           <span className="lfg-footer-disclaimer">
-            NBA prop projections and best-bet curation. For informational and
-            educational use only — not betting advice.
+            NBA prop projections and best-bet curation. Free for everyone.
+            For informational and educational use only — not betting advice.
           </span>
         </footer>
       </div>
-      {/* Floating feedback button — fixed position, every authed page. */}
+      {/* Floating feedback button — fixed position, every page. */}
       <FeedbackWidget />
     </>
   );
 }
 
 // Routing matrix:
-//   /                       — landing page (signed-in users with access redirect to /dashboard)
-//   /onboarding/success     — Stripe Checkout return on success
-//   /onboarding/cancel      — Stripe Checkout return on cancel
-//   /dashboard, /best-bets, etc — gated app shell (auth + subscription required)
+//   /              — landing page
+//   everything else — the app shell. The whole site is free: no
+//   sign-in, no subscription, no gates.
 function AppRoutes() {
   return (
     <Routes>
-      <Route path="/" element={<LandingPage />} />
-      <Route path="/onboarding/success" element={<OnboardingSuccessPage />} />
-      <Route path="/onboarding/cancel" element={<OnboardingCancelPage />} />
+      <Route
+        path="/"
+        element={
+          <Suspense fallback={<RouteFallback />}>
+            <LandingPage />
+          </Suspense>
+        }
+      />
       <Route path="/*" element={<AppShell />} />
     </Routes>
   );
 }
 
 export function App() {
-  const publishableKey = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY;
-  if (!publishableKey) {
-    return (
-      <div style={{ padding: "2rem", fontFamily: "system-ui" }}>
-        <h1>Configuration error</h1>
-        <p>VITE_CLERK_PUBLISHABLE_KEY is not set. Add it to your .env.local file.</p>
-      </div>
-    );
-  }
   return (
-    <ClerkProvider
-      publishableKey={publishableKey}
-      // Force the Clerk hosted modals to render with strong dark-on-
-      // light contrast. The default Clerk theme inherits the parent
-      // page's dark background but ships placeholder/label text in a
-      // very low-contrast gray that's invisible against #0d1117. Lock
-      // the modal surface to white + near-black text so signup/login
-      // is always readable regardless of site theme.
-      appearance={{
-        variables: {
-          colorBackground: "#ffffff",
-          colorText: "#0f172a",
-          colorTextSecondary: "#334155",
-          colorInputBackground: "#ffffff",
-          colorInputText: "#0f172a",
-          colorPrimary: "#2563eb",
-        },
-        elements: {
-          // Boost specifically the parts the user reported as invisible:
-          // the input field's placeholder + the field label above it.
-          formFieldLabel: { color: "#0f172a", fontWeight: 600 },
-          formFieldInput: {
-            color: "#0f172a",
-            backgroundColor: "#ffffff",
-            border: "1px solid #cbd5e1",
-          },
-          formFieldInputShowPasswordButton: { color: "#334155" },
-          identityPreviewText: { color: "#0f172a" },
-          formHeaderTitle: { color: "#0f172a" },
-          formHeaderSubtitle: { color: "#475569" },
-          dividerText: { color: "#475569" },
-          footerActionText: { color: "#475569" },
-          footerActionLink: { color: "#2563eb", fontWeight: 600 },
-        },
-      }}
-    >
-      <ThemeProvider>
-        <BrowserRouter>
-          {/* ErrorBoundary catches any thrown render exception and
-              shows a recovery screen instead of a blank white page.
-              Wraps inside the providers so the fallback can still
-              read theme variables, but outside AuthGate so an
-              error in the gate (or its children) is recoverable. */}
-          <ErrorBoundary>
-            <AuthGate>
-              <AppRoutes />
-            </AuthGate>
-          </ErrorBoundary>
-          {/* Vercel Analytics — auto pageviews + custom events via
-              src/lib/analytics.ts. No-op outside Vercel (local dev /
-              non-Vercel hosts) so the dashboard stays clean. */}
-          <Analytics />
-          {/* Vercel Speed Insights — real-user Core Web Vitals (LCP,
-              CLS, INP) reported to the project's Speed Insights tab.
-              Same no-op-outside-Vercel behavior. */}
-          <SpeedInsights />
-        </BrowserRouter>
-      </ThemeProvider>
-    </ClerkProvider>
+    <ThemeProvider>
+      <BrowserRouter>
+        {/* ErrorBoundary catches any thrown render exception and
+            shows a recovery screen instead of a blank white page. */}
+        <ErrorBoundary>
+          <AppRoutes />
+        </ErrorBoundary>
+        {/* Vercel Analytics — auto pageviews + custom events via
+            src/lib/analytics.ts. No-op outside Vercel (local dev /
+            non-Vercel hosts) so the dashboard stays clean. */}
+        <Analytics />
+        {/* Vercel Speed Insights — real-user Core Web Vitals (LCP,
+            CLS, INP) reported to the project's Speed Insights tab.
+            Same no-op-outside-Vercel behavior. */}
+        <SpeedInsights />
+      </BrowserRouter>
+    </ThemeProvider>
   );
 }

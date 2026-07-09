@@ -22,8 +22,7 @@ import { track as vercelTrack } from "@vercel/analytics";
 // privacy-first and we'd like to keep it that way.
 type AnalyticsEvent =
   // ── Funnel ────────────────────────────────────────────────────────
-  | "subscribe_clicked" // user clicked "Subscribe" / "Start trial"
-  | "subscribe_completed" // landed on /onboarding/success after Stripe
+  | "open_app_clicked" // landing-page CTA into the free app
   // ── Engagement ────────────────────────────────────────────────────
   | "pick_viewed" // user opened a specific game/matchup detail page
   | "matchup_explored" // user opened the MatchupExplorer page

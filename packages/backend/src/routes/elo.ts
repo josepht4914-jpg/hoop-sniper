@@ -1,10 +1,11 @@
 import { FastifyInstance } from "fastify";
+import { Prisma } from "@prisma/client";
 import prisma, { withRetry } from "../db";
 import { runEloBackfill } from "../services/analytics/eloEngine";
 import { espnScoreboardUrl, resolveEspnGameIds } from "../services/ingest/espnScoreboard";
 import { ingestNbaSchedule } from "../services/ingest/nbaStats";
 import { ingestNbaAdvancedStats } from "../services/ingest/nbaAdvancedStats";
-import { isAdminEmail } from "../services/auth/admin";
+import { requireAdminToken } from "../services/auth/adminToken";
 
 // In-memory cache for /api/elo/:teamId/history responses.
 //
@@ -44,34 +45,30 @@ export async function eloRoutes(app: FastifyInstance): Promise<void> {
         orderBy: { rating: "desc" },
       }),
     );
-    // Fix (May 2026 review): the prior implementation issued one
-    // `eloHistory.findMany` per team (30 round-trips on a 30-team
-    // payload). Replace with a single bounded query that fetches the
-    // most-recent ~150 history rows (enough to cover 5 per team) and
-    // group in memory. Limit-then-group rather than DISTINCT-on-team
-    // because the latter requires a Postgres-specific extension.
+    // Perf fix (July 2026): the previous query had no row bound — it
+    // pulled EVERY elo_history row for all 30 teams (the whole table,
+    // thousands of rows) on each request and kept only 5 per team in
+    // memory. That full-table read was the dominant cost of the ELO
+    // page. Replace with a windowed query that lets Postgres do the
+    // top-5-per-team using the existing [teamId, gameDate] index.
     const teamIds = ratings.map((r) => r.teamId);
-    const allRecent = teamIds.length
+    const recentRows = teamIds.length
       ? await withRetry(() =>
-          prisma.eloHistory.findMany({
-            where: { teamId: { in: teamIds } },
-            orderBy: [{ teamId: "asc" }, { gameDate: "desc" }],
-            select: { teamId: true, delta: true, postRating: true, gameDate: true },
-          }),
+          prisma.$queryRaw<Array<{ team_id: string; delta: number }>>`
+            SELECT team_id, delta FROM (
+              SELECT team_id, delta,
+                     ROW_NUMBER() OVER (PARTITION BY team_id ORDER BY game_date DESC) AS rn
+              FROM elo_history
+              WHERE team_id IN (${Prisma.join(teamIds)})
+            ) t WHERE rn <= 5`,
         )
       : [];
-    const recentByTeam = new Map<string, Array<{ delta: number; postRating: number; gameDate: Date }>>();
-    for (const h of allRecent) {
-      let bucket = recentByTeam.get(h.teamId);
-      if (!bucket) {
-        bucket = [];
-        recentByTeam.set(h.teamId, bucket);
-      }
-      if (bucket.length < 5) bucket.push(h);
+    const trendByTeam = new Map<string, number>();
+    for (const h of recentRows) {
+      trendByTeam.set(h.team_id, (trendByTeam.get(h.team_id) ?? 0) + h.delta);
     }
     const trends = ratings.map((r) => {
-      const recent = recentByTeam.get(r.teamId) ?? [];
-      const trend = recent.reduce((s, h) => s + h.delta, 0);
+      const trend = trendByTeam.get(r.teamId) ?? 0;
       return {
         teamId: r.teamId,
         teamName: r.team.name,
@@ -258,22 +255,9 @@ export async function eloRoutes(app: FastifyInstance): Promise<void> {
   // these were exposed to any paid subscriber, who could DoS the
   // ingest pipeline (re-runs the entire NBA schedule fetch + ELO
   // backfill + Advanced Stats ingest — minutes of compute, multiple
-  // upstream API hits). They should require admin email since they
-  // duplicate the hourly scheduler's work and aren't user-facing.
-  const requireAdmin = async (req: import("fastify").FastifyRequest, reply: import("fastify").FastifyReply): Promise<boolean> => {
-    let user;
-    try {
-      user = await req.requireAuth();
-    } catch (err) {
-      reply.code(401).send({ error: `auth: ${(err as Error).message}` });
-      return false;
-    }
-    if (!isAdminEmail(user.email)) {
-      reply.code(403).send({ error: "admin only" });
-      return false;
-    }
-    return true;
-  };
+  // upstream API hits). They stay operator-only on the free site via
+  // the shared ADMIN_TOKEN header check.
+  const requireAdmin = requireAdminToken;
 
   // POST /api/elo/backfill — recompute ELO from scratch across all finished games
   app.post("/backfill", async (req, reply) => {

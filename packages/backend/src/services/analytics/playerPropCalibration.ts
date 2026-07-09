@@ -161,6 +161,87 @@ export async function recordPlayerPropPredictions(
   let created = 0;
   let skipped = 0;
   let skippedOut = 0;
+  // Strip any remaining suppressed factor labels at write time —
+  // belt-and-suspenders defense against legacy code paths or
+  // cached templates that still emit them. The May 2026 audit
+  // surfaced 72 rows persisted with "Heating up" on points (V4
+  // audit suppressed it) and 236 with "Closeout opportunity"
+  // (removed entirely). Filter them out before persisting.
+  const SUPPRESSED_LABELS_FOR_POINTS = new Set([
+    "Heating up",
+    "Closeout opportunity",
+    "Elimination game",
+  ]);
+  // Strip BOTH bare and "<sub-stat> · <label>" prefixed forms.
+  // PRA props carry sub-stat factors prefixed with "Points · " /
+  // "Rebounds · " / "Assists · " (matchupAnalyzer line 9449-9451).
+  // Earlier audit (May 2026) only checked bare labels — so PRA
+  // props slipped through with "Points · Closeout opportunity"
+  // visible in 21 of the top-25 worst-residual rows. Strip the
+  // prefix before checking the suppression set.
+  const stripStatPrefix = (label: string): string => {
+    const m = /^(Points|Rebounds|Assists|Threes)\s*·\s*(.+)$/.exec(label);
+    return m ? m[2] : label;
+  };
+  // Universally-pruned legacy labels (May 2026 audit): factors that
+  // were sign-flipped or PRUNE-verdict in the reconciled-row audit
+  // and are no longer emitted by current code. Strip on write so
+  // any legacy emission path or cached MatchupAnalysis JSON blob
+  // can't reintroduce them.
+  //
+  // History:
+  //   - "Closeout opportunity" / "Elimination game": removed
+  //     entirely; calibration rawScale -1.15 / -2.13 (sign-flipped)
+  //   - "Stronger at home" / "Weaker at home": no longer emitted;
+  //     rawScale -2.34 / sign-flipped, n=81/87 PRUNE
+  //   - "Stronger on the road": May 2026 #2 audit found n=60 in
+  //     worst-residual tail, meanPred +0.39 vs actual -1.16 PPG —
+  //     SIGN-FLIPPED. Mirror suppression of the home variant.
+  //   - "Limited on heavy-minute nights": n=26, meanPred -0.27 vs
+  //     actual +0.03 — sign-flipped on the small sample but
+  //     enough impact to warrant write-time strip.
+  const SUPPRESSED_LABELS_ALWAYS = new Set([
+    "Closeout opportunity",
+    "Elimination game",
+    "Stronger at home",
+    "Weaker at home",
+    "Stronger on the road",
+    "Limited on heavy-minute nights",
+  ]);
+  // Stat-conditional suppression — these factors are directionally
+  // correct on SOME stats but sign-flipped on others. Audit data:
+  //   "Production scales with minutes" (May 2026 #2 audit n=438):
+  //     points  -0.76 actual vs +0.37 predicted (sign-flipped)
+  //     threes  -0.61 actual vs +0.37 predicted (sign-flipped)
+  //     pra     -0.88 actual vs +0.37 predicted (sign-flipped)
+  //     rebounds +0.22 actual vs +0.37 predicted (correct dir, KEEP)
+  //     assists +0.03 actual vs +0.37 predicted (no signal, KEEP)
+  //   "Inconsistency penalty" V1 legacy (n=538):
+  //     points  -0.45 actual vs -0.73 predicted (correct dir, KEEP)
+  //     rebounds +0.95 actual vs -0.22 predicted (sign-flipped)
+  //     assists +0.16 actual vs -0.17 predicted (sign-flipped)
+  //     pra     +0.31 actual vs -0.39 predicted (sign-flipped)
+  //   "Favorable matchup" (n=108):
+  //     points  -0.85 actual vs +0.95 predicted (sign-flipped)
+  //     pra     same pattern (sign-flipped)
+  //     rebounds/assists/threes: directionally correct (KEEP)
+  const SUPPRESSED_LABELS_BY_STAT: Record<string, Set<string>> = {
+    points: new Set([
+      ...SUPPRESSED_LABELS_FOR_POINTS,
+      "Production scales with minutes",
+      "Favorable matchup",
+    ]),
+    threes: new Set(["Production scales with minutes"]),
+    rebounds: new Set(["Inconsistency penalty"]),
+    assists: new Set(["Inconsistency penalty"]),
+    pra: new Set([
+      ...SUPPRESSED_LABELS_FOR_POINTS,
+      "Production scales with minutes",
+      "Favorable matchup",
+      "Inconsistency penalty",
+    ]),
+  };
+  const rows: Prisma.PlayerPropPredictionCreateManyInput[] = [];
   for (const p of predictions) {
     const key = `${p.playerId}::${p.stat}`;
     if (existingKeys.has(key)) {
@@ -173,130 +254,61 @@ export async function recordPlayerPropPredictions(
       skippedOut++;
       continue;
     }
+    // Sanity floor: NBA counting stats can never be negative. The
+    // Monte Carlo + factor-stack pipeline can produce negative low
+    // bounds on ultra-low-volume threes/rebounds projections (e.g.
+    // a player with 0.1 baseline 3PM × −1.2 defender effect gives
+    // mid=−0.3). Floor at 0 here so the persisted row is internally
+    // valid. Audit (May 2026) found 1 row in the wild with low=−0.1
+    // — small but it reflects a missing write-time guard.
+    const predLow = Math.max(0, p.predictedLow);
+    const predMid = Math.max(predLow, p.predictedMid);
+    const predHigh = Math.max(predMid, p.predictedHigh);
+    const filteredFactors = Array.isArray(p.factors)
+      ? p.factors.filter((f) => {
+          const rawLabel = (f as { label?: string }).label ?? "";
+          const baseLabel = stripStatPrefix(rawLabel);
+          if (SUPPRESSED_LABELS_ALWAYS.has(baseLabel)) return false;
+          const statSet = SUPPRESSED_LABELS_BY_STAT[p.stat];
+          if (statSet && statSet.has(baseLabel)) return false;
+          return true;
+        })
+      : p.factors;
+    rows.push({
+      gameId,
+      playerId: p.playerId,
+      stat: p.stat,
+      predictedLow: predLow,
+      predictedMid: predMid,
+      predictedHigh: predHigh,
+      baseline: Math.max(0, p.baseline),
+      leaning: p.leaning,
+      bookLine: p.bookLine,
+      bookLineSource: p.bookLineSource,
+      factors: filteredFactors as unknown as Prisma.InputJsonValue,
+      position: p.position,
+      minutesPerGame: p.minutesPerGame,
+      archetype: p.archetype ?? null,
+    });
+  }
+  if (rows.length > 0) {
     try {
-      // Sanity floor: NBA counting stats can never be negative. The
-      // Monte Carlo + factor-stack pipeline can produce negative low
-      // bounds on ultra-low-volume threes/rebounds projections (e.g.
-      // a player with 0.1 baseline 3PM × −1.2 defender effect gives
-      // mid=−0.3). Floor at 0 here so the persisted row is internally
-      // valid. Audit (May 2026) found 1 row in the wild with low=−0.1
-      // — small but it reflects a missing write-time guard.
-      const predLow = Math.max(0, p.predictedLow);
-      const predMid = Math.max(predLow, p.predictedMid);
-      const predHigh = Math.max(predMid, p.predictedHigh);
-      // Strip any remaining suppressed factor labels at write time —
-      // belt-and-suspenders defense against legacy code paths or
-      // cached templates that still emit them. The May 2026 audit
-      // surfaced 72 rows persisted with "Heating up" on points (V4
-      // audit suppressed it) and 236 with "Closeout opportunity"
-      // (removed entirely). Filter them out before persisting.
-      const SUPPRESSED_LABELS_FOR_POINTS = new Set([
-        "Heating up",
-        "Closeout opportunity",
-        "Elimination game",
-      ]);
-      // Strip BOTH bare and "<sub-stat> · <label>" prefixed forms.
-      // PRA props carry sub-stat factors prefixed with "Points · " /
-      // "Rebounds · " / "Assists · " (matchupAnalyzer line 9449-9451).
-      // Earlier audit (May 2026) only checked bare labels — so PRA
-      // props slipped through with "Points · Closeout opportunity"
-      // visible in 21 of the top-25 worst-residual rows. Strip the
-      // prefix before checking the suppression set.
-      const stripStatPrefix = (label: string): string => {
-        const m = /^(Points|Rebounds|Assists|Threes)\s*·\s*(.+)$/.exec(label);
-        return m ? m[2] : label;
-      };
-      // Universally-pruned legacy labels (May 2026 audit): factors that
-      // were sign-flipped or PRUNE-verdict in the reconciled-row audit
-      // and are no longer emitted by current code. Strip on write so
-      // any legacy emission path or cached MatchupAnalysis JSON blob
-      // can't reintroduce them.
-      //
-      // History:
-      //   - "Closeout opportunity" / "Elimination game": removed
-      //     entirely; calibration rawScale -1.15 / -2.13 (sign-flipped)
-      //   - "Stronger at home" / "Weaker at home": no longer emitted;
-      //     rawScale -2.34 / sign-flipped, n=81/87 PRUNE
-      //   - "Stronger on the road": May 2026 #2 audit found n=60 in
-      //     worst-residual tail, meanPred +0.39 vs actual -1.16 PPG —
-      //     SIGN-FLIPPED. Mirror suppression of the home variant.
-      //   - "Limited on heavy-minute nights": n=26, meanPred -0.27 vs
-      //     actual +0.03 — sign-flipped on the small sample but
-      //     enough impact to warrant write-time strip.
-      const SUPPRESSED_LABELS_ALWAYS = new Set([
-        "Closeout opportunity",
-        "Elimination game",
-        "Stronger at home",
-        "Weaker at home",
-        "Stronger on the road",
-        "Limited on heavy-minute nights",
-      ]);
-      // Stat-conditional suppression — these factors are directionally
-      // correct on SOME stats but sign-flipped on others. Audit data:
-      //   "Production scales with minutes" (May 2026 #2 audit n=438):
-      //     points  -0.76 actual vs +0.37 predicted (sign-flipped)
-      //     threes  -0.61 actual vs +0.37 predicted (sign-flipped)
-      //     pra     -0.88 actual vs +0.37 predicted (sign-flipped)
-      //     rebounds +0.22 actual vs +0.37 predicted (correct dir, KEEP)
-      //     assists +0.03 actual vs +0.37 predicted (no signal, KEEP)
-      //   "Inconsistency penalty" V1 legacy (n=538):
-      //     points  -0.45 actual vs -0.73 predicted (correct dir, KEEP)
-      //     rebounds +0.95 actual vs -0.22 predicted (sign-flipped)
-      //     assists +0.16 actual vs -0.17 predicted (sign-flipped)
-      //     pra     +0.31 actual vs -0.39 predicted (sign-flipped)
-      //   "Favorable matchup" (n=108):
-      //     points  -0.85 actual vs +0.95 predicted (sign-flipped)
-      //     pra     same pattern (sign-flipped)
-      //     rebounds/assists/threes: directionally correct (KEEP)
-      const SUPPRESSED_LABELS_BY_STAT: Record<string, Set<string>> = {
-        points: new Set([
-          ...SUPPRESSED_LABELS_FOR_POINTS,
-          "Production scales with minutes",
-          "Favorable matchup",
-        ]),
-        threes: new Set(["Production scales with minutes"]),
-        rebounds: new Set(["Inconsistency penalty"]),
-        assists: new Set(["Inconsistency penalty"]),
-        pra: new Set([
-          ...SUPPRESSED_LABELS_FOR_POINTS,
-          "Production scales with minutes",
-          "Favorable matchup",
-          "Inconsistency penalty",
-        ]),
-      };
-      const filteredFactors = Array.isArray(p.factors)
-        ? p.factors.filter((f) => {
-            const rawLabel = (f as { label?: string }).label ?? "";
-            const baseLabel = stripStatPrefix(rawLabel);
-            if (SUPPRESSED_LABELS_ALWAYS.has(baseLabel)) return false;
-            const statSet = SUPPRESSED_LABELS_BY_STAT[p.stat];
-            if (statSet && statSet.has(baseLabel)) return false;
-            return true;
-          })
-        : p.factors;
-      await prisma.playerPropPrediction.create({
-        data: {
-          gameId,
-          playerId: p.playerId,
-          stat: p.stat,
-          predictedLow: predLow,
-          predictedMid: predMid,
-          predictedHigh: predHigh,
-          baseline: Math.max(0, p.baseline),
-          leaning: p.leaning,
-          bookLine: p.bookLine,
-          bookLineSource: p.bookLineSource,
-          factors: filteredFactors as unknown as Prisma.InputJsonValue,
-          position: p.position,
-          minutesPerGame: p.minutesPerGame,
-          archetype: p.archetype ?? null,
-        },
+      // Single round-trip for the whole snapshot (~70 rows/analyze —
+      // this used to be ~70 awaited one-by-one creates). skipDuplicates
+      // + the (gameId, playerId, stat) unique constraint preserve the
+      // lock-in semantics: rows that lose a race to a concurrent
+      // writer are dropped silently, first writer wins.
+      const res = await prisma.playerPropPrediction.createMany({
+        data: rows,
+        skipDuplicates: true,
       });
-      created++;
+      created = res.count;
+      skipped += rows.length - res.count;
     } catch {
-      // Race: another writer beat us to this (gameId, playerId, stat).
-      // Treat as a skip — we're locked-in semantics, first writer wins.
-      skipped++;
+      // Same swallow semantics as the old per-row catch: a write
+      // failure counts the rows as skipped rather than failing the
+      // analyze pass that called us.
+      skipped += rows.length;
     }
   }
   if (skippedOut > 0) {

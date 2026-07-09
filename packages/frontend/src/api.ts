@@ -15,41 +15,30 @@ const BASE = import.meta.env.VITE_API_URL
   ? `${import.meta.env.VITE_API_URL.replace(/\/$/, "")}/api`
   : "/api";
 
-// Pull a Clerk session token if one's available. Clerk's JS SDK
-// exposes itself as `window.Clerk` after init; if the user is signed
-// in, getToken() resolves to a fresh JWT. If they're not (or Clerk
-// hasn't initialized yet), we resolve to null and skip the
-// Authorization header — public endpoints don't care.
-//
-// Retry loop: right after a sign-in modal closes, Clerk needs ~100-500ms
-// to populate window.Clerk.session. Without retries the FIRST authed
-// request after sign-in often goes out with no token, gets 401, and the
-// user sees a red "Failed to load" banner on what should be a smooth
-// transition. We retry up to 5× with 300ms backoff (matches the
-// LandingPage post-signup pattern). After the loop, if there's still no
-// token we resolve null and the caller decides whether to fail loudly.
-//
-// `skipCache` forces Clerk to mint a brand-new JWT instead of returning
-// a cached one. Used by request() on 401-retry to handle mid-session
-// token expiration without bothering the user.
-async function getClerkToken(skipCache = false): Promise<string | null> {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const w = window as any;
-  for (let attempt = 0; attempt < 5; attempt++) {
-    try {
-      if (w.Clerk?.session?.getToken) {
-        const tok = await w.Clerk.session.getToken(
-          skipCache ? { skipCache: true } : undefined,
-        );
-        if (tok) return tok;
-      }
-    } catch {
-      // Clerk not ready / session expired — keep retrying.
-    }
-    // Skip the wait on the last iteration so we return promptly.
-    if (attempt < 4) await new Promise((r) => setTimeout(r, 300));
+// Admin token (operator console only). The site is free and has no
+// user accounts; the sole credential is the shared ADMIN_TOKEN the
+// operator pastes into the Admin page, persisted in localStorage and
+// sent as the x-admin-token header. Public endpoints ignore it.
+const ADMIN_TOKEN_KEY = "hoopsniper.adminToken";
+
+export function getAdminToken(): string | null {
+  try {
+    return localStorage.getItem(ADMIN_TOKEN_KEY);
+  } catch {
+    return null;
   }
-  return null;
+}
+
+export function setAdminToken(token: string | null): void {
+  try {
+    if (token && token.trim().length > 0) {
+      localStorage.setItem(ADMIN_TOKEN_KEY, token.trim());
+    } else {
+      localStorage.removeItem(ADMIN_TOKEN_KEY);
+    }
+  } catch {
+    /* private-mode storage failures are fine — admin just re-enters */
+  }
 }
 
 // --- Client-side cache (in-memory + sessionStorage) ---------------------
@@ -61,9 +50,6 @@ async function getClerkToken(skipCache = false): Promise<string | null> {
 // so frequently-refreshed slate endpoints (60s) don't get pinned for as
 // long as expensive AI-generated matchup payloads (300s).
 //
-// Cache key includes METHOD + full URL + Authorization header presence
-// so a signed-out → signed-in transition doesn't accidentally serve a
-// stale anonymous response to a paid user (or vice versa).
 //
 // `?refresh=true` (or `refresh=1`) bypasses the cache entirely AND
 // invalidates the entry, so the explicit "regenerate" button in the UI
@@ -87,7 +73,10 @@ function ttlForPath(path: string): number {
   // (limit=15 for summary, limit=20 for table) — caching dedups the
   // overlap. Both stat-stable on the second-to-second timescale.
   if (path.startsWith("/games/best-bets")) return 60_000;
-  if (path.includes("/recent-games")) return 60_000;
+  // 30s (down from 60s): post-game box scores land within seconds of
+  // ingest, and the server now sends Cache-Control on this endpoint —
+  // the shorter client TTL keeps the two layers from compounding.
+  if (path.includes("/recent-games")) return 30_000;
   // /elo and /source-accuracy are aggregate snapshots that change
   // only when scores ingest (every 5 min via score-fast-poll) — a
   // 60s cache is safe.
@@ -96,8 +85,8 @@ function ttlForPath(path: string): number {
   return 0; // not cacheable
 }
 
-function cacheKeyFor(path: string, hasAuth: boolean): string {
-  return `GET ${path} ${hasAuth ? "auth" : "anon"}`;
+function cacheKeyFor(path: string): string {
+  return `GET ${path}`;
 }
 
 function readSessionStorage(key: string): CacheEntry | null {
@@ -166,12 +155,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
           return c.signal;
         })();
 
-  const doFetch = async (token: string | null): Promise<Response> => {
+  const doFetch = async (): Promise<Response> => {
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
       ...((init?.headers as Record<string, string>) ?? {}),
     };
-    if (token) headers.Authorization = `Bearer ${token}`;
+    // Operator console credential — harmless on public endpoints,
+    // required by /admin, /feedback (list), and /elo mutations.
+    const adminToken = getAdminToken();
+    if (adminToken) headers["x-admin-token"] = adminToken;
     return fetch(`${BASE}${path}`, {
       ...init,
       headers,
@@ -179,21 +171,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     });
   };
 
-  // Inner: actually run the network round-trip (with the 401 retry &
-  // error-envelope handling). Hoisted so the cache wrapper below can
-  // call it both for cold reads and background revalidation.
+  // Inner: actually run the network round-trip with error-envelope
+  // handling. Hoisted so the cache wrapper below can call it both for
+  // cold reads and background revalidation.
   const performFetch = async (): Promise<T> => {
-    let token = await getClerkToken();
-    let res = await doFetch(token);
-
-    // 401 retry — Clerk session JWTs expire ~60s; if a request races the
-    // expiry, a single skipCache=true refresh almost always recovers
-    // invisibly. Without this retry, the user sees "Request failed: 401"
-    // on what's actually a transient token race.
-    if (res.status === 401) {
-      token = await getClerkToken(true);
-      if (token) res = await doFetch(token);
-    }
+    const res = await doFetch();
 
     if (!res.ok) {
       // Backend routes are split between two error envelope styles:
@@ -222,11 +204,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     return performFetch();
   }
 
-  // hasAuth is approximated by Clerk presence — we don't need to mint
-  // a token here just to compute the cache key (the actual fetch will).
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const hasAuth = !!(window as any).Clerk?.session;
-  const key = cacheKeyFor(path, hasAuth);
+  const key = cacheKeyFor(path);
 
   // Force-refresh: invalidate cache, run fresh, repopulate.
   if (hasRefreshFlag(path)) {

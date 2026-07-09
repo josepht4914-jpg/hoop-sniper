@@ -13,10 +13,6 @@ RUN npm ci
 
 COPY packages/backend/ packages/backend/
 COPY tsconfig.base.json ./
-# Use `npm run build` (not just `npx tsc`) so the post-tsc cpSync step
-# copies src/services/social/assets (fonts + brand PNGs) into dist/.
-# Without that, fontConfig.ts can't find the bundled Inter TTFs at
-# runtime and resvg silently drops <text> glyphs (the "empty card" bug).
 RUN cd packages/backend && npx prisma generate && npm run build
 
 FROM node:20-alpine
@@ -40,7 +36,7 @@ WORKDIR /app/packages/backend
 EXPOSE 3001
 
 # Run schema sync against the container's Postgres on every boot, then
-# start the server. Three non-obvious choices:
+# start the server. Two non-obvious choices:
 #   - `db push` not `migrate deploy`: the project uses prototype-style
 #     schema sync (no migrations folder exists), so `migrate deploy`
 #     would fail with "No migration found in prisma/migrations".
@@ -48,7 +44,8 @@ EXPOSE 3001
 #     prevents npm from downloading a fresh `prisma@7.x` that requires
 #     Node 22, which is what was crashing the previous boots. With this
 #     flag, npx fails loudly if the local prisma binary is missing.
-#   - `--accept-data-loss` is safe on a fresh empty DB and is also a
-#     no-op when the schema already matches; it's how the team has
-#     been syncing locally throughout development.
-CMD ["sh", "-c", "npx --no-install prisma db push --skip-generate --accept-data-loss && node dist/index.js"]
+# NOTE: deliberately NO --accept-data-loss. If a schema change would
+# drop a column/table, the container should fail to boot rather than
+# silently destroy data (a rollback deploy pointed at a real DB would
+# otherwise drop the newer columns and their contents).
+CMD ["sh", "-c", "npx --no-install prisma db push --skip-generate && node dist/index.js"]

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { useAuth } from "@clerk/clerk-react";
+import { getAdminToken, setAdminToken } from "../api";
+import { notifyAdminTokenChanged } from "../hooks/useIsAdmin";
 import { DocumentHead } from "../components/DocumentHead";
 // Self-calibration / drift panel. Previously rendered on the public
 // Dashboard + per-game matchup pages; May 2026 moved here so operator
@@ -84,15 +85,13 @@ interface ResultRow {
 }
 
 export function AdminPage() {
-  // Admin auth (May 2026): we used to mint a separate 8-hour admin JWT
-  // via POST /api/admin/login (username + ADMIN_PASSWORD env var).
-  // Now the backend gates admin routes on Clerk auth + ADMIN_EMAILS
-  // allowlist directly — the frontend just attaches the user's normal
-  // Clerk session token. AdminRouteGuard in App.tsx ensures only
-  // admin emails ever render this page; the backend independently
-  // enforces the allowlist so the gate isn't only client-side.
-  const { getToken } = useAuth();
-  const [token, setToken] = useState<string>("");
+  // Admin auth (July 2026): the site is free and account-less. The
+  // operator pastes the shared ADMIN_TOKEN (from the backend env) into
+  // the form below; it persists in localStorage and every admin call
+  // sends it via the x-admin-token header. The backend independently
+  // verifies it, so this gate is UX only.
+  const [token, setToken] = useState<string>(() => getAdminToken() ?? "");
+  const [tokenInput, setTokenInput] = useState("");
 
   const [rows, setRows] = useState<ResultRow[]>([]);
   const [loading, setLoading] = useState(false);
@@ -106,46 +105,26 @@ export function AdminPage() {
   const [refreshingActuals, setRefreshingActuals] = useState(false);
   const [refreshingExperts, setRefreshingExperts] = useState(false);
 
-  // Fetch a fresh Clerk JWT on mount, then refresh every 50s to stay
-  // ahead of the ~60s Clerk token TTL. Without periodic refresh, an
-  // admin who left this tab open for a minute would see every action
-  // (Reload, Pull box scores, Refresh experts) start 401-ing.
-  useEffect(() => {
-    let cancelled = false;
-    const refresh = async () => {
-      const t = await getToken().catch(() => null);
-      if (!cancelled && t) setToken(t);
-    };
-    void refresh();
-    const id = setInterval(() => void refresh(), 50_000);
-    return () => {
-      cancelled = true;
-      clearInterval(id);
-    };
-  }, [getToken]);
-
   useEffect(() => {
     if (token) loadResults(token, days);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
-  // Force-refresh path. Wraps Clerk's `getToken({ skipCache: true })`
-  // to ask Clerk for a brand-new JWT even if the cached one is still
-  // technically valid. Hooked into the error banner's "Try again"
-  // button so a stuck token can be replaced without a full page
-  // refresh. Returns the new token (also stuffs it into state so
-  // the 50s interval is reset).
-  async function forceRefreshToken(): Promise<string | null> {
-    try {
-      const t = await getToken({ skipCache: true });
-      if (t) {
-        setToken(t);
-        return t;
-      }
-      return null;
-    } catch {
-      return null;
-    }
+  function saveToken() {
+    const t = tokenInput.trim();
+    if (!t) return;
+    setAdminToken(t);
+    notifyAdminTokenChanged();
+    setToken(t);
+    setTokenInput("");
+  }
+
+  function clearToken() {
+    setAdminToken(null);
+    notifyAdminTokenChanged();
+    setToken("");
+    setRows([]);
+    setError("");
   }
 
   async function loadResults(authToken: string, windowDays: number) {
@@ -153,48 +132,20 @@ export function AdminPage() {
     setError("");
     try {
       const res = await fetch(`${API_BASE}/api/admin/results?days=${windowDays}`, {
-        headers: { Authorization: `Bearer ${authToken}` },
+        headers: { "x-admin-token": authToken },
       });
-      if (res.status === 401 || res.status === 403) {
-        // 401 = Clerk JWT rejected by the backend (expired, bad
-        // azp / issuer, signature mismatch — see verifyClerkJwt).
-        // 403 = signed in but email isn't on ADMIN_EMAILS allowlist.
-        // We read the response body so the admin sees the REAL
-        // cause instead of a generic "session expired" — historically
-        // we'd hide the actual error and force a page refresh, which
-        // didn't help when the underlying cause was a config issue
-        // (mismatched FRONTEND_URL, www vs apex, etc.).
+      if (res.status === 401 || res.status === 503) {
         let backendDetail = "";
         try {
-          const body = (await res.json()) as { error?: string };
-          if (typeof body.error === "string") backendDetail = body.error;
+          const body = (await res.json()) as { error?: string; message?: string };
+          backendDetail = body.message ?? body.error ?? "";
         } catch {
           /* non-JSON body, fall through */
         }
-        if (res.status === 401) {
-          // Try ONE auto-retry with a force-refreshed token before
-          // surfacing the error. Covers the common "Clerk cached an
-          // about-to-expire token" case — by the time we render the
-          // banner, getToken({ skipCache: true }) usually returns
-          // a fresh JWT and the next request just works.
-          const fresh = await forceRefreshToken();
-          if (fresh && fresh !== authToken) {
-            const retry = await fetch(
-              `${API_BASE}/api/admin/results?days=${windowDays}`,
-              { headers: { Authorization: `Bearer ${fresh}` } },
-            );
-            if (retry.ok) {
-              const json = (await retry.json()) as { data: ResultRow[] };
-              setRows(json.data);
-              return;
-            }
-            // Retry also failed — fall through to error banner.
-          }
-        }
         setError(
           res.status === 401
-            ? `Session rejected by the server${backendDetail ? ` (${backendDetail})` : ""}. Click "Try again" to fetch a fresh token.`
-            : `Your account is not on the admin allowlist${backendDetail ? ` (${backendDetail})` : ""}.`,
+            ? `Token rejected by the server${backendDetail ? ` (${backendDetail})` : ""}. Clear it and paste the current ADMIN_TOKEN.`
+            : `Admin console disabled on the server${backendDetail ? ` (${backendDetail})` : ""}.`,
         );
         return;
       }
@@ -208,19 +159,11 @@ export function AdminPage() {
     }
   }
 
-  // Click handler for the "Try again" button in the error banner.
-  // Force-refreshes the Clerk token, then re-runs loadResults. If
-  // the token refresh fails outright, surfaces a clearer error.
+  // "Try again" button in the error banner — re-run the results load
+  // with the stored token.
   async function handleTryAgain() {
     setError("");
-    const fresh = await forceRefreshToken();
-    if (!fresh) {
-      setError(
-        "Clerk couldn't mint a new session token — your sign-in may have lapsed. Reload the page to sign back in.",
-      );
-      return;
-    }
-    void loadResults(fresh, days);
+    void loadResults(token, days);
   }
 
   async function refreshActuals() {
@@ -232,7 +175,7 @@ export function AdminPage() {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
+          "x-admin-token": token,
         },
         body: JSON.stringify({ days }),
       });
@@ -263,7 +206,7 @@ export function AdminPage() {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
+          "x-admin-token": token,
         },
         body: JSON.stringify({}),
       });
@@ -285,14 +228,34 @@ export function AdminPage() {
   }
 
   if (!token) {
-    // Brief loading state while Clerk mints the JWT. Should resolve in
-    // <300ms — AdminRouteGuard already verified the user is signed in
-    // and on the admin allowlist before rendering this page, so the
-    // token fetch is just paperwork.
     return (
-      <div style={{ maxWidth: 380, margin: "60px auto", textAlign: "center" }}>
+      <div style={{ maxWidth: 420, margin: "60px auto" }}>
         <DocumentHead title="Admin" noIndex />
-        <p style={{ color: "var(--text-muted)" }}>Authenticating…</p>
+        <h1 className="lfg-page-title" style={{ marginBottom: 8 }}>Operator console</h1>
+        <p style={{ color: "var(--text-muted)", marginBottom: 16 }}>
+          Paste the ADMIN_TOKEN configured on the backend. It's stored
+          only in this browser and sent as the x-admin-token header.
+        </p>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            saveToken();
+          }}
+          style={{ display: "flex", gap: 8 }}
+        >
+          <input
+            type="password"
+            value={tokenInput}
+            onChange={(e) => setTokenInput(e.target.value)}
+            placeholder="ADMIN_TOKEN"
+            className="lfg-select"
+            style={{ flex: 1 }}
+            aria-label="Admin token"
+          />
+          <button type="submit" className="lfg-btn lfg-btn--primary lfg-btn--sm">
+            Unlock
+          </button>
+        </form>
       </div>
     );
   }
@@ -362,8 +325,14 @@ export function AdminPage() {
           >
             {refreshingExperts ? "Scraping…" : "↻ Refresh experts"}
           </button>
-          {/* Logout removed (May 2026): admin auth now flows through
-              Clerk; sign out via the UserButton in the top nav. */}
+          <button
+            type="button"
+            onClick={clearToken}
+            className="lfg-btn lfg-btn--ghost lfg-btn--sm"
+            title="Forget the admin token stored in this browser."
+          >
+            Lock
+          </button>
         </div>
       </header>
 
@@ -419,13 +388,9 @@ export function AdminPage() {
 
       <SummaryStrip rows={rows} />
 
-      <LineSourceHealth token={token} />
+      <LineSourceHealth />
 
-      <SocialVariantsPanel token={token} />
-
-      <RedditDraftsPanel token={token} />
-
-      <SubscribersPanel token={token} />
+      <SubscribersPanel />
 
       <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
         {rows.length === 0 && !loading && (
@@ -1200,11 +1165,7 @@ interface LineErrorSummary {
   message: string;
   raw: string;
 }
-function LineSourceHealth({ token }: { token: string }) {
-  void token; // not used yet — current /api/games/upcoming and /lines
-              // are paid-tier endpoints reachable with a Clerk session.
-              // If a future /api/admin/line-source-status endpoint
-              // appears, swap to that for cheaper / more aggregated data.
+function LineSourceHealth() {
   const [errors, setErrors] = useState<LineErrorSummary[]>([]);
   const [status, setStatus] = useState<"loading" | "healthy" | "degraded" | "error">("loading");
   const [statusMsg, setStatusMsg] = useState<string>("");
@@ -1261,10 +1222,22 @@ function LineSourceHealth({ token }: { token: string }) {
         let totalGames = 0;
         for (const g of sample) {
           totalGames++;
-          const linesRes = await fetch(`${API_BASE}/api/games/${g.id}/lines`, {
-            credentials: "include",
-          });
-          if (!linesRes.ok) continue;
+          const linesRes = await fetch(`${API_BASE}/api/games/${g.id}/lines`);
+          if (!linesRes.ok) {
+            // A failed probe is itself a degraded signal — the old code
+            // silently skipped these, so auth/network failures could
+            // masquerade as "all sources healthy".
+            const key = `probe_failed_${linesRes.status}`;
+            const entry = aggregated.get(key) ?? {
+              source: "Lines endpoint",
+              count: 0,
+              message: `Probe failed with HTTP ${linesRes.status} — line-source status unknown.`,
+              raw: key,
+            };
+            entry.count++;
+            aggregated.set(key, entry);
+            continue;
+          }
           const json = (await linesRes.json()) as {
             data: { errors: string[] } | null;
           };
@@ -1395,7 +1368,8 @@ function LineSourceHealth({ token }: { token: string }) {
   );
 }
 
-function SubscribersPanel({ token }: { token: string }) {
+function SubscribersPanel() {
+  const token = getAdminToken() ?? "";
   const [data, setData] = useState<SubscriberSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
@@ -1405,7 +1379,7 @@ function SubscribersPanel({ token }: { token: string }) {
   useEffect(() => {
     let cancelled = false;
     fetch(`${API_BASE}/api/admin/subscribers`, {
-      headers: { Authorization: `Bearer ${token}` },
+      headers: { "x-admin-token": token },
     })
       .then((r) => {
         if (!r.ok) throw new Error(`Status ${r.status}`);
@@ -1630,812 +1604,4 @@ function SubscriberRow({
   );
 }
 
-// ============================================================================
-// Reddit drafts panel — semi-auto posting flow. Daily cron generates
-// drafts; this panel surfaces them for human review + one-click publish.
-// ============================================================================
-
-interface RedditDraft {
-  id: string;
-  slateDate: string;
-  subreddit: string;
-  title: string;
-  body: string;
-  status: "pending" | "posted" | "discarded";
-  redditUrl: string | null;
-  redditId: string | null;
-  postedAt: string | null;
-  errorMsg: string | null;
-  createdAt: string;
-}
-
-function RedditDraftsPanel({ token }: { token: string }) {
-  const [drafts, setDrafts] = useState<RedditDraft[]>([]);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<string | null>(null); // draft id currently posting/saving
-
-  const load = async () => {
-    try {
-      const res = await fetch(`${API_BASE}/api/admin/reddit-drafts`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json = (await res.json()) as {
-        data: RedditDraft[];
-        _schemaMissing?: boolean;
-        _hint?: string;
-      };
-      setDrafts(json.data);
-      if (json._schemaMissing) {
-        setError(
-          json._hint ??
-            "Schema not synced to prod DB. Run `npx prisma db push` against prod first.",
-        );
-      } else {
-        setError(null);
-      }
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  };
-
-  useEffect(() => {
-    if (!token) return;
-    void load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token]);
-
-  const saveDraft = async (id: string, patch: Partial<RedditDraft>) => {
-    setBusy(id);
-    try {
-      const res = await fetch(`${API_BASE}/api/admin/reddit-drafts/${id}`, {
-        method: "PATCH",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify(patch),
-      });
-      if (!res.ok) throw new Error(`save failed (${res.status})`);
-      await load();
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const publishDraft = async (id: string) => {
-    if (!window.confirm("Post this draft to Reddit now? This cannot be undone.")) {
-      return;
-    }
-    setBusy(id);
-    try {
-      const res = await fetch(`${API_BASE}/api/admin/reddit-drafts/${id}/post`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const json = (await res.json()) as { data?: unknown; error?: string };
-      if (!res.ok) throw new Error(json.error ?? `post failed (${res.status})`);
-      await load();
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const pending = drafts.filter((d) => d.status === "pending");
-  const recent = drafts.filter((d) => d.status !== "pending").slice(0, 5);
-
-  return (
-    <section
-      style={{
-        background: "var(--surface)",
-        border: "1px solid var(--surface-border)",
-        borderRadius: 14,
-        padding: "18px 20px",
-        marginBottom: 16,
-      }}
-    >
-      <header
-        style={{
-          display: "flex",
-          alignItems: "baseline",
-          justifyContent: "space-between",
-          marginBottom: 12,
-          gap: 12,
-        }}
-      >
-        <div>
-          <h2
-            style={{
-              margin: 0,
-              fontSize: 15,
-              fontWeight: 700,
-              letterSpacing: "0.04em",
-              textTransform: "uppercase",
-              color: "var(--text-primary)",
-            }}
-          >
-            Reddit drafts
-          </h2>
-          <div style={{ color: "var(--text-muted)", fontSize: 12, marginTop: 2 }}>
-            Daily cron generates drafts; review and one-click publish.
-          </div>
-        </div>
-        <div style={{ color: "var(--text-muted)", fontSize: 12 }}>
-          {pending.length} pending · {drafts.filter((d) => d.status === "posted").length} posted
-        </div>
-      </header>
-
-      {error && (
-        <div className="lfg-error-banner" role="alert" style={{ marginBottom: 10 }}>
-          {error}
-        </div>
-      )}
-
-      {pending.length === 0 && (
-        <div className="lfg-empty" style={{ marginBottom: recent.length > 0 ? 14 : 0 }}>
-          <div className="lfg-empty-title">No pending drafts</div>
-          <div>The daily cron generates one draft per target subreddit at 14:00 CT.</div>
-        </div>
-      )}
-
-      {pending.map((d) => (
-        <DraftCard
-          key={d.id}
-          draft={d}
-          busy={busy === d.id}
-          onSave={(patch) => void saveDraft(d.id, patch)}
-          onDiscard={() => void saveDraft(d.id, { status: "discarded" })}
-          onPublish={() => void publishDraft(d.id)}
-        />
-      ))}
-
-      {recent.length > 0 && (
-        <details style={{ marginTop: 12 }}>
-          <summary
-            style={{
-              cursor: "pointer",
-              fontSize: 12,
-              color: "var(--text-muted)",
-              letterSpacing: "0.04em",
-              textTransform: "uppercase",
-              fontWeight: 600,
-            }}
-          >
-            Recent ({recent.length})
-          </summary>
-          <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 6 }}>
-            {recent.map((d) => (
-              <div
-                key={d.id}
-                style={{
-                  fontSize: 12,
-                  color: "var(--text-secondary)",
-                  display: "flex",
-                  gap: 8,
-                  alignItems: "baseline",
-                }}
-              >
-                <span style={{ fontWeight: 700 }}>
-                  {d.status === "posted" ? "✓" : "—"} r/{d.subreddit}
-                </span>
-                <span style={{ color: "var(--text-muted)" }}>{d.slateDate}</span>
-                {d.redditUrl && (
-                  <a
-                    href={d.redditUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    style={{ color: "var(--accent)" }}
-                  >
-                    View post →
-                  </a>
-                )}
-                {d.errorMsg && (
-                  <span style={{ color: "var(--danger)" }}>{d.errorMsg}</span>
-                )}
-              </div>
-            ))}
-          </div>
-        </details>
-      )}
-    </section>
-  );
-}
-
-function DraftCard({
-  draft,
-  busy,
-  onSave,
-  onDiscard,
-  onPublish,
-}: {
-  draft: RedditDraft;
-  busy: boolean;
-  onSave: (patch: Partial<RedditDraft>) => void;
-  onDiscard: () => void;
-  onPublish: () => void;
-}) {
-  const [title, setTitle] = useState(draft.title);
-  const [body, setBody] = useState(draft.body);
-  const dirty = title !== draft.title || body !== draft.body;
-
-  return (
-    <div
-      style={{
-        background: "var(--surface-alt)",
-        border: "1px solid var(--surface-border)",
-        borderRadius: 10,
-        padding: 14,
-        marginBottom: 10,
-      }}
-    >
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "baseline",
-          marginBottom: 10,
-          gap: 12,
-        }}
-      >
-        <div>
-          <span
-            style={{
-              fontWeight: 700,
-              color: "var(--accent)",
-              fontSize: 13,
-            }}
-          >
-            r/{draft.subreddit}
-          </span>
-          <span
-            style={{
-              marginLeft: 10,
-              color: "var(--text-muted)",
-              fontSize: 12,
-            }}
-          >
-            slate {draft.slateDate}
-          </span>
-          {draft.errorMsg && (
-            <span style={{ marginLeft: 10, color: "var(--danger)", fontSize: 12 }}>
-              Last error: {draft.errorMsg}
-            </span>
-          )}
-        </div>
-      </div>
-
-      <label
-        style={{
-          display: "block",
-          fontSize: 11,
-          fontWeight: 700,
-          letterSpacing: "0.06em",
-          textTransform: "uppercase",
-          color: "var(--text-muted)",
-          marginBottom: 4,
-        }}
-      >
-        Title
-      </label>
-      <input
-        type="text"
-        value={title}
-        onChange={(e) => setTitle(e.target.value)}
-        maxLength={300}
-        style={{
-          width: "100%",
-          padding: "8px 10px",
-          border: "1px solid var(--surface-border)",
-          borderRadius: 6,
-          background: "var(--surface)",
-          color: "var(--text-primary)",
-          fontSize: 13,
-          fontFamily: "inherit",
-          marginBottom: 10,
-        }}
-      />
-
-      <label
-        style={{
-          display: "block",
-          fontSize: 11,
-          fontWeight: 700,
-          letterSpacing: "0.06em",
-          textTransform: "uppercase",
-          color: "var(--text-muted)",
-          marginBottom: 4,
-        }}
-      >
-        Body (Markdown)
-      </label>
-      <textarea
-        value={body}
-        onChange={(e) => setBody(e.target.value)}
-        rows={10}
-        style={{
-          width: "100%",
-          padding: "10px",
-          border: "1px solid var(--surface-border)",
-          borderRadius: 6,
-          background: "var(--surface)",
-          color: "var(--text-primary)",
-          fontSize: 12,
-          fontFamily: "ui-monospace, monospace",
-          resize: "vertical",
-          marginBottom: 10,
-        }}
-      />
-
-      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-        <button
-          type="button"
-          onClick={() => onSave({ title, body })}
-          disabled={busy || !dirty}
-          aria-busy={busy}
-          className="lfg-btn"
-        >
-          {dirty ? "Save edits" : "Saved"}
-        </button>
-        <button
-          type="button"
-          onClick={onPublish}
-          disabled={busy || dirty}
-          aria-busy={busy}
-          className="lfg-btn lfg-btn--primary"
-          title={dirty ? "Save your edits first" : "Submit to Reddit now"}
-        >
-          {busy ? "Posting…" : `Post to r/${draft.subreddit}`}
-        </button>
-        <button
-          type="button"
-          onClick={onDiscard}
-          disabled={busy}
-          aria-busy={busy}
-          className="lfg-btn lfg-btn--ghost"
-        >
-          Discard
-        </button>
-      </div>
-    </div>
-  );
-}
-
-// ============================================================================
-// Social variants panel — shows the 3 tweet variants, lets the admin
-// trigger a preview email to themselves, and lists recent SocialPost
-// rows with their variant tag so we can spot which variant is firing.
-// ============================================================================
-
-interface SocialPost {
-  id: string;
-  platform: string;
-  variant: string | null;
-  slateDate: string;
-  body: string;
-  utmCampaign: string;
-  status: "sent" | "skipped" | "failed";
-  externalId: string | null;
-  externalUrl: string | null;
-  errorMsg: string | null;
-  impressions: number | null;
-  clicks: number | null;
-  likes: number | null;
-  reposts: number | null;
-  createdAt: string;
-}
-
-function SocialVariantsPanel({ token }: { token: string }) {
-  const [posts, setPosts] = useState<SocialPost[]>([]);
-  const [error, setError] = useState<string | null>(null);
-  const [sending, setSending] = useState(false);
-  const [sendResult, setSendResult] = useState<string | null>(null);
-  // "Fire pipeline now" — separate state from the email preview
-  // since the two buttons can fire independently and we want each
-  // to show its own status banner.
-  const [firing, setFiring] = useState(false);
-  const [fireResult, setFireResult] = useState<{
-    text: string;
-    previewUrls?: { reelMp4: string; carouselSlides?: string[] };
-  } | null>(null);
-
-  const load = async () => {
-    try {
-      const res = await fetch(`${API_BASE}/api/admin/social-posts`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json = (await res.json()) as {
-        data: SocialPost[];
-        _schemaMissing?: boolean;
-        _hint?: string;
-      };
-      setPosts(json.data);
-      // Surface schema-missing diagnostic instead of silently empty —
-      // the user needs to know they have to push the schema before
-      // any SocialPost rows can be written.
-      if (json._schemaMissing) {
-        setError(
-          json._hint ??
-            "Schema not synced to prod DB. Run `npx prisma db push` against prod, or add DATABASE_URL secret to GitHub Actions.",
-        );
-      } else {
-        setError(null);
-      }
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  };
-
-  useEffect(() => {
-    if (!token) return;
-    void load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token]);
-
-  const sendPreview = async () => {
-    setSending(true);
-    setSendResult(null);
-    try {
-      const res = await fetch(`${API_BASE}/api/admin/social-preview/send`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({}),
-      });
-      const json = (await res.json()) as {
-        data?: { sentTo: string; reelAttached: boolean };
-        error?: string;
-      };
-      if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);
-      setSendResult(
-        `Sent to ${json.data?.sentTo}${json.data?.reelAttached ? " (reel attached)" : " (reel render failed — text only)"}`,
-      );
-    } catch (e) {
-      setSendResult(`Failed: ${(e as Error).message}`);
-    } finally {
-      setSending(false);
-    }
-  };
-
-  // "Fire pipeline now" — calls the admin /social-fire-now endpoint
-  // which force-runs the video + carousel + cross-post pipeline on
-  // today's picks. Returns preview URLs for the generated mp4 +
-  // carousel slides so the admin can VIEW the output before any
-  // platform receives it (assuming Meta/YouTube creds aren't yet
-  // configured — in which case those steps return "skipped").
-  const fireNow = async () => {
-    setFiring(true);
-    setFireResult(null);
-    try {
-      const res = await fetch(`${API_BASE}/api/admin/social-fire-now`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({}),
-      });
-      const json = (await res.json()) as {
-        data?: {
-          status: string;
-          reelFilename?: string;
-          carouselSlides?: number;
-          twitter?: { status?: string; leadUrl?: string; count?: number; partial?: boolean; reason?: string };
-          bluesky?: { status?: string; uri?: string; reason?: string };
-          youtube?: { status?: string; url?: string };
-          instagramReel?: { status?: string; url?: string };
-          instagramCarousel?: { status?: string; url?: string };
-          threads?: { status?: string };
-          reason?: string;
-          previewUrls?: { reelMp4: string; carouselSlides?: string[] };
-        };
-        error?: string;
-      };
-      if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);
-      const d = json.data!;
-      const parts: string[] = [`Status: ${d.status}`];
-      if (d.reason) parts.push(`(${d.reason})`);
-      if (d.twitter?.status) {
-        const tweetCount = d.twitter.count ?? 0;
-        const partial = d.twitter.partial ? " (PARTIAL)" : "";
-        parts.push(
-          `X: ${d.twitter.status}${partial} (${tweetCount} tweet${tweetCount === 1 ? "" : "s"})${d.twitter.leadUrl ? ` → ${d.twitter.leadUrl}` : ""}`,
-        );
-      }
-      if (d.bluesky?.status)
-        parts.push(`Bluesky: ${d.bluesky.status}${d.bluesky.uri ? ` → ${d.bluesky.uri}` : ""}`);
-      if (d.youtube?.status)
-        parts.push(`YouTube: ${d.youtube.status}${d.youtube.url ? ` → ${d.youtube.url}` : ""}`);
-      if (d.instagramReel?.status)
-        parts.push(`IG Reel: ${d.instagramReel.status}${d.instagramReel.url ? ` → ${d.instagramReel.url}` : ""}`);
-      if (d.instagramCarousel?.status)
-        parts.push(`IG Carousel: ${d.instagramCarousel.status}${d.instagramCarousel.url ? ` → ${d.instagramCarousel.url}` : ""}`);
-      if (d.threads?.status) parts.push(`Threads: ${d.threads.status}`);
-      if (d.carouselSlides) parts.push(`Generated ${d.carouselSlides} slides`);
-      setFireResult({
-        text: parts.join(" · "),
-        previewUrls: d.previewUrls ?? undefined,
-      });
-    } catch (e) {
-      setFireResult({ text: `Failed: ${(e as Error).message}` });
-    } finally {
-      setFiring(false);
-    }
-  };
-
-  // Group posts by variant for the quick-stats strip. We're not yet
-  // polling engagement metrics so this just shows counts; once the
-  // engagement-polling job lands, the same UI surfaces avg
-  // impressions/clicks per variant.
-  const byVariant = new Map<string, { sent: number; failed: number; skipped: number }>();
-  for (const p of posts) {
-    const key = p.variant ?? "(no variant)";
-    const acc = byVariant.get(key) ?? { sent: 0, failed: 0, skipped: 0 };
-    if (p.status === "sent") acc.sent++;
-    else if (p.status === "failed") acc.failed++;
-    else acc.skipped++;
-    byVariant.set(key, acc);
-  }
-
-  return (
-    <section
-      style={{
-        background: "var(--surface)",
-        border: "1px solid var(--surface-border)",
-        borderRadius: 14,
-        padding: "18px 20px",
-        marginBottom: 16,
-      }}
-    >
-      <header
-        style={{
-          display: "flex",
-          alignItems: "baseline",
-          justifyContent: "space-between",
-          marginBottom: 12,
-          gap: 12,
-          flexWrap: "wrap",
-        }}
-      >
-        <div>
-          <h2
-            style={{
-              margin: 0,
-              fontSize: 15,
-              fontWeight: 700,
-              letterSpacing: "0.04em",
-              textTransform: "uppercase",
-              color: "var(--text-primary)",
-            }}
-          >
-            Social variants
-          </h2>
-          <div style={{ color: "var(--text-muted)", fontSize: 12, marginTop: 2 }}>
-            Three tweet variants rotate by date. UTM-tagged URLs let analytics attribute clicks.
-          </div>
-        </div>
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <button
-            type="button"
-            onClick={sendPreview}
-            disabled={sending}
-            aria-busy={sending}
-            className="lfg-btn"
-          >
-            {sending ? "Sending…" : "Send preview email"}
-          </button>
-          <button
-            type="button"
-            onClick={fireNow}
-            disabled={firing}
-            aria-busy={firing}
-            className="lfg-btn lfg-btn--primary"
-            title="Trigger the full social pipeline NOW (reel + carousel + cross-post). Force-runs the video sub-pipeline even if ENABLE_VIDEO_PIPELINE isn't set."
-          >
-            {firing ? "Firing pipeline…" : "Fire pipeline now"}
-          </button>
-        </div>
-      </header>
-
-      {error && (
-        <div className="lfg-error-banner" role="alert" style={{ marginBottom: 10 }}>
-          {error}
-        </div>
-      )}
-      {fireResult && (
-        <div
-          className="lfg-info-banner"
-          style={{ marginBottom: 10, fontSize: 12, lineHeight: 1.5 }}
-        >
-          <div style={{ fontWeight: 700, marginBottom: 4 }}>Pipeline fired</div>
-          <div>{fireResult.text}</div>
-          {fireResult.previewUrls && (
-            <div style={{ marginTop: 8, display: "flex", gap: 12, flexWrap: "wrap" }}>
-              <a
-                href={fireResult.previewUrls.reelMp4}
-                target="_blank"
-                rel="noopener noreferrer"
-                style={{ color: "var(--accent)" }}
-              >
-                Preview reel.mp4 ↗
-              </a>
-              {fireResult.previewUrls.carouselSlides?.map((url, i) => (
-                <a
-                  key={url}
-                  href={url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  style={{ color: "var(--accent)" }}
-                >
-                  Slide {i + 1} ↗
-                </a>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-      {sendResult && (
-        <div
-          className="lfg-info-banner"
-          style={{ marginBottom: 10 }}
-        >
-          {sendResult}
-        </div>
-      )}
-
-      {/* Variant cheat-sheet — quick reference for what each one is. */}
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(3, 1fr)",
-          gap: 8,
-          marginBottom: 14,
-        }}
-      >
-        {[
-          { id: "v-a", label: "MODEL CALL", desc: "Data-forward · list of picks + numbers" },
-          { id: "v-b", label: "EDGE STORY", desc: "Narrative hook · biggest gap" },
-          { id: "v-c", label: "CONFIDENCE TIER", desc: "Strength-led · STRONG/MODERATE" },
-        ].map((v) => {
-          const stats = byVariant.get(v.id) ?? { sent: 0, failed: 0, skipped: 0 };
-          return (
-            <div
-              key={v.id}
-              style={{
-                background: "var(--surface-alt)",
-                border: "1px solid var(--surface-border)",
-                borderRadius: 8,
-                padding: "10px 12px",
-              }}
-            >
-              <div style={{ fontSize: 11, fontWeight: 700, color: "var(--accent)", letterSpacing: 1 }}>
-                {v.id.toUpperCase()} · {v.label}
-              </div>
-              <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4, lineHeight: 1.4 }}>
-                {v.desc}
-              </div>
-              <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 6 }}>
-                Sent {stats.sent} · Failed {stats.failed} · Skipped {stats.skipped}
-              </div>
-            </div>
-          );
-        })}
-      </div>
-
-      {/* Recent posts table */}
-      {posts.length === 0 ? (
-        <div className="lfg-empty">
-          <div className="lfg-empty-title">No posts logged yet</div>
-          <div>The daily 14:00 CT cron writes a row per platform per fire.</div>
-        </div>
-      ) : (
-        <div style={{ overflowX: "auto" }}>
-          <table
-            style={{
-              width: "100%",
-              borderCollapse: "collapse",
-              fontSize: 12,
-              fontVariantNumeric: "tabular-nums",
-            }}
-          >
-            <thead>
-              <tr style={{ color: "var(--text-muted)" }}>
-                <th scope="col" style={cellHeader}>When</th>
-                <th scope="col" style={cellHeader}>Platform</th>
-                <th scope="col" style={cellHeader}>Variant</th>
-                <th scope="col" style={cellHeader}>Status</th>
-                <th scope="col" style={cellHeader}>UTM</th>
-                <th scope="col" style={cellHeader}>Link</th>
-              </tr>
-            </thead>
-            <tbody>
-              {posts.slice(0, 15).map((p) => (
-                <tr
-                  key={p.id}
-                  style={{ borderTop: "1px solid var(--surface-border)" }}
-                >
-                  <td style={cellBody}>
-                    {new Intl.DateTimeFormat("en-US", {
-                      month: "short",
-                      day: "numeric",
-                      hour: "numeric",
-                      minute: "2-digit",
-                    }).format(new Date(p.createdAt))}
-                  </td>
-                  <td style={cellBody}>{p.platform}</td>
-                  <td style={cellBody}>
-                    <span
-                      style={{
-                        background: p.variant === "v-a" ? "rgba(34,211,238,0.12)" : p.variant === "v-b" ? "rgba(124,92,255,0.12)" : "rgba(170,177,197,0.12)",
-                        color: "var(--text-primary)",
-                        padding: "2px 8px",
-                        borderRadius: 12,
-                        fontSize: 11,
-                      }}
-                    >
-                      {p.variant ?? "—"}
-                    </span>
-                  </td>
-                  <td
-                    style={{
-                      ...cellBody,
-                      color:
-                        p.status === "sent"
-                          ? "var(--success)"
-                          : p.status === "failed"
-                            ? "var(--danger)"
-                            : "var(--text-muted)",
-                    }}
-                    title={p.errorMsg ?? undefined}
-                  >
-                    {p.status}
-                  </td>
-                  <td style={{ ...cellBody, color: "var(--text-muted)", fontFamily: "ui-monospace, monospace", fontSize: 11 }}>
-                    {p.utmCampaign}
-                  </td>
-                  <td style={cellBody}>
-                    {p.externalUrl ? (
-                      <a
-                        href={p.externalUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        style={{ color: "var(--accent)" }}
-                      >
-                        Open
-                      </a>
-                    ) : (
-                      <span style={{ color: "var(--text-muted)" }}>—</span>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </section>
-  );
-}
-
-const cellHeader: React.CSSProperties = {
-  textAlign: "left",
-  padding: "6px 8px",
-  fontWeight: 600,
-  fontSize: 11,
-  textTransform: "uppercase",
-  letterSpacing: "0.05em",
-  borderBottom: "1px solid var(--surface-border)",
-};
-
-const cellBody: React.CSSProperties = {
-  padding: "8px 8px",
-  color: "var(--text-primary)",
-  verticalAlign: "middle",
-};
 

@@ -4,14 +4,15 @@
 // vs-this-opponent splits, minutes-conditional baseline, schematic edge,
 // series state), then closing with a synthesis sentence.
 //
-// Output target: 300-500 words. Used as the primary body of the daily
-// digest email. Falls back to a deterministic template if Claude is
-// offline so the email never blocks on AI.
+// Output target: 300-500 words. Powers the expandable "Analysis"
+// dropdown on the Best Bets page (/api/picks/analysis). Falls back to
+// a deterministic template if Claude is offline so the page never
+// blocks on AI.
 
 import prisma from "../../db";
-import { claudeMessage, hasClaudeApiKey } from "../ai/claude";
-import { geminiMessage, hasGeminiApiKey } from "../ai/gemini";
-import type { SelectedPick } from "./pickSelector";
+import { claudeMessage, hasClaudeApiKey } from "./claude";
+import { geminiMessage, hasGeminiApiKey } from "./gemini";
+import type { SelectedPick } from "./pickTypes";
 
 const SYSTEM_PROMPT = `You are a senior NBA props handicapper writing the long-form breakdown that runs alongside a model-driven daily card. Your voice mirrors PropKitchen / Underdog Edge / professional capper writeups: data-dense, layered, no hype, no marketing fluff. Every paragraph must teach the reader something specific they didn't know before.
 

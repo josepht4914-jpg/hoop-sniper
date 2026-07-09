@@ -17,7 +17,7 @@ import {
 } from "../api";
 import { ShotChart } from "../components/ShotChart";
 import { PlayerAvatar, nbaHeadshotUrl } from "../components/PlayerAvatar";
-import { teamColor } from "./UpcomingGamesPage";
+import { teamColor } from "../lib/teamColors";
 import { DocumentHead } from "../components/DocumentHead";
 import { ShareButton } from "../components/ShareButton";
 
@@ -155,9 +155,12 @@ export function PlayerPage() {
     setIsolatedTitle(null);
   }, [id]);
 
+  // Title derivation lives in its own effect so the shot fetch below
+  // doesn't have to depend on recentGames — otherwise every background
+  // revalidation of the games table would refetch the isolated game's
+  // shots (and could re-fire the on-demand ingest POST).
   useEffect(() => {
-    if (!id || !selectedGameId) {
-      setIsolatedShots(null);
+    if (!selectedGameId) {
       setIsolatedTitle(null);
       return;
     }
@@ -167,6 +170,13 @@ export function PlayerPage() {
         new Date(game.date),
       );
       setIsolatedTitle(`${game.isHome ? "vs" : "@"} ${game.opponent} · ${dateLabel}`);
+    }
+  }, [selectedGameId, recentGames]);
+
+  useEffect(() => {
+    if (!id || !selectedGameId) {
+      setIsolatedShots(null);
+      return;
     }
     setIsolatedLoading(true);
     // First try the cheap GET (DB-only). If it comes back empty, we
@@ -194,7 +204,7 @@ export function PlayerPage() {
         setIsolatedShots([]);
       })
       .finally(() => setIsolatedLoading(false));
-  }, [id, selectedGameId, recentGames]);
+  }, [id, selectedGameId]);
 
   if (loading) return <PlayerPageSkeleton />;
   if (!player) {

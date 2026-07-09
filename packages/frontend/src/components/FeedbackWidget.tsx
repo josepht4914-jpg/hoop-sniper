@@ -1,8 +1,7 @@
-// Floating feedback widget. Sits bottom-right on every authed page.
+// Floating feedback widget. Sits bottom-right on every page.
 // Click → modal with a category picker, optional 1-5 rating, message
-// box, and submit. Anonymous-friendly: if signed in we auto-attach
-// the email; if not (e.g. landing-page visitor), we ask for one in
-// the form.
+// box, and submit. Submissions are anonymous; the email field lets us
+// follow up.
 //
 // Why a custom widget rather than Intercom/Hotjar/etc:
 //   - $0 vs ~$50/mo
@@ -10,7 +9,6 @@
 //   - Matches the rest of the design system out of the box
 
 import { useEffect, useRef, useState } from "react";
-import { useAuth } from "@clerk/clerk-react";
 import { track } from "../lib/analytics";
 
 type Category = "love" | "bug" | "idea" | "confusion" | "other";
@@ -31,7 +29,6 @@ const CATEGORIES: CategoryOption[] = [
 ];
 
 export function FeedbackWidget() {
-  const { isSignedIn, getToken } = useAuth();
   const [open, setOpen] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [category, setCategory] = useState<Category>("other");
@@ -78,20 +75,18 @@ export function FeedbackWidget() {
       setErr("Message is too short.");
       return;
     }
-    if (!isSignedIn && !email.trim()) {
+    if (!email.trim()) {
       setErr("Email is required so we can follow up.");
       return;
     }
     setSubmitting(true);
     try {
-      const token = isSignedIn ? await getToken() : null;
       const res = await fetch(
         `${import.meta.env.VITE_API_URL ?? ""}/api/feedback`,
         {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
           },
           body: JSON.stringify({
             category,
@@ -113,7 +108,6 @@ export function FeedbackWidget() {
       track("feedback_submitted", {
         category: category ?? null,
         rating: rating ?? null,
-        signedIn: !!isSignedIn,
       });
       // Auto-close after 1.6s so the user sees the confirmation.
       setTimeout(() => setOpen(false), 1600);
@@ -234,19 +228,17 @@ export function FeedbackWidget() {
                   </span>
                 </label>
 
-                {!isSignedIn ? (
-                  <label className="fb-field">
-                    <span className="fb-field-label">Email (so we can reply)</span>
-                    <input
-                      type="email"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="you@example.com"
-                      required
-                      className="fb-input"
-                    />
-                  </label>
-                ) : null}
+                <label className="fb-field">
+                  <span className="fb-field-label">Email (so we can reply)</span>
+                  <input
+                    type="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="you@example.com"
+                    required
+                    className="fb-input"
+                  />
+                </label>
 
                 <fieldset className="fb-rating">
                   <legend className="fb-legend">Overall (optional)</legend>

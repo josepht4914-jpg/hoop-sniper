@@ -19,8 +19,8 @@
 
 import { FastifyInstance } from "fastify";
 import prisma from "../db";
-import { generateLongFormAnalysis } from "../services/social/longFormAnalysis";
-import type { SelectedPick } from "../services/social/pickSelector";
+import { generateLongFormAnalysis } from "../services/ai/longFormAnalysis";
+import type { SelectedPick } from "../services/ai/pickTypes";
 
 type StatKey = "points" | "rebounds" | "assists" | "threes" | "pra";
 type SideKey = "over" | "under";
@@ -555,28 +555,10 @@ export async function picksRoutes(app: FastifyInstance): Promise<void> {
       rateLimit: {
         max: 30,
         timeWindow: "1 minute",
-        keyGenerator: (req: import("fastify").FastifyRequest) =>
-          req.appUser?.id ?? req.ip,
+        keyGenerator: (req: import("fastify").FastifyRequest) => req.ip,
       },
     },
   }, async (req, reply) => {
-    // Auth gate — analysis is paid-tier content. Anonymous visitors
-    // shouldn't be able to pull AI-generated prose at all.
-    let user;
-    try {
-      user = await req.requireAuth();
-    } catch {
-      reply.code(401);
-      return { error: "auth required" };
-    }
-    // Subscription gate — only trialing/active users get analysis.
-    // Anything else (no sub yet, past_due, canceled) hits the upsell
-    // path on the frontend.
-    const { userHasAccess } = await import("../services/billing/stripe");
-    if (!userHasAccess(user)) {
-      reply.code(402); // 402 Payment Required — semantically correct here
-      return { error: "subscription required" };
-    }
     const { gameId, playerId, stat, side } = req.query;
     if (!gameId || !playerId || !stat || !side) {
       reply.code(400);
