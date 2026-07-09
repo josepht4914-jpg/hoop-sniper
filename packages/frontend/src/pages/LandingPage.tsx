@@ -641,8 +641,6 @@ function Footer() {
           <span>Hoop Sniper</span>
         </div>
         <div className="lp-footer-links">
-          <a href="/terms">Terms</a>
-          <a href="/privacy">Privacy</a>
           <a href="mailto:support@hoopsniper.app">Contact</a>
         </div>
       </div>

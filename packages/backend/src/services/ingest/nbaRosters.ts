@@ -64,6 +64,16 @@ export interface RosterIngestResult {
   activePlayerIds: string[];
 }
 
+// Epoch ms of the last roster sync that completed with a healthy team
+// count. The game-log ingest's trade-propagation pass consults this:
+// the roster feed is the AUTHORITATIVE source for player.teamId, so
+// game-log evidence only gets to move a player when it's fresher than
+// the last roster sync (covers the trade-deadline case where a player
+// suits up for the new team before the next 12h roster tick). Resets
+// to 0 on worker reboot — the recency gate on the game-log side keeps
+// that window safe.
+export let lastRosterSyncCompletedAt = 0;
+
 export async function ingestNbaRosters(
   opts: { season?: string; fetchImpl?: typeof fetch } = {},
 ): Promise<RosterIngestResult> {
@@ -141,6 +151,13 @@ export async function ingestNbaRosters(
       playersUpserted++;
     }
     teamsProcessed++;
+  }
+
+  // Only mark the sync authoritative when most teams actually landed —
+  // a run where the NBA endpoint failed for 20 teams must not suppress
+  // game-log trade propagation for the players it never touched.
+  if (teamsProcessed >= 25) {
+    lastRosterSyncCompletedAt = Date.now();
   }
 
   return {
