@@ -177,6 +177,15 @@ function AppShell() {
               <Route path="/matchups" element={<MatchupExplorer />} />
               <Route path="/admin" element={<AdminPage />} />
               <Route path="/feedback" element={<FeedbackInboxPage />} />
+              <Route
+                path="*"
+                element={
+                  <div className="dash-empty" style={{ marginTop: "2rem" }}>
+                    <h3>Page not found</h3>
+                    <p>That page doesn&apos;t exist. Try the Dashboard.</p>
+                  </div>
+                }
+              />
             </Routes>
           </Suspense>
         </main>

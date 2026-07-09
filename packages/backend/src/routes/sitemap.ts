@@ -145,7 +145,6 @@ async function buildSitemapXml(): Promise<string> {
   urls.push(urlEntry(`${FRONTEND_URL}/upcoming`, today, "hourly", "0.9"));
   urls.push(urlEntry(`${FRONTEND_URL}/best-bets`, today, "hourly", "0.9"));
   urls.push(urlEntry(`${FRONTEND_URL}/players`, today, "daily", "0.8"));
-  urls.push(urlEntry(`${FRONTEND_URL}/pricing`, today, "weekly", "0.5"));
 
   // Player URLs.
   for (const p of players) {

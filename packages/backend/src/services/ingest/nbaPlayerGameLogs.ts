@@ -9,6 +9,7 @@
 // specific date range from the admin panel.
 
 import prisma from "../../db";
+import { lastRosterSyncCompletedAt } from "./nbaRosters";
 
 const STATS_URL = "https://stats.nba.com/stats/leaguegamelog";
 
@@ -413,29 +414,44 @@ export async function ingestPlayerGameLogs(opts: {
     }
   }
 
-  // Apply team moves detected above. Guard: only when the abbreviation
-  // maps to a known team — an unknown tricode must never null out or
-  // misassign a roster slot.
-  const teamRows = await prisma.team.findMany({
-    select: { id: true, abbreviation: true },
-  });
-  const teamIdByAbbr = new Map(teamRows.map((t) => [t.abbreviation, t.id]));
-  const movesByTeam = new Map<string, string[]>();
-  for (const [playerId, latest] of latestTeamByPlayer) {
-    const mappedTeamId = teamIdByAbbr.get(latest.teamAbbr);
-    if (!mappedTeamId) continue;
-    if (currentTeamByPlayer.get(playerId) === mappedTeamId) continue;
-    const list = movesByTeam.get(mappedTeamId) ?? [];
-    list.push(playerId);
-    movesByTeam.set(mappedTeamId, list);
-  }
+  // Apply team moves detected above. Guards (July 2026 review):
+  //  1. Unknown tricode never moves a player (must map to a Team row).
+  //  2. Historical backfills never touch current rosters: when the
+  //     caller passed a dateTo in the past, the "latest game" in the
+  //     window says nothing about who the player plays for TODAY.
+  //  3. The roster feed is authoritative. A traded player's most
+  //     recent GAME is for his OLD team until he suits up for the new
+  //     one — without this gate, every hourly ingest flipped a freshly
+  //     roster-synced player back to the old team. Game-log evidence
+  //     only wins when it postdates the last completed roster sync
+  //     (+36h slack: game dates are midnight-anchored) AND is recent
+  //     enough (72h) that it plausibly reflects the current roster.
+  const nowMs = Date.now();
+  const isCurrentWindow = dateTo.getTime() >= nowMs - 24 * 3_600_000;
   let teamMovesApplied = 0;
-  for (const [teamId, playerIds] of movesByTeam) {
-    await prisma.player.updateMany({
-      where: { id: { in: playerIds } },
-      data: { teamId },
+  if (isCurrentWindow) {
+    const teamRows = await prisma.team.findMany({
+      select: { id: true, abbreviation: true },
     });
-    teamMovesApplied += playerIds.length;
+    const teamIdByAbbr = new Map(teamRows.map((t) => [t.abbreviation, t.id]));
+    const movesByTeam = new Map<string, string[]>();
+    for (const [playerId, latest] of latestTeamByPlayer) {
+      const mappedTeamId = teamIdByAbbr.get(latest.teamAbbr);
+      if (!mappedTeamId) continue;
+      if (currentTeamByPlayer.get(playerId) === mappedTeamId) continue;
+      if (latest.ts < nowMs - 72 * 3_600_000) continue;
+      if (latest.ts + 36 * 3_600_000 < lastRosterSyncCompletedAt) continue;
+      const list = movesByTeam.get(mappedTeamId) ?? [];
+      list.push(playerId);
+      movesByTeam.set(mappedTeamId, list);
+    }
+    for (const [teamId, playerIds] of movesByTeam) {
+      await prisma.player.updateMany({
+        where: { id: { in: playerIds } },
+        data: { teamId },
+      });
+      teamMovesApplied += playerIds.length;
+    }
   }
 
   // After any new game-log rows are written, kick off a background

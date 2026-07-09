@@ -179,7 +179,16 @@ export async function ingestNbaInjuries(
       touchIds.push(prev.id);
       continue;
     }
-    const created = await prisma.injuryReport.create({ data: m });
+    // Clamp the stored timestamp into the 14-day lookup window. The
+    // feed's date stays pinned to the ORIGINAL report for long-term
+    // injuries, so writing it verbatim would create a row the next
+    // tick's bounded findMany above can't see — which would create
+    // ANOTHER copy, every poll, forever (and the stale date would also
+    // keep the player outside the analyzer's recency window).
+    const cutoff = new Date(now.getTime() - 14 * 86_400_000);
+    const created = await prisma.injuryReport.create({
+      data: { ...m, reportedAt: m.reportedAt >= cutoff ? m.reportedAt : now },
+    });
     latestByPlayer.set(m.playerId, { id: created.id, status: m.status, note: m.note });
     injuriesWritten++;
   }
