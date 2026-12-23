@@ -106,7 +106,7 @@ try {
     assert.equal(await page.locator('a[href="/games/987654321"]').count(),0,"backup ID must never become a primary game ID");
     assert.equal(await nbaLink.locator(".dash-game-score").first().innerText(),"");
     resolvePrimary(failure);
-    const primaryAlert=page.getByRole("alert").filter({hasText:"Hoop Sniper schedule"});
+    const primaryAlert=page.getByRole("alert").filter({hasText:"Game projections"});
     await primaryAlert.waitFor();
     // A failed scheduled refresh keeps only the same day's last check and explicitly labels it.
     backupFailure=true;
@@ -118,7 +118,7 @@ try {
     const retryStarted = primary();
     await activate(primaryAlert.getByRole("button",{name:"Try again"}));
     await retryStarted;
-    await page.getByText("The Hoop Sniper schedule is still loading.").waitFor();
+    await page.getByText("Game projections are still loading.").waitFor();
     await page.clock.runFor(450);
     assert.equal(primaryCalls, 3);
     assert.equal(await nbaLink.isVisible(),true);
@@ -129,6 +129,46 @@ try {
     const overflow=await page.evaluate(()=>document.documentElement.scrollWidth-window.innerWidth);
     assert.equal(overflow,0);
     console.log(`${width}px: healthy primary avoids ESPN; outage backup started ${elapsed} after primary; manual backup retry, stale refresh notice, primary retry retention and recovery passed`);
+    await page.close();
+  }
+  // A cold scoreboard request can time out on the landing page. The
+  // recovered slate must survive the immediate transition to the board.
+  for (const [width,height] of [[390,844],[1440,900]]) {
+    const page = await browser.newPage({baseURL,viewport:{width,height},hasTouch:width<768,isMobile:width<768});
+    page.setDefaultTimeout(7000);
+    page.on("pageerror",error=>errors.push(error.message));
+    await page.clock.install({time:now});
+    await page.clock.pauseAt(new Date(now.getTime()+5000));
+    await page.addInitScript(game => {
+      const fetchImpl = window.fetch.bind(window);
+      window.scoreRequests = [];
+      window.fetch = (input, init) => {
+        if (new URL(input, location.href).pathname !== "/scores/nba") return fetchImpl(input,init);
+        window.scoreRequests.push(Date.now());
+        if (window.scoreRequests.length === 1) {
+          return new Promise((_,reject) => init.signal.addEventListener("abort",
+            () => reject(init.signal.reason), {once:true}));
+        }
+        return Promise.resolve(Response.json({events:[game]}));
+      };
+    }, event);
+    await page.route("**/*", route => {
+      const url = new URL(route.request().url());
+      if (url.pathname.startsWith("/api/")) return route.fulfill(failure);
+      return url.origin === new URL(baseURL).origin ? route.continue() : route.abort();
+    });
+    await page.goto("/");
+    await page.waitForFunction(() => window.scoreRequests.length > 0, undefined, {polling:20});
+    await page.clock.runFor(8250);
+    await page.locator('a.lp-game[href="/nba/games/987654321"]').waitFor();
+    assert.deepEqual(await page.evaluate(() => window.scoreRequests.map(t => t-window.scoreRequests[0])), [0,8250]);
+    const open = page.locator("a.lp-open");
+    if (width < 768) await open.tap(); else await open.click();
+    await page.locator('.scoreboard-backup a[href="/nba/games/987654321"]').waitFor();
+    assert.equal(await page.evaluate(() => window.scoreRequests.length),2);
+    await page.clock.runFor(60_000);
+    assert.equal(await page.evaluate(() => window.scoreRequests.length),3);
+    console.log(`${width}px: one timeout retry, immediate slate reuse and scheduled refresh passed`);
     await page.close();
   }
   // In UTC the local date is already Dec 24, but ESPN's slate is Dec 23.

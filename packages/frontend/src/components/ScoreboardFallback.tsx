@@ -11,7 +11,7 @@ export function ScoreboardFallback({ retry, chooseDay }: { retry?: () => void; c
   const [offset, setOffset] = useState<DayOffset>(0);
   return (
     <>
-      <ModelNotice label="The Hoop Sniper schedule is" retry={retry} />
+      <ModelNotice label="Game projections are" retry={retry} />
       <section aria-label="ESPN scoreboard" className="scoreboard-backup">
         {chooseDay && (
           <div className="nba-days" role="group" aria-label="Game date in Eastern time">

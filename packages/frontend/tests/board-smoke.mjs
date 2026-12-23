@@ -115,7 +115,7 @@ try {
     assert.doesNotMatch(await page.locator("main").innerText(), /No games|No player props|Example Player|FINAL/);
     games = { json: { data: [] } };
     props = { json: { data: [], gameBets: [] } };
-    await activate(page.getByRole("alert").filter({hasText:"Hoop Sniper schedule"}).getByText("Try again"));
+    await activate(page.getByRole("alert").filter({hasText:"Game projections"}).getByText("Try again"));
     await activate(page.getByRole("alert").filter({hasText:"player props"}).getByText("Try again"));
     await page.getByRole("heading", { name: "No games listed" }).waitFor();
     await page.getByRole("heading", { name: "No player props listed" }).waitFor();
@@ -126,7 +126,7 @@ try {
     games = { json: { data: [{}] } };
     props = { json: { data: [{...pick, bookLine: null}], gameBets: [] } };
     await page.reload();
-    const scheduleError = page.getByRole("alert").filter({ hasText:"Hoop Sniper schedule" });
+    const scheduleError = page.getByRole("alert").filter({ hasText:"Game projections" });
     const propError = page.getByRole("alert").filter({ hasText:"player props" });
     await scheduleError.waitFor();
     await propError.waitFor();
