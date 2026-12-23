@@ -53,6 +53,17 @@ function isEloEligibleGame(externalId: string | null | undefined): boolean {
   return phase !== "001" && phase !== "003";
 }
 
+// Reuse this exact eligibility rule when the fast poll looks for missing
+// ratings. Preseason and All-Star games intentionally never have history.
+export function isEloFinal(game: {
+  externalId: string; homeScore: number | null; awayScore: number | null;
+}): boolean {
+  return game.homeScore !== null && game.awayScore !== null &&
+    game.homeScore !== game.awayScore &&
+    game.homeScore >= MIN_REASONABLE_SCORE && game.awayScore >= MIN_REASONABLE_SCORE &&
+    isEloEligibleGame(game.externalId);
+}
+
 export interface RunEloOptions {
   config?: EloConfig;
   sinceDate?: Date; // process only games on/after this date (default: all)
@@ -74,14 +85,6 @@ export async function runEloBackfill(
   const regressSeasons = opts.regressBetweenSeasons ?? true;
   const reset = opts.reset ?? true;
 
-  // Full recompute by default — avoids accumulation bugs from re-running on
-  // the same data. Scope to sinceDate if provided.
-  if (reset) {
-    const whereClause = opts.sinceDate ? { gameDate: { gte: opts.sinceDate } } : {};
-    await prisma.eloHistory.deleteMany({ where: whereClause });
-    await prisma.eloRating.deleteMany({});
-  }
-
   const games = await prisma.game.findMany({
     where: {
       homeScore: { not: null },
@@ -101,14 +104,45 @@ export async function runEloBackfill(
     },
   });
 
-  if (games.length === 0) {
-    return { gamesProcessed: 0, gamesSkipped: 0, teamsUpdated: 0 };
-  }
-
-  // seed in-memory ratings from existing EloRating rows (so partial runs compose)
-  const existing = await prisma.eloRating.findMany();
+  // Seed each team at the end of the retained history. A bounded reset
+  // needs the same rating, game count, rest and season as a full replay.
+  // Never start an older game from a newer rating.
   const ratings = new Map<string, number>();
-  for (const r of existing) ratings.set(r.teamId, r.rating);
+  const lastGameDate = new Map<string, Date>();
+  const lastSeason = new Map<string, string>();
+  const touchedTeams = new Map<string, { rating: number; gameId: string; date: Date; games: number }>();
+  if (!reset) {
+    const existing = await prisma.eloRating.findMany();
+    const lastGames = await prisma.game.findMany({
+      where: { id: { in: existing.flatMap((r) => r.lastGameId ? [r.lastGameId] : []) } },
+      select: { id: true, season: true },
+    });
+    const seasons = new Map(lastGames.map((g) => [g.id, g.season]));
+    for (const r of existing) {
+      ratings.set(r.teamId, r.rating);
+      if (r.lastGameDate) lastGameDate.set(r.teamId, r.lastGameDate);
+      const season = r.lastGameId && seasons.get(r.lastGameId);
+      if (season) lastSeason.set(r.teamId, season);
+    }
+  } else if (opts.sinceDate) {
+    const retained = await prisma.eloHistory.findMany({
+      where: { gameDate: { lt: opts.sinceDate } },
+      orderBy: [{ gameDate: "asc" }, { gameId: "asc" }],
+      select: {
+        teamId: true, postRating: true, gameDate: true, gameId: true,
+        game: { select: { season: true } },
+      },
+    });
+    for (const r of retained) {
+      ratings.set(r.teamId, r.postRating);
+      lastGameDate.set(r.teamId, r.gameDate);
+      if (r.game.season) lastSeason.set(r.teamId, r.game.season);
+      touchedTeams.set(r.teamId, {
+        rating: r.postRating, gameId: r.gameId, date: r.gameDate,
+        games: (touchedTeams.get(r.teamId)?.games ?? 0) + 1,
+      });
+    }
+  }
 
   // Preload injury reports so we can apply lineup adjustments per game
   // without hitting the DB in the inner loop. Games with no recent reports
@@ -124,8 +158,16 @@ export async function runEloBackfill(
     list.push({ id: p.id, impact: p.impactValue });
     playersByTeam.set(p.teamId, list);
   }
-  const reports = await prisma.injuryReport.findMany({
-    where: { playerId: { in: impactPlayers.map((p) => p.id) } },
+  // The incremental poll only consumes reports within 36h before each
+  // tip. Avoid downloading every historical report to replay one final.
+  const reports = !games.length ? [] : await prisma.injuryReport.findMany({
+    where: {
+      playerId: { in: impactPlayers.map((p) => p.id) },
+      reportedAt: {
+        gte: new Date(games[0].date.getTime() - REPORT_WINDOW_MS),
+        lte: games[games.length - 1].date,
+      },
+    },
     orderBy: { reportedAt: "asc" },
     select: { playerId: true, status: true, reportedAt: true },
   });
@@ -165,7 +207,6 @@ export async function runEloBackfill(
   // previous game date so we can compute rest days.
   const teamRows = await prisma.team.findMany({ select: { id: true, abbreviation: true } });
   const teamAbbrev = new Map(teamRows.map((t) => [t.id, t.abbreviation]));
-  const lastGameDate = new Map<string, Date>();
 
   function restDaysFor(teamId: string, currentGameDate: Date): number | null {
     const prev = lastGameDate.get(teamId);
@@ -179,7 +220,7 @@ export async function runEloBackfill(
   }
 
   // history lookup — skip games already processed
-  const processedPairs = await prisma.eloHistory.findMany({
+  const processedPairs = reset ? [] : await prisma.eloHistory.findMany({
     where: { gameId: { in: games.map((g) => g.id) } },
     select: { teamId: true, gameId: true },
   });
@@ -187,45 +228,34 @@ export async function runEloBackfill(
 
   type HistoryRow = NonNullable<Parameters<typeof prisma.eloHistory.createMany>[0]>["data"];
   const historyWrites: Extract<HistoryRow, unknown[]> = [];
-  const touchedTeams = new Map<string, { rating: number; gameId: string; date: Date; games: number }>();
   let processedCount = 0;
   let skipped = 0;
-  let lastSeason: string | null | undefined = null;
 
   for (const g of games) {
     if (g.homeScore === null || g.awayScore === null) continue;
-    if (g.homeScore === g.awayScore) {
-      skipped++;
-      continue;
-    }
-    // Phase filter: skip preseason / all-star games.
-    if (!isEloEligibleGame(g.externalId)) {
-      skipped++;
-      continue;
-    }
-    // Data sanity: NBA games don't end with one team scoring under ~50.
-    // A "100-0" scoreline almost always indicates a forfeit or bad feed row;
-    // processing it injects huge spurious MoV-weighted deltas.
-    if (g.homeScore < MIN_REASONABLE_SCORE || g.awayScore < MIN_REASONABLE_SCORE) {
+    if (!isEloFinal(g)) {
       skipped++;
       continue;
     }
 
-    // between-season regression
-    if (regressSeasons && lastSeason !== null && g.season && g.season !== lastSeason) {
-      for (const [teamId, rating] of ratings) {
-        ratings.set(teamId, regressToMean(rating, config));
+    // An older missing game or a partially written pair requires a
+    // chronological rebuild. Do not run it through today's ratings.
+    const teams = [g.homeTeamId, g.awayTeamId];
+    if (teams.some((id) => processed.has(`${id}:${g.id}`) ||
+        (lastGameDate.get(id)?.getTime() ?? -Infinity) >= g.date.getTime())) {
+      skipped++;
+      continue;
+    }
+    // Regress a team once, on its first game of the new season. Scanning
+    // an already processed boundary must not regress the ratings again.
+    if (g.season) {
+      for (const id of teams) {
+        const previous = lastSeason.get(id);
+        if (regressSeasons && previous && previous !== g.season) {
+          ratings.set(id, regressToMean(ratings.get(id) ?? config.meanRating, config));
+        }
+        lastSeason.set(id, g.season);
       }
-    }
-    if (g.season !== undefined) lastSeason = g.season ?? lastSeason;
-
-    const alreadyHome = processed.has(`${g.homeTeamId}:${g.id}`);
-    const alreadyAway = processed.has(`${g.awayTeamId}:${g.id}`);
-    if (alreadyHome && alreadyAway) {
-      // Already recorded in a prior non-reset run — trust the stored ratings
-      // (EloRating reflects the post-game state) and skip without re-applying.
-      skipped++;
-      continue;
     }
 
     const homePre = ratings.get(g.homeTeamId) ?? config.meanRating;
@@ -268,7 +298,6 @@ export async function runEloBackfill(
     ratings.set(g.awayTeamId, update.away.postRating);
 
     for (const t of [update.home, update.away]) {
-      if (processed.has(`${t.teamId}:${g.id}`)) continue;
       historyWrites.push({
         teamId: t.teamId,
         gameId: g.id,
@@ -289,28 +318,32 @@ export async function runEloBackfill(
     processedCount++;
   }
 
-  if (historyWrites.length > 0) {
-    await prisma.eloHistory.createMany({ data: historyWrites, skipDuplicates: true });
-  }
-
-  // upsert EloRating rows
-  for (const [teamId, info] of touchedTeams) {
-    await prisma.eloRating.upsert({
-      where: { teamId },
-      create: {
-        teamId,
-        rating: info.rating,
-        gamesPlayed: info.games,
-        lastGameId: info.gameId,
-        lastGameDate: info.date,
-      },
-      update: {
-        rating: info.rating,
-        gamesPlayed: { increment: info.games },
-        lastGameId: info.gameId,
-        lastGameDate: info.date,
-      },
-    });
+  // Readers should see either the previous complete history or the
+  // replacement, never a transient empty table after a failed rebuild.
+  const ratingRows = Array.from(touchedTeams, ([teamId, info]) => ({
+    teamId, rating: info.rating, gamesPlayed: info.games,
+    lastGameId: info.gameId, lastGameDate: info.date,
+  }));
+  if (reset || historyWrites.length > 0) {
+    await prisma.$transaction([
+      ...(reset ? [
+        prisma.eloHistory.deleteMany({
+          where: opts.sinceDate ? { gameDate: { gte: opts.sinceDate } } : {},
+        }),
+        prisma.eloRating.deleteMany({}),
+      ] : []),
+      // A simultaneous incremental pass must roll back on a duplicate
+      // rather than incrementing gamesPlayed twice.
+      ...(historyWrites.length ? [prisma.eloHistory.createMany({ data: historyWrites })] : []),
+      ...ratingRows.map((row) => prisma.eloRating.upsert({
+        where: { teamId: row.teamId },
+        create: row,
+        update: {
+          rating: row.rating, gamesPlayed: { increment: row.gamesPlayed },
+          lastGameId: row.lastGameId, lastGameDate: row.lastGameDate,
+        },
+      })),
+    ]);
   }
 
   return {

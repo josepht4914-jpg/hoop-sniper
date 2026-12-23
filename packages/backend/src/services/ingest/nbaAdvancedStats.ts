@@ -219,6 +219,7 @@ async function fetchAndStoreScope(
     // sometimes return null/empty values).
     if (!Number.isFinite(data.offRating) || !Number.isFinite(data.defRating)) continue;
     await prisma.teamAdvancedStats.upsert({
+      select: { id: true },
       where: { teamId_season_scope: { teamId, season, scope } },
       create: { teamId, season, scope, ...data, fetchedAt: new Date() },
       update: { ...data, fetchedAt: new Date() },
@@ -251,16 +252,13 @@ async function fetchWithTimeout(
   fetchImpl: typeof fetch,
   timeoutMs: number,
 ): Promise<Response | null> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  // Keep the deadline active through body consumption, even after headers arrive.
   try {
     return await fetchImpl(url, {
       headers: STATS_HEADERS,
-      signal: controller.signal,
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch {
     return null;
-  } finally {
-    clearTimeout(timer);
   }
 }

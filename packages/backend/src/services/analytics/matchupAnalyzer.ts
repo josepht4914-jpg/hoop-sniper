@@ -21,6 +21,7 @@ import {
 import { getLinesForGame } from "../lines/sportsbookLines";
 import {
   agreementForLeaning,
+  type ExpertAgreement,
   loadExpertAgreement,
 } from "../consensus/expertConsensus";
 import { loadEffectsForBeneficiary } from "./teammateOutEffects";
@@ -463,7 +464,7 @@ export async function analyzeMatchup(
       isHome: false,
     }, isPlayoffTargetGame),
     computeHeadToHead(prisma, game.homeTeamId, game.awayTeamId, game.date),
-    getCurrentCorrections(prisma),
+    getCurrentCorrections(prisma, game.date),
   ]);
   // (League ranks + series context feed ONLY the blocking Claude
   // payload; they load inside that gate below so the template-summary
@@ -472,9 +473,11 @@ export async function analyzeMatchup(
   // player factors; load them HERE so they can also shape the team-
   // level total/margin projection (the audit found these were missing
   // from the team formula despite being available data).
-  const homeScheduleEarly = await loadScheduleContext(prisma, gameId, game.homeTeamId).catch(() => null);
-  const awayScheduleEarly = await loadScheduleContext(prisma, gameId, game.awayTeamId).catch(() => null);
-  const refereeCrewEarly = await loadRefereeCrewEffect(prisma, gameId).catch(() => null);
+  const [homeScheduleEarly, awayScheduleEarly, refereeCrewEarly] = await Promise.all([
+    loadScheduleContext(prisma, gameId, game.homeTeamId).catch(() => null),
+    loadScheduleContext(prisma, gameId, game.awayTeamId).catch(() => null),
+    loadRefereeCrewEffect(prisma, gameId).catch(() => null),
+  ]);
   // Per-team opponent-adjusted home-court delta. Looks at how this
   // home team has performed at home vs ELO-expected, and how this
   // away team has performed on the road vs ELO-expected — both with
@@ -485,7 +488,7 @@ export async function analyzeMatchup(
   // service hasn't seen enough games for either team.
   let homeCourtPairDelta = 0;
   try {
-    const residuals = await getHomeCourtResiduals(prisma);
+    const residuals = await getHomeCourtResiduals(prisma, game.date);
     homeCourtPairDelta = homeCourtMarginDelta(
       residuals,
       game.homeTeamId,
@@ -1396,7 +1399,7 @@ export async function analyzeMatchup(
     // Per-factor calibration learned from reconciled past picks.
     // Cached for 60s in playerPropCalibration so back-to-back
     // analyses on the same slate share one DB query.
-    getFactorCorrections(prisma).catch(() => ({} as FactorCorrections)),
+    getFactorCorrections(prisma, game.date).catch(() => ({} as FactorCorrections)),
     // Locked-at-first-prediction lines per (player, stat). Powers
     // the line-movement signal: current line vs locked line tells
     // us whether sharp money is moving in our direction.
@@ -1997,44 +2000,11 @@ export async function analyzeMatchup(
       tipped,
       c.playerId,
     );
-    // Phase 1 market signal: compute multi-book consensus + line
-    // movement for each stat now that bookLine and bookLines are
-    // attached. Pulls the locked first-capture line from
-    // PlayerPropPrediction so movement is measured against the line
-    // we'd have actually bet at, not whatever was published 5 min
-    // before tip-off. Phase 2 expert-agreement is merged into the
-    // same marketSignal block so the frontend has a single place to
-    // read all consensus signals from.
-    {
-      const firstByStat = firstCapturedLines.get(c.playerId);
-      const expertByStat = expertAgreementMap.get(c.playerId);
-      for (const sp of allStats) {
-        const firstLine = firstByStat?.get(sp.stat) ?? null;
-        if (firstLine) {
-          sp.firstBookLine = {
-            value: firstLine.value,
-            book: firstLine.book,
-            capturedAt: firstLine.capturedAt.toISOString(),
-          };
-        }
-        const market = computeMarketSignal(
-          sp.bookLines,
-          sp.bookLine?.value ?? null,
-          firstLine,
-          sp.mid,
-        );
-        const expert = agreementForLeaning(
-          expertByStat?.get(sp.stat),
-          sp.leaning,
-        );
-        if (market) {
-          market.expertAgree = expert?.agreeCount;
-          market.expertDisagree = expert?.disagreeCount;
-          market.expertTopRationale = expert?.topRationale ?? null;
-        }
-        sp.marketSignal = market;
-      }
-    }
+    finalizePlayerMarkets(
+      allStats,
+      firstCapturedLines.get(c.playerId),
+      expertAgreementMap.get(c.playerId),
+    );
     const points = allStats[0];
     playerProjections.push({
       playerId: c.playerId,
@@ -2223,44 +2193,11 @@ export async function analyzeMatchup(
       tipped,
       c.playerId,
     );
-    // Phase 1 market signal: compute multi-book consensus + line
-    // movement for each stat now that bookLine and bookLines are
-    // attached. Pulls the locked first-capture line from
-    // PlayerPropPrediction so movement is measured against the line
-    // we'd have actually bet at, not whatever was published 5 min
-    // before tip-off. Phase 2 expert-agreement is merged into the
-    // same marketSignal block so the frontend has a single place to
-    // read all consensus signals from.
-    {
-      const firstByStat = firstCapturedLines.get(c.playerId);
-      const expertByStat = expertAgreementMap.get(c.playerId);
-      for (const sp of allStats) {
-        const firstLine = firstByStat?.get(sp.stat) ?? null;
-        if (firstLine) {
-          sp.firstBookLine = {
-            value: firstLine.value,
-            book: firstLine.book,
-            capturedAt: firstLine.capturedAt.toISOString(),
-          };
-        }
-        const market = computeMarketSignal(
-          sp.bookLines,
-          sp.bookLine?.value ?? null,
-          firstLine,
-          sp.mid,
-        );
-        const expert = agreementForLeaning(
-          expertByStat?.get(sp.stat),
-          sp.leaning,
-        );
-        if (market) {
-          market.expertAgree = expert?.agreeCount;
-          market.expertDisagree = expert?.disagreeCount;
-          market.expertTopRationale = expert?.topRationale ?? null;
-        }
-        sp.marketSignal = market;
-      }
-    }
+    finalizePlayerMarkets(
+      allStats,
+      firstCapturedLines.get(c.playerId),
+      expertAgreementMap.get(c.playerId),
+    );
     const points = allStats[0];
     playerProjections.push({
       playerId: c.playerId,
@@ -2432,89 +2369,6 @@ export async function analyzeMatchup(
   for (const c of homeContext.topContributors) playerMpgById.set(c.playerId, c.minutesPerGame);
   for (const c of awayContext.topContributors) playerMpgById.set(c.playerId, c.minutesPerGame);
 
-  // Tier-1 (May 2026, MOST IMPACTFUL of the audit): multi-book median
-  // as a SOFT ANCHOR on `sp.mid`. Sportsbook closing/median lines beat
-  // virtually every public NBA player-prop model on Brier — closers
-  // hit ~54% on side selection vs a typical projection at ~51%. The
-  // model is captured separately as `rawMid` so users still see the
-  // unblended model edge (`rawMid - bookLine`); the displayed `mid`
-  // is the calibrated point estimate.
-  //
-  // Critical design decisions:
-  // - Weight 15% (NOT 30% like totals). Player props are higher-
-  //   variance and the model's edge on injury / role-change reads is
-  //   real; over-blending flattens those edges.
-  // - Anchor on `marketSignal.medianLine` (median across captured
-  //   books), not `sp.bookLine.value` (single-book best). Median is
-  //   sharper than any one book.
-  // - Apply mid/low/high consistently so the band stays coherent.
-  // - Only blend when at least 2 books reported a line (consensus≥2).
-  //   Single-book lines can be wildly off (e.g., DK posting a stale
-  //   number) and would inject noise.
-  // - Skip when bookLine matches the player's exact baseline by
-  //   coincidence — the SCENARIO_DELTA_MAX_PCT is tested against
-  //   `baseline` already; the median anchor should not stack on
-  //   top of an already-large scenario delta. Cap the absolute
-  //   shift at 12% of the unblended mid as a safety rail.
-  const MEDIAN_ANCHOR_WEIGHT = 0.15;
-  for (const pp of playerProjections) {
-    for (const sp of pp.projections) {
-      const median = sp.marketSignal?.medianLine;
-      // Use total book count (NOT booksAtConsensus). booksAtConsensus
-      // counts books WITHIN ±0.5 of the median — high in tight
-      // markets but low when there's real disagreement (which is
-      // when we MOST want the median anchor to stabilize the model).
-      const bookCount = sp.marketSignal?.bookCount ?? 0;
-      if (median == null || !Number.isFinite(median) || median <= 0) continue;
-      if (bookCount < 2) continue;
-      const rawMid = sp.mid;
-      const blended = rawMid * (1 - MEDIAN_ANCHOR_WEIGHT) + median * MEDIAN_ANCHOR_WEIGHT;
-      // Safety cap: never let the anchor pull more than 12% of rawMid.
-      const shift = blended - rawMid;
-      const maxShift = Math.abs(rawMid) * 0.12;
-      const cappedShift = Math.max(-maxShift, Math.min(maxShift, shift));
-      if (Math.abs(cappedShift) < 0.05) continue;
-      sp.rawMid = round(rawMid, 1);
-      sp.mid = round(rawMid + cappedShift, 1);
-      sp.low = round(sp.low + cappedShift, 1);
-      sp.high = round(sp.high + cappedShift, 1);
-      sp.factors.push({
-        label: "Market median anchor",
-        delta: round(cappedShift, 2),
-        detail: `Multi-book median ${median.toFixed(1)} across ${bookCount} books; blended at ${(MEDIAN_ANCHOR_WEIGHT * 100).toFixed(0)}% weight (model rawMid ${rawMid.toFixed(1)} → ${(rawMid + cappedShift).toFixed(1)}).`,
-      });
-    }
-  }
-
-  // FINAL LEAN RECONCILIATION — recompute `sp.leaning` against the
-  // ACTUAL book line, not the upstream baseline-vs-totalDelta heuristic.
-  // Audit (May 2026) found 16.8% of last-21d picks had `mid` on the
-  // OPPOSITE side of the book line from `leaning` — a pure logic
-  // contradiction that guaranteed losses. Root cause: lean was computed
-  // once inside projectGenericStat / projectPlayerScoring against the
-  // recent baseline, then NEVER recomputed even though scenario
-  // baseline, defender effects, teammate-out effects, schedule context,
-  // and exposure-scaled cumulative-clamp passes all subsequently
-  // mutated `sp.mid`. A scenario delta of -5 PPG can flip the mid to
-  // the opposite side of the line while leaving leaning="over" in
-  // place. We now read the FINAL mid against the captured bookLine
-  // and re-emit lean with stat-aware thresholds. Falls back to the
-  // upstream lean only when bookLine is missing (cold-start, lines
-  // not yet released).
-  for (const pp of playerProjections) {
-    for (const sp of pp.projections) {
-      const bookLineValue = sp.bookLine?.value ?? null;
-      if (bookLineValue == null) continue;
-      const edge = sp.mid - bookLineValue;
-      // Threes get a tighter floor — book lines are integer-ish (4.5,
-      // 2.5) and a 0.5 differential on a 2-make line is a real edge.
-      const threshold = sp.stat === "threes" ? 0.25 : 0.5;
-      const newLean: "over" | "under" | "neutral" =
-        edge > threshold ? "over" : edge < -threshold ? "under" : "neutral";
-      sp.leaning = newLean;
-    }
-  }
-
   // Reuse the archetype map computed at the top of the analyze pass
   // (see archetypeByPlayer above) so the propSnapshot tags match
   // exactly what was used for projection-time calibration resolution.
@@ -2581,51 +2435,34 @@ async function computeTendencies(
   const gameWindow = {
     date: { gte: since, lt: asOf },
     homeScore: { not: null },
+    awayScore: { not: null },
   };
 
-  // Offense: shots WHERE this team attempted them
-  const offShots = await prisma.shot.findMany({
-    where: { teamId, game: gameWindow },
-    select: { shotZone: true, made: true, shotType: true },
-  });
-  const offense = aggregateByZone(offShots);
-
-  // Defense: shots in this team's games attempted by the opposing team
-  const defShots = await prisma.shot.findMany({
-    where: {
-      teamId: { not: teamId },
-      game: {
-        OR: [{ homeTeamId: teamId }, { awayTeamId: teamId }],
-        ...gameWindow,
-      },
-    },
-    select: { shotZone: true, made: true, shotType: true },
-  });
-  const defense = aggregateByZone(defShots);
-
-  const sampleGames = new Set(
-    (
-      await prisma.game.findMany({
-        where: {
-          OR: [{ homeTeamId: teamId }, { awayTeamId: teamId }],
-          ...gameWindow,
-        },
-        select: { id: true },
-      })
-    ).map((g) => g.id),
-  ).size;
-
+  // Six zone queries per matchup used to transfer every individual
+  // attempt. Preserve the identical zone, make and shot-type buckets in
+  // Postgres and fetch only counts. These three inputs are independent.
+  const teamGames = { OR: [{ homeTeamId: teamId }, { awayTeamId: teamId }], ...gameWindow };
+  const [offense, defense, sampleGames] = await Promise.all([
+    loadZoneTendencies(prisma, { teamId, game: gameWindow }),
+    loadZoneTendencies(prisma, { teamId: { not: teamId }, game: teamGames }),
+    prisma.game.count({ where: teamGames }),
+  ]);
   return { teamId, teamName, offense, defense, sampleGames };
 }
 
-function aggregateByZone(shots: { shotZone: string | null; made: boolean; shotType: string }[]): ZoneTendency[] {
+export async function loadZoneTendencies(prisma: PrismaClient, where: Prisma.ShotWhereInput): Promise<ZoneTendency[]> {
+  const shots = await prisma.shot.groupBy({
+    by: ["shotZone", "made", "shotType"],
+    where,
+    _count: { _all: true },
+  });
   const byZone = new Map<string, { attempts: number; made: number; threes: number }>();
   for (const s of shots) {
     const z = s.shotZone ?? "Unknown";
     const bucket = byZone.get(z) ?? { attempts: 0, made: 0, threes: 0 };
-    bucket.attempts++;
-    if (s.made) bucket.made++;
-    if (s.shotType?.toLowerCase().includes("3")) bucket.threes++;
+    bucket.attempts += s._count._all;
+    if (s.made) bucket.made += s._count._all;
+    if (s.shotType?.toLowerCase().includes("3")) bucket.threes += s._count._all;
     byZone.set(z, bucket);
   }
   const total = Array.from(byZone.values()).reduce((s, v) => s + v.attempts, 0) || 1;
@@ -3269,185 +3106,59 @@ export async function refreshSavedBookLines(
 ): Promise<unknown[] | null> {
   const existing = await prisma.matchupAnalysis.findUnique({
     where: { gameId },
-    select: { playerProjections: true },
+    select: {
+      generatedAt: true,
+      playerProjections: true,
+      game: { select: { date: true, homeScore: true, awayScore: true } },
+    },
   });
   if (!existing || !Array.isArray(existing.playerProjections)) return null;
-
-  // CRITICAL: don't overwrite stored book lines once the game has
-  // tipped off. Sportsbook APIs (PrizePicks, Underdog) push live
-  // in-game lines that drift with player performance — a player with
-  // a slow start sees their points line drop from 23.5 to 18.5
-  // mid-game. If we save that drifted line over the pre-game one,
-  // the admin grader scores against the live line and shows false
-  // wins/losses. Skip the refresh when the game has started or
-  // finished.
-  const gameRow = await prisma.game.findUnique({
-    where: { id: gameId },
-    select: { date: true, homeScore: true },
-  });
-  const tipped =
-    gameRow != null &&
-    (gameRow.homeScore != null || gameRow.date.getTime() <= Date.now());
-  if (tipped) {
-    // Game has tipped — don't fetch fresh live lines. Walk every saved
-    // (player, stat) bookLine and either:
-    //   (a) Replace with the locked PREGAME first-capture value (from
-    //       PlayerPropPrediction) when a snapshot exists for that
-    //       (player, stat), OR
-    //   (b) NULL IT OUT entirely when no pregame snapshot exists. We
-    //       deliberately do NOT keep saved values in case (b) — the
-    //       saved value may itself be a drifted live line from a prior
-    //       post-tip analyze, and showing live in-game lines next to
-    //       model projections confuses the user (the line they see
-    //       isn't placeable, and may differ wildly from what was
-    //       offered pre-tip).
-    // Also clear bookLines[] (multi-book array) when tipped, so the
-    // multi-book consensus chart doesn't render live drift values.
-    try {
-      const pregame = await loadFirstCapturedLines(prisma, gameId);
-      const list = existing.playerProjections as Array<{
-        playerId?: unknown;
-        name?: unknown;
-        projections?: Array<{
-          stat?: unknown;
-          bookLine?: unknown;
-          bookLines?: unknown;
-        }>;
-      }>;
-      let mutated = false;
-      for (const p of list) {
-        const pid = typeof p.playerId === "string" ? p.playerId : null;
-        const projs = Array.isArray(p.projections) ? p.projections : [];
-        const inner = pid ? pregame.get(pid) : null;
-        for (const sp of projs) {
-          if (typeof sp.stat !== "string") continue;
-          const locked = inner?.get(sp.stat as StatKind) ?? null;
-          if (locked) {
-            // Case (a): pregame snapshot exists — overlay it.
-            const newBL = {
-              value: locked.value,
-              book: locked.book,
-              capturedAt: locked.capturedAt.toISOString(),
-              isPregame: true,
-            };
-            const existing = sp.bookLine as
-              | { value?: unknown; book?: unknown; isPregame?: unknown }
-              | null
-              | undefined;
-            if (
-              !existing ||
-              existing.value !== newBL.value ||
-              existing.book !== newBL.book ||
-              existing.isPregame !== true
-            ) {
-              sp.bookLine = newBL;
-              mutated = true;
-            }
-            // Always strip multi-book array post-tipoff — every entry
-            // is live drift.
-            if (Array.isArray(sp.bookLines) && sp.bookLines.length > 0) {
-              sp.bookLines = [];
-              mutated = true;
-            }
-          } else {
-            // Case (b): no PPP snapshot for this (player, stat) — but
-            // we still have a SAVED bookLine on the projection itself
-            // (captured at MA generation, which is pregame). The prior
-            // logic NULLED that saved bookLine out post-tipoff, on the
-            // theory that without a PPP snapshot the value couldn't be
-            // trusted. But that's overcorrected: only ~20% of the
-            // typical 69-prop slate gets PPP snapshots (depends on
-            // which books were up at MA-gen — Underdog often the only
-            // one). Nulling the rest dropped 80% of live-game picks
-            // from Best Bets — exactly the user-reported "no picks
-            // when games are playing" symptom.
-            //
-            // Fix (May 2026): keep the saved bookLine (it's the
-            // pregame value that was captured for this player at
-            // MA-gen time and a valid reference for the user's bet),
-            // just strip the multi-book array `sp.bookLines` since
-            // post-tipoff drift can't be trusted across books. Picks
-            // gate in computeBestBets.ts:342 then sees a valid
-            // bookLine.value and the live-game picks survive.
-            if (Array.isArray(sp.bookLines) && sp.bookLines.length > 0) {
-              sp.bookLines = [];
-              mutated = true;
-            }
-          }
-        }
-      }
-      if (mutated) {
-        await prisma.matchupAnalysis
-          .update({
-            where: { gameId },
-            data: { playerProjections: list as unknown as Prisma.InputJsonValue },
-          })
-          .catch(() => {
-            /* best-effort */
-          });
-      }
-    } catch {
-      // best-effort — fall through to returning existing as-is
-    }
-    return existing.playerProjections as unknown[];
-  }
-
-  let fresh: PropLineIndex;
-  try {
-    fresh = await capturePlayerPropLines(gameId);
-  } catch {
-    return existing.playerProjections as unknown[];
-  }
-
-  const list = existing.playerProjections as Array<{
-    name?: unknown;
-    projections?: Array<{
-      stat?: unknown;
-      bookLine?: unknown;
-      bookLines?: unknown;
-    }>;
-  }>;
+  const { game, generatedAt } = existing;
+  const list = existing.playerProjections as unknown as PlayerScoringProjection[];
+  // A read must never change the lines on a finished or live forecast.
+  if (game.homeScore != null || game.awayScore != null || game.date.getTime() <= Date.now()) return list;
+  const fresh = await capturePlayerPropLines(gameId);
+  if (game.date.getTime() <= Date.now()) return list;
   let changed = false;
-
   for (const p of list) {
-    if (typeof p.name !== "string") continue;
+    if (typeof p?.name !== "string" || !Array.isArray(p.projections)) continue;
     const inner = fresh.get(canonName(p.name));
-    if (!inner) continue; // nothing fresh for this player → keep what we have
-    const projs = Array.isArray(p.projections) ? p.projections : [];
-    for (const sp of projs) {
-      if (typeof sp.stat !== "string") continue;
-      const freshEntry = inner.get(sp.stat as StatKind);
-      if (!freshEntry) continue;
-      // Only treat it as a change when the value or book differs — avoids
-      // a no-op write every page load when the line is unchanged.
-      const cur = sp.bookLine as
-        | { value?: unknown; book?: unknown; capturedAt?: unknown }
-        | null
-        | undefined;
-      if (
-        cur &&
-        cur.value === freshEntry.best.value &&
-        cur.book === freshEntry.best.book
-      ) {
-        // Even when best didn't change, refresh the multi-book array so
-        // a newly-active book (e.g. DK posted a line that wasn't there
-        // last refresh) can feed into consensus.
-        sp.bookLines = freshEntry.all;
-        continue;
+    if (!inner) continue;
+    for (const sp of p.projections) {
+      if (!sp || !Number.isFinite(sp.mid)) continue;
+      const entry = inner.get(sp.stat);
+      if (!entry) continue;
+      const cur = sp.bookLine;
+      if (cur && cur.value === entry.best.value && cur.book === entry.best.book &&
+          JSON.stringify(sp.bookLines) === JSON.stringify(entry.all)) continue;
+      const prior = sp.marketSignal;
+      const oldLean = sp.leaning;
+      sp.bookLine = { ...entry.best, isPregame: true };
+      sp.bookLines = entry.all;
+      // Refresh comparisons, never blend the same projection twice.
+      const first = sp.firstBookLine ?? cur;
+      if (first && !sp.firstBookLine) sp.firstBookLine = first;
+      sp.marketSignal = computeMarketSignal(sp.bookLines, sp.bookLine.value, first ?? null, sp.mid);
+      updateMarketDirection(sp);
+      if (sp.stat === "points") p.leaning = sp.leaning;
+      // Expert counts are relative to the previous side. After a flip
+      // wait for a full analysis rather than crediting the wrong side.
+      if (prior && sp.marketSignal && sp.leaning === oldLean && oldLean !== "neutral") {
+        sp.marketSignal.expertAgree = prior.expertAgree;
+        sp.marketSignal.expertDisagree = prior.expertDisagree;
+        sp.marketSignal.expertTopRationale = prior.expertTopRationale;
       }
-      sp.bookLine = freshEntry.best;
-      sp.bookLines = freshEntry.all;
       changed = true;
     }
   }
-
-  if (changed) {
-    await prisma.matchupAnalysis.update({
-      where: { gameId },
+  if (changed && game.date.getTime() > Date.now()) {
+    // Do not overwrite a new analysis that finished during the refresh.
+    await prisma.matchupAnalysis.updateMany({
+      where: { gameId, generatedAt, game: { date: { gt: new Date() }, homeScore: null, awayScore: null } },
       data: { playerProjections: list as unknown as Prisma.InputJsonValue },
     });
   }
-  return list as unknown[];
+  return list;
 }
 
 // Load the bookLines that were attached on the most recent analyze pass,
@@ -3549,8 +3260,7 @@ async function loadFirstCapturedLines(
     where: {
       gameId,
       bookLine: { not: null },
-      // Only rows captured at or before tipoff are TRUE pregame snapshots.
-      predictedAt: { lte: game.date },
+      predictedAt: { lt: game.date },
     },
     select: {
       playerId: true,
@@ -3583,13 +3293,11 @@ async function loadFirstCapturedLines(
 // `bookLines` ALL the books currently offering this prop (Underdog,
 // PrizePicks, DK, OddsAPI). `firstLine` is the line we locked at the
 // player's first prediction record for this game (or null on cold
-// start). `modelMid` is what the projection's mid is — used to figure
-// out which side of the line the model is taking, so we know whether
-// movement is in our direction or against us.
+// start). The final direction is determined after anchoring.
 function computeMarketSignal(
   bookLines: Array<{ book: string; line: number }> | undefined,
   bestLine: number | null | undefined,
-  firstLine: { value: number; capturedAt: Date } | null,
+  firstLine: { value: number } | null,
   modelMid: number,
 ): NonNullable<StatProjection["marketSignal"]> | null {
   const books = bookLines ?? [];
@@ -3621,25 +3329,78 @@ function computeMarketSignal(
   const currentValue = bestLine ?? median;
   const movementDelta = firstLine ? currentValue - firstLine.value : null;
 
-  // Sharp agreement: line moved in the SAME direction the model is
-  // pointing. If model says over the current line, an upward move is
-  // sharp money agreeing with us; if model says under, a downward move
-  // agrees. Threshold 0.4 to avoid declaring "agreement" on a 20.5 →
-  // 20.5 no-op or a single 0.5 tick that's just market noise.
-  let sharpAgreement: boolean | null = null;
-  if (movementDelta != null && Math.abs(movementDelta) >= 0.4) {
-    const modelOverCurrent = modelMid > currentValue;
-    sharpAgreement = modelOverCurrent ? movementDelta > 0 : movementDelta < 0;
-  }
-
   return {
     bookCount: lines.length,
     booksAtConsensus,
     medianLine: median,
     spread,
     movementDelta,
-    sharpAgreement,
+    sharpAgreement: null,
   };
+}
+
+function updateMarketDirection(sp: StatProjection): void {
+  const line = sp.bookLine?.value;
+  if (line != null) {
+    const edge = sp.mid - line;
+    const threshold = sp.stat === "threes" ? 0.25 : 0.5;
+    sp.leaning = edge > threshold ? "over" : edge < -threshold ? "under" : "neutral";
+  }
+  // Agreement must refer to the final call, not the baseline lean
+  // computed before the line and market adjustments were available.
+  const market = sp.marketSignal;
+  if (!market) return;
+  const movement = market.movementDelta;
+  market.sharpAgreement = sp.leaning === "neutral" || movement == null || Math.abs(movement) < 0.4
+    ? null
+    : (sp.leaning === "over") === (movement > 0);
+}
+
+// Finalize each player's projections once, before copying the points
+// snapshot to the top-level player card and writing the grading rows.
+// The market can adjust each component. Independently adjusting their
+// sum as well would break PRA = points + rebounds + assists.
+export function finalizePlayerMarkets(
+  projections: StatProjection[],
+  firstByStat?: ReadonlyMap<StatKind, { value: number; book: string; capturedAt: Date }>,
+  expertByStat?: ReadonlyMap<StatKind, ExpertAgreement>,
+): void {
+  const anchorWeight = 0.15;
+  const pra = projections.find((sp) => sp.stat === "pra");
+  const rawPra = pra?.mid;
+  for (const sp of projections) {
+    const first = firstByStat?.get(sp.stat) ?? null;
+    if (first) sp.firstBookLine = { ...first, capturedAt: first.capturedAt.toISOString() };
+    const market = computeMarketSignal(sp.bookLines, sp.bookLine?.value, first, sp.mid);
+    sp.marketSignal = market;
+    if (sp.stat === "pra" || !market || market.bookCount < 2) continue;
+    const median = market.medianLine;
+    if (!Number.isFinite(median) || median <= 0) continue;
+    const limit = Math.abs(sp.mid) * 0.12;
+    const shift = clamp((median - sp.mid) * anchorWeight, -limit, limit);
+    if (Math.abs(shift) < 0.05) continue;
+    sp.rawMid = sp.mid;
+    sp.mid = round(sp.mid + shift, 1);
+    sp.low = Math.max(0, round(sp.low + shift, 1));
+    sp.high = round(sp.high + shift, 1);
+    sp.factors.push({
+      label: "Market median anchor",
+      delta: round(shift, 2),
+      detail: `Median ${median.toFixed(1)} across ${market.bookCount} books, weighted at 15% with a 12% cap (${sp.rawMid.toFixed(1)} → ${sp.mid.toFixed(1)}).`,
+    });
+  }
+  reconcilePraToComponents(projections);
+  if (pra && rawPra != null && pra.mid !== rawPra) pra.rawMid = rawPra;
+
+  for (const sp of projections) {
+    updateMarketDirection(sp);
+    const market = sp.marketSignal;
+    if (!market) continue;
+    const expert = agreementForLeaning(expertByStat?.get(sp.stat), sp.leaning);
+    market.expertAgree = expert?.agreeCount;
+    market.expertDisagree = expert?.disagreeCount;
+    market.expertTopRationale = expert?.topRationale ?? null;
+  }
 }
 
 // Per-pair "without-X" effect application. Walks each stat
@@ -5349,6 +5110,13 @@ function reconcilePraToComponents(projections: StatProjection[]): void {
   pra.mid = round(pts.mid + reb.mid + ast.mid, 1);
   pra.low = round(pts.low + reb.low + ast.low, 1);
   pra.high = round(pts.high + reb.high + ast.high, 1);
+  // Use the same post-cap and post-market contributions as the displayed
+  // components, including updated deltas and annotations.
+  pra.factors = [
+    ...pts.factors.map((f) => ({ ...f, label: `Points · ${f.label}` })),
+    ...reb.factors.map((f) => ({ ...f, label: `Rebounds · ${f.label}` })),
+    ...ast.factors.map((f) => ({ ...f, label: `Assists · ${f.label}` })),
+  ];
 }
 
 // CUMULATIVE-DELTA CAP — the structural fix flagged as highest ROI in
@@ -5858,7 +5626,8 @@ function canonName(s: string): string {
 // e.g. "Reaves averages 15.5 over 4 games" when actual was 17.5.
 // Bumping the version here forces all cached MAs to regenerate with
 // the new prompt on next read.
-const PLAYER_PROJECTION_VERSION = "v31";
+// v32: calibrate components only and finalize PRA after market adjustments.
+export const PLAYER_PROJECTION_VERSION = "v32";
 
 // ---------------------------------------------------------------------------
 // Team context + projection helpers
@@ -6332,7 +6101,13 @@ async function buildTeamContext(
 ): Promise<TeamContext> {
   const team = await prisma.team.findUnique({ where: { id: teamId }, select: { name: true } });
   const [eloRow, recentGames, roster, advancedRows, playerStatsRows, careerGameLogs] = await Promise.all([
-    prisma.eloRating.findUnique({ where: { teamId }, select: { rating: true } }),
+    asOf.getTime() <= Date.now()
+      ? prisma.eloHistory.findFirst({
+          where: { teamId, gameDate: { lt: asOf } },
+          orderBy: { gameDate: "desc" },
+          select: { postRating: true },
+        }).then((prior) => prior ? { rating: prior.postRating } : null)
+      : prisma.eloRating.findUnique({ where: { teamId }, select: { rating: true } }),
     prisma.game.findMany({
       where: {
         OR: [{ homeTeamId: teamId }, { awayTeamId: teamId }],
@@ -7300,7 +7075,11 @@ async function buildTeamContext(
   const shotDetails = await prisma.shot.findMany({
     where: {
       teamId,
-      game: { date: { gte: new Date(asOf.getTime() - 30 * 86_400_000), lt: asOf } },
+      game: {
+        date: { gte: new Date(asOf.getTime() - 30 * 86_400_000), lt: asOf },
+        homeScore: { not: null },
+        awayScore: { not: null },
+      },
     },
     select: { playerId: true, made: true, shotType: true, shotZone: true, gameId: true },
   });
@@ -7458,6 +7237,7 @@ async function buildTeamContext(
       game: {
         date: { lt: asOf, gte: new Date(asOf.getTime() - 200 * 86_400_000) },
         homeScore: { not: null },
+        awayScore: { not: null },
       },
     },
     _count: { _all: true },
@@ -7473,17 +7253,15 @@ async function buildTeamContext(
   // Build defense-by-zone index (ePts allowed) for player projection math.
   // Uses the same 60-day window as the offense/defense tendencies computed
   // earlier, but we recompute here so TeamContext is self-contained.
-  const defShotsForZones = await prisma.shot.findMany({
-    where: {
-      teamId: { not: teamId },
-      game: {
-        OR: [{ homeTeamId: teamId }, { awayTeamId: teamId }],
-        date: { gte: new Date(asOf.getTime() - 60 * 86_400_000), lt: asOf },
-      },
+  const defAgg = await loadZoneTendencies(prisma, {
+    teamId: { not: teamId },
+    game: {
+      OR: [{ homeTeamId: teamId }, { awayTeamId: teamId }],
+      date: { gte: new Date(asOf.getTime() - 60 * 86_400_000), lt: asOf },
+      homeScore: { not: null },
+      awayScore: { not: null },
     },
-    select: { shotZone: true, made: true, shotType: true },
   });
-  const defAgg = aggregateByZone(defShotsForZones);
   const defenseByZone: Record<string, { ePts: number; share: number }> = {};
   for (const d of defAgg) defenseByZone[d.zone] = { ePts: d.ePts, share: d.share };
 
@@ -8717,6 +8495,18 @@ function projectPlayerScoring(
     }
   }
 
+  // Compact one-line rationale (used in template + Claude payload).
+  const rationale =
+    factors.length === 0
+      ? `baseline ${baseline.toFixed(1)} PPG, no significant matchup adjustments`
+      : `baseline ${baseline.toFixed(1)} PPG; ${factors.map((f) => `${f.label} ${f.delta >= 0 ? "+" : ""}${f.delta.toFixed(1)}`).join("; ")}`;
+  return { ...pointsRange(baseline, factors), rationale, factors };
+}
+
+// Rebuild corrected points through the same range and cap as uncorrected
+// points. Multiplying one factor should not bypass the scoring cap or
+// switch from a scoring band to an unrelated simulated distribution.
+function pointsRange(baseline: number, factors: StatProjection["factors"]) {
   const totalDelta = factors.reduce((s, f) => s + f.delta, 0);
   const maxAdjustment = Math.max(3.5, baseline * 0.18);
   const clampedDelta = clamp(totalDelta, -maxAdjustment, maxAdjustment);
@@ -8726,25 +8516,13 @@ function projectPlayerScoring(
   const band = baseline > 18 ? 0.18 : 0.22;
   const low = Math.max(0, mid * (1 - band));
   const high = mid * (1 + band);
-  const leaning =
+  const leaning: StatProjection["leaning"] =
     clampedDelta > baseline * 0.04
       ? "over"
       : clampedDelta < -baseline * 0.04
       ? "under"
       : "neutral";
-  // Compact one-line rationale (used in template + Claude payload).
-  const rationale =
-    factors.length === 0
-      ? `baseline ${baseline.toFixed(1)} PPG, no significant matchup adjustments`
-      : `baseline ${baseline.toFixed(1)} PPG; ${factors.map((f) => `${f.label} ${f.delta >= 0 ? "+" : ""}${f.delta.toFixed(1)}`).join("; ")}`;
-  return {
-    low: round(low, 1),
-    mid: round(mid, 1),
-    high: round(high, 1),
-    leaning,
-    rationale,
-    factors,
-  };
+  return { low: round(low, 1), mid: round(mid, 1), high: round(high, 1), leaning };
 }
 
 // ---------------------------------------------------------------------------
@@ -9593,9 +9371,8 @@ function baselineSigmaShareFor(stat: StatKind): number {
 // learned from past reconciled picks. Each factor's delta gets
 // multiplied by its empirical scale ("Heating up" overshoots →
 // scale 0.4; "Minutes lift" delivers → scale 1.0; "Tough matchup"
-// is wrong-signed → scale ≈ 0). The Monte Carlo range is rerun
-// with the corrected deltas so low/mid/high reflect the same
-// distribution the corrections imply.
+// is wrong-signed → scale ≈ 0). Recompute with the same method as
+// the original projection if any deltas actually changed.
 //
 // The factor's `detail` string is also updated so the rationale
 // row tells the reader the correction was applied:
@@ -9636,6 +9413,13 @@ function applyFactorCorrectionsToProjection(
       detail: note ? cleanDetail + note : cleanDetail,
     };
   });
+  // With an empty cache or identity corrections there is nothing to
+  // re-estimate. Re-sampling would change the same prediction, and for
+  // points would silently discard the cap in projectPlayerScoring.
+  if (correctedFactors.every((f, i) => f.delta === sp.factors[i].delta)) return sp;
+  if (sp.stat === "points") {
+    return { ...sp, ...pointsRange(baseline, correctedFactors), factors: correctedFactors };
+  }
   // Recompute baseline sigma from the stat kind via the shared helper
   // so this pass can never drift from projectGenericStat again.
   const baselineSigma = Math.max(0.5, baseline * baselineSigmaShareFor(sp.stat));
@@ -9943,7 +9727,7 @@ export function projectAllStats(
   // Apply per-factor calibration learned from past reconciled picks
   // BEFORE composing PRA. Each component factor's delta gets multiplied
   // by its empirical scale, then mid/low/high are rebuilt from the
-  // corrected deltas via Monte Carlo. Order matters: PRA must inherit
+  // corrected deltas. Order matters: PRA must inherit
   // calibrated component factors. If we composed PRA first and then
   // calibrated, the per-factor lookup would miss because PRA labels
   // are prefixed ("Points · Heating up" vs the corrections-dictionary

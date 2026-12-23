@@ -9,6 +9,16 @@
 // with request context (URL, method, user ID if auth'd).
 
 import * as Sentry from "@sentry/node";
+import { Prisma } from "@prisma/client";
+
+// Prisma includes the query name in the message, so a single unreachable
+// database otherwise creates a separate incident for every route. Keep
+// pool exhaustion, authentication failures and query bugs separate.
+export function connectionIncident(error: unknown): string[] | undefined {
+  const code = error instanceof Prisma.PrismaClientInitializationError ? error.errorCode
+    : error instanceof Prisma.PrismaClientKnownRequestError ? error.code : undefined;
+  return code === "P1001" ? ["hoop-sniper", "postgres-unreachable", code] : undefined;
+}
 import type { FastifyInstance } from "fastify";
 
 let initialized = false;
@@ -35,7 +45,9 @@ export function registerSentryErrorReporting(app: FastifyInstance): void {
   app.addHook("onError", async (req, _reply, err) => {
     Sentry.withScope((scope) => {
       scope.setTag("method", req.method);
-      scope.setTag("path", req.url);
+      scope.setTag("path", req.routeOptions.url ?? req.url.split("?")[0]);
+      const fingerprint = connectionIncident(err);
+      if (fingerprint) scope.setFingerprint(fingerprint);
       Sentry.captureException(err);
     });
   });

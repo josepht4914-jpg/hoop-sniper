@@ -72,31 +72,32 @@ async function fetchEspnScoreboard(dateYYYYMMDD: string, fetchImpl: typeof fetch
 
   const url = `https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates=${dateYYYYMMDD}`;
   const res = await fetchImpl(url, {
+    signal: AbortSignal.timeout(1500),
     headers: { "User-Agent": "Mozilla/5.0 (LFG-Analytics)", Accept: "application/json" },
   });
   const map = new Map<string, string>();
-  if (!res.ok) {
-    cache.set(dateYYYYMMDD, map);
-    return map;
-  }
+  if (!res.ok) return map;
   const json = (await res.json()) as EspnScoreboardResponse;
   for (const ev of json.events ?? []) {
     const comp = ev.competitions?.[0];
     if (!comp) continue;
     const home = comp.competitors.find((c) => c.homeAway === "home")?.team.abbreviation;
     const away = comp.competitors.find((c) => c.homeAway === "away")?.team.abbreviation;
-    if (!home || !away) continue;
+    if (!home || !away || !/^\d+$/.test(ev.id) || toYYYYMMDD(new Date(ev.date)) !== dateYYYYMMDD) continue;
     addAliases(canonicalPair(home, away), map, ev.id);
   }
-  cache.set(dateYYYYMMDD, map);
+  if (map.size) cache.set(dateYYYYMMDD, map);
   return map;
 }
 
+const eastern = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit",
+});
+
 function toYYYYMMDD(d: Date): string {
-  const y = d.getUTCFullYear();
-  const m = String(d.getUTCMonth() + 1).padStart(2, "0");
-  const day = String(d.getUTCDate()).padStart(2, "0");
-  return `${y}${m}${day}`;
+  if (!Number.isFinite(+d)) return "";
+  const parts = eastern.formatToParts(d);
+  return ["year", "month", "day"].map(kind => parts.find(p => p.type === kind)?.value).join("");
 }
 
 export interface EspnLookupInput {
@@ -110,17 +111,9 @@ export async function resolveEspnGameIds(
   inputs: EspnLookupInput[],
   fetchImpl: typeof fetch = fetch,
 ): Promise<Map<string, string>> {
-  const datesNeeded = new Set<string>();
-  // Check ±2 days around each game — NBA.com stores gameDateEst (US East)
-  // but our Date objects get serialized as UTC, and ESPN indexes by US local
-  // date. Two-day window captures late-night East-coast tipoffs and West-coast
-  // games whose UTC date straddles midnight.
-  for (const i of inputs) {
-    const d = new Date(i.date);
-    for (let delta = -2; delta <= 2; delta++) {
-      datesNeeded.add(toYYYYMMDD(new Date(d.getTime() + delta * 86400000)));
-    }
-  }
+  // ESPN groups games by Eastern date. A +/-2 day scan could accidentally
+  // link to the next game of the same playoff series.
+  const datesNeeded = new Set(inputs.map(i => toYYYYMMDD(i.date)).filter(Boolean));
 
   const scoreboards = new Map<string, Map<string, string>>();
   await Promise.all(
@@ -136,23 +129,8 @@ export async function resolveEspnGameIds(
   const out = new Map<string, string>();
   for (const i of inputs) {
     const pair = canonicalPair(i.homeAbbrev, i.awayAbbrev);
-    const d = new Date(i.date);
-    const candidates: string[] = [];
-    for (let delta = 0; delta <= 2; delta++) {
-      if (delta === 0) candidates.push(toYYYYMMDD(d));
-      else {
-        candidates.push(toYYYYMMDD(new Date(d.getTime() - delta * 86400000)));
-        candidates.push(toYYYYMMDD(new Date(d.getTime() + delta * 86400000)));
-      }
-    }
-    for (const cand of candidates) {
-      const map = scoreboards.get(cand);
-      const id = map?.get(pair);
-      if (id) {
-        out.set(`${i.date.toISOString()}|${i.homeAbbrev}|${i.awayAbbrev}`, id);
-        break;
-      }
-    }
+    const id = scoreboards.get(toYYYYMMDD(i.date))?.get(pair);
+    if (id) out.set(`${i.date.toISOString()}|${i.homeAbbrev}|${i.awayAbbrev}`, id);
   }
   return out;
 }

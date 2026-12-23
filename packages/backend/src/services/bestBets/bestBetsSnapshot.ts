@@ -1,25 +1,5 @@
-// Daily best-bets snapshot service.
-//
-// Why: /api/games/best-bets used to call computeBestBets() fresh on
-// every request. Upstream inputs (matchupAnalysis.playerProjections,
-// expert_picks scrapes every 20min, book-line ingest) mutate during
-// the day, so two requests minutes apart could show DIFFERENT picks.
-// Visible bug for users: refresh the page and "Tonight's best bets"
-// changes. The user reported missing OKC/Lakers picks they'd seen
-// earlier in the day.
-//
-// Now: one row per Central-time calendar day in daily_best_bet_snapshots.
-// Read path checks for today's row first; falls through to live compute
-// (and writes the result) only when missing. The 2pm CT email scheduler
-// is the authoritative writer — it overwrites whatever the morning
-// fallback wrote with the 2pm-fresh compute (more current data,
-// including any injury news that landed before tip).
-//
-// Defensive: if the table doesn't exist yet (schema not pushed), we
-// fall through to live compute and surface `schemaMissing: true` on
-// the result so the route can flag it to the admin without crashing
-// the public page.
-
+// Keep authoritative snapshots fixed. Refresh provisional board data as
+// pregame inputs arrive, preserving the picks readers saw before tipoff.
 import type { PrismaClient } from "@prisma/client";
 import {
   computeBestBets,
@@ -61,28 +41,59 @@ export function slateDateCT(date: Date = new Date()): string {
   }).format(date);
 }
 
-// Read today's snapshot if present; otherwise compute + write + return.
-// This is the route-side path. Schedulers should call writeSnapshot()
-// directly with source="scheduler" to make their authoritative write
-// observable in the DB.
+const pending = new WeakMap<PrismaClient, Map<string, Promise<SnapshotResult>>>();
+type ReadOptions = { logger?: Logger; now?: Date };
+
 export async function getOrComputeSnapshot(
   prisma: PrismaClient,
-  opts: { logger?: Logger; now?: Date } = {},
+  opts: ReadOptions = {},
 ): Promise<SnapshotResult> {
-  const slateDate = slateDateCT(opts.now ?? new Date());
+  const now = opts.now ?? new Date();
+  const slateDate = slateDateCT(now);
+  let reads = pending.get(prisma);
+  if (!reads) {
+    reads = new Map();
+    pending.set(prisma, reads);
+  }
+  const current = reads.get(slateDate);
+  if (current) return current;
+  const task = readBoard(prisma, opts, slateDate, now);
+  reads.set(slateDate, task);
+  try {
+    return await task;
+  } finally {
+    reads.delete(slateDate);
+  }
+}
 
+function freezeStarted<T extends { gameId: string; gameDate: string }>(
+  previous: T[], fresh: T[], now: Date, limit: number,
+): T[] {
+  const locked = previous.filter(b => Date.parse(b.gameDate) <= +now);
+  const lockedIds = new Set(locked.map(b => b.gameId));
+  return [...locked, ...fresh.filter(b =>
+    Date.parse(b.gameDate) > +now && !lockedIds.has(b.gameId))].slice(0, limit);
+}
+
+async function readBoard(
+  prisma: PrismaClient, opts: ReadOptions, slateDate: string, now: Date,
+): Promise<SnapshotResult> {
+  let previous: BestBetsResult | undefined;
+  let computedAt: Date | undefined;
   try {
     const existing = await prisma.dailyBestBetSnapshot.findUnique({
       where: { slateDate },
-      select: { payload: true, source: true },
+      select: { payload: true, source: true, computedAt: true },
     });
     if (existing) {
-      return {
-        result: existing.payload as unknown as BestBetsResult,
-        source: existing.source as SnapshotSource,
-        cached: true,
-        slateDate,
-      };
+      previous = existing.payload as unknown as BestBetsResult;
+      computedAt = existing.computedAt;
+      // A board populated before analysis finishes can have game lines
+      // but no player props. Retry those boards sooner.
+      const ttl = previous.data.length ? 15 * 60_000 : 2 * 60_000;
+      if (existing.source !== "route-fallback" || +now - +computedAt < ttl) {
+        return { result: previous, source: existing.source as SnapshotSource, cached: true, slateDate };
+      }
     }
   } catch (err) {
     if (isMissingTableError(err)) {
@@ -92,7 +103,7 @@ export async function getOrComputeSnapshot(
         bestBetsSnapshot: "schema-missing",
         hint: "run `npx prisma db push --skip-generate` to create daily_best_bet_snapshots",
       });
-      const live = await computeBestBets(prisma);
+      const live = await computeBestBets(prisma, now);
       return {
         result: live,
         source: "route-fallback",
@@ -104,28 +115,38 @@ export async function getOrComputeSnapshot(
     throw err;
   }
 
-  // No snapshot for today yet. Live-compute and write so the next
-  // request reads from the snapshot. Pre-2pm-CT this is the route's
-  // best-effort; the 2pm scheduler will overwrite with fresher data.
-  const live = await computeBestBets(prisma);
+  const live = await computeBestBets(prisma, now);
+  if (previous) {
+    live.data = freezeStarted(previous.data, live.data, now, 25);
+    live.gameBets = freezeStarted(previous.gameBets, live.gameBets, now, 10);
+    live.totalQualifying = Math.max(live.totalQualifying, live.data.length);
+    live.totalQualifyingGames = Math.max(live.totalQualifyingGames, live.gameBets.length);
+  }
   try {
-    await prisma.dailyBestBetSnapshot.upsert({
-      where: { slateDate },
-      update: {
-        payload: live as unknown as object,
-        source: "route-fallback",
-        computedAt: new Date(),
-        pickCount: live.data.length,
-        gameBetCount: live.gameBets.length,
-      },
-      create: {
-        slateDate,
-        payload: live as unknown as object,
-        source: "route-fallback",
-        pickCount: live.data.length,
-        gameBetCount: live.gameBets.length,
-      },
-    });
+    const data = {
+      payload: live as unknown as object,
+      source: "route-fallback",
+      computedAt: now,
+      pickCount: live.data.length,
+      gameBetCount: live.gameBets.length,
+    };
+    // Avoid overwriting an admin snapshot created during a slow refresh.
+    const write = computedAt
+      ? await prisma.dailyBestBetSnapshot.updateMany({
+          where: { slateDate, source: "route-fallback", computedAt }, data,
+        })
+      : await prisma.dailyBestBetSnapshot.createMany({
+          data: [{ slateDate, ...data }], skipDuplicates: true,
+        });
+    if (!write.count) {
+      const latest = await prisma.dailyBestBetSnapshot.findUnique({
+        where: { slateDate }, select: { payload: true, source: true },
+      });
+      if (latest) return {
+        result: latest.payload as unknown as BestBetsResult,
+        source: latest.source as SnapshotSource, cached: true, slateDate,
+      };
+    }
     opts.logger?.info?.({
       bestBetsSnapshot: "wrote-fallback",
       slateDate,

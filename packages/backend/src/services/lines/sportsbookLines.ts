@@ -50,14 +50,11 @@ async function fetchWithTimeout(
   timeoutMs: number,
   fetchImpl: typeof fetch,
 ): Promise<Response | null> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  // Keep the deadline active through body consumption, even after headers arrive.
   try {
-    return await fetchImpl(url, { ...init, signal: controller.signal });
+    return await fetchImpl(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
   } catch {
     return null;
-  } finally {
-    clearTimeout(timeout);
   }
 }
 

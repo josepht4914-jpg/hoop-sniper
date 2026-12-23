@@ -14,6 +14,7 @@ const API_VERSION = "2023-06-01";
 export interface ClaudeMessageOpts {
   model?: string;
   maxTokens?: number;
+  deadline?: number; // optional absolute deadline shared by one scraper batch
   temperature?: number;
   system?: string | { text: string; cache?: boolean }[];
   cacheSystem?: boolean; // add cache_control breakpoint to system prompt
@@ -56,9 +57,11 @@ async function postOnce(
   body: Record<string, unknown>,
   model: string,
   attempt: number,
+  signal: AbortSignal,
 ): Promise<AnthropicResponse> {
   const res = await fetch(API_URL, {
     method: "POST",
+    signal,
     headers: {
       "content-type": "application/json",
       "x-api-key": apiKey(),
@@ -68,8 +71,9 @@ async function postOnce(
   });
   if (res.status === 429 || res.status >= 500) {
     if (attempt < 3) {
-      await sleep(500 * Math.pow(2, attempt));
-      return postOnce(body, model, attempt + 1);
+      await res.body?.cancel();
+      await sleep(500 * Math.pow(2, attempt), undefined, { signal });
+      return postOnce(body, model, attempt + 1, signal);
     }
   }
   if (!res.ok) {
@@ -111,9 +115,11 @@ export async function claudeMessage(
   };
   if (systemBlocks) body.system = systemBlocks;
 
+  // Share one deadline across retries, body streaming and model fallback.
+  const signal = AbortSignal.timeout(Math.max(1, Math.min(12_000, (opts.deadline ?? Infinity) - Date.now())));
   let response: AnthropicResponse;
   try {
-    response = await postOnce(body, model, 0);
+    response = await postOnce(body, model, 0, signal);
   } catch (err) {
     // Fall back to sonnet ONLY when the requested model is the problem
     // (unknown id, access). Everything else rethrows for the caller's
@@ -123,7 +129,7 @@ export async function claudeMessage(
       console.warn(
         `[claude] model ${model} unavailable, retrying on ${FALLBACK_MODEL}: ${(err as Error).message.slice(0, 200)}`,
       );
-      response = await postOnce(body, FALLBACK_MODEL, 0);
+      response = await postOnce(body, FALLBACK_MODEL, 0, signal);
     } else {
       throw err;
     }
@@ -134,6 +140,7 @@ export async function claudeMessage(
     .map((c) => c.text!)
     .join("");
 
+  if (!text.trim() || response.stop_reason === "max_tokens") throw new Error("Incomplete Anthropic response");
   return {
     text,
     model: response.model,

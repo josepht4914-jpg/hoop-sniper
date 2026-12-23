@@ -1,6 +1,8 @@
 import {
   applyFactorCorrection,
   deriveFactorCorrections,
+  getFactorCorrections,
+  _resetFactorCorrectionsCache,
   ReconciledPropRow,
 } from "../../src/services/analytics/playerPropCalibration";
 
@@ -33,6 +35,37 @@ describe("deriveFactorCorrections", () => {
 
   afterAll(() => {
     jest.useRealTimers();
+  });
+
+  it("does not train twice on the same component by counting its PRA copy", () => {
+    const component = row({ baseline: 18, actualValue: 20, factors: [{ label: "Pace", delta: 1 }] });
+    const combined = row({
+      stat: "pra", baseline: 30, actualValue: 42, factors: [{ label: "Points · Pace", delta: 1 }],
+    });
+    expect(deriveFactorCorrections([component, combined])).toEqual(deriveFactorCorrections([component]));
+  });
+
+  it("historical lookups exclude later results and never reuse or replace live corrections", async () => {
+    _resetFactorCorrectionsCache();
+    const tipoff = new Date("2026-04-10T00:00:00Z");
+    const sample = {
+      ...row({ baseline: 18, actualValue: 20, factors: [{ label: "Pace", delta: 1 }] }),
+      predictedAt: new Date("2026-04-11T00:00:00Z"),
+      game: { date: new Date("2026-04-11T01:00:00Z") },
+      reconciledAt: new Date("2026-04-11T08:00:00Z"),
+    };
+    const findMany = jest.fn().mockResolvedValue([sample]);
+    const prisma = { playerPropPrediction: { findMany } } as unknown as Parameters<typeof getFactorCorrections>[0];
+    try {
+      const live = await getFactorCorrections(prisma);
+      expect(live["*::Pace"].samples).toBe(1);
+      expect(await getFactorCorrections(prisma, tipoff)).toEqual({});
+      expect(findMany.mock.calls[1][0].where.reconciledAt.lt).toEqual(tipoff);
+      expect(await getFactorCorrections(prisma)).toBe(live);
+      expect(findMany).toHaveBeenCalledTimes(2);
+    } finally {
+      _resetFactorCorrectionsCache();
+    }
   });
 
   it("returns no corrections on cold start", () => {

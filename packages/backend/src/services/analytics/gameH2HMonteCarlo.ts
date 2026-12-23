@@ -166,7 +166,12 @@ function bootstrap(
     means.push(sum / values.length);
   }
   means.sort((a, b) => a - b);
-  const overallMean = means.reduce((s, x) => s + x, 0) / means.length;
+  // The expected bootstrap mean is the weighted sample mean. Estimate
+  // only the interval by simulation so repeated requests agree on the pick.
+  const overallMean = cumulative && weights
+    ? values.reduce((s, x, i) => s + x * Math.max(0, weights[i]), 0) /
+      cumulative[cumulative.length - 1]
+    : values.reduce((s, x) => s + x, 0) / values.length;
   return {
     mean: overallMean,
     ciLow: means[Math.floor(iterations * 0.1)],
@@ -309,7 +314,7 @@ export async function computeH2HMonteCarloAnchor(
   const rosterWindowLogs = await prisma.playerGameLog.findMany({
     where: {
       playerId: { in: Array.from(topRosterIds) },
-      game: { date: { gte: rosterWindowStart, lte: rosterWindowEnd } },
+      game: { date: { gte: rosterWindowStart, lte: rosterWindowEnd, lt: game.date } },
     },
     select: {
       playerId: true,
@@ -430,7 +435,6 @@ export async function computeH2HMonteCarloAnchor(
       Math.abs(pastMissingAway[i] - tonightMissingAway);
     return Math.exp(-distance / INJURY_SCALE);
   });
-  const sumWeights = injuryWeights.reduce((s, w) => s + w, 0);
   const avgPastMissingHomeImpact =
     pastMissingHome.reduce((s, x) => s + x, 0) / pastMissingHome.length;
   const avgPastMissingAwayImpact =

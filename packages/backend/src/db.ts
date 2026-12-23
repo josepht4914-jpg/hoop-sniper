@@ -38,7 +38,7 @@ const TRANSIENT_ERROR_CODES = new Set([
   "P2024", // Timed out fetching a new connection from the pool (burst load)
 ]);
 
-function isTransientPrismaError(err: unknown): boolean {
+export function isTransientPrismaError(err: unknown): boolean {
   if (err instanceof Prisma.PrismaClientKnownRequestError) {
     return TRANSIENT_ERROR_CODES.has(err.code);
   }

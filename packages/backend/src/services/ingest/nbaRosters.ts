@@ -130,6 +130,7 @@ export async function ingestNbaRosters(
       const externalId = `nba_player_${playerId}`;
       const { first, last } = splitName(fullName);
       await prisma.player.upsert({
+        select: { id: true },
         where: { externalId },
         create: {
           externalId,

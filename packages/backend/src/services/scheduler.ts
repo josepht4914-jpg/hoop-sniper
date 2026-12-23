@@ -10,7 +10,7 @@ import { withRetry } from "../db";
 import { ingestNbaInjuries } from "./ingest/nbaInjuries";
 import { ingestNbaSchedule } from "./ingest/nbaStats";
 import { backfillMissingPlayByPlay } from "./ingest/nbaPlayByPlay";
-import { runEloBackfill } from "./analytics/eloEngine";
+import { isEloFinal, runEloBackfill } from "./analytics/eloEngine";
 import { reconcilePredictions } from "./analytics/calibration";
 import { reconcilePlayerPropPredictions } from "./analytics/playerPropCalibration";
 import { ingestNbaAdvancedStats } from "./ingest/nbaAdvancedStats";
@@ -513,42 +513,27 @@ export function startScheduler(
         // played any of the freshly-ELO'd recent games. Lazy regen
         // happens on next user request OR via the prewarm sweeper.
         // Sweep runs at most once per scoreFastPoll tick (~5 min).
-        const eloBacklog = await withRetry(() =>
-          prisma.game.count({
+        // Older corrections belong to the hourly full replay. Scanning
+        // the entire season here let one intentionally skipped exhibition
+        // game trigger a season-wide read every five minutes.
+        const missing = await withRetry(() =>
+          prisma.game.findMany({
             where: {
               homeScore: { not: null },
               awayScore: { not: null },
+              date: { gte: new Date(Date.now() - 7 * 86_400_000) },
               eloHistory: { none: {} },
             },
+            orderBy: { date: "asc" },
+            select: { date: true, externalId: true, homeScore: true, awayScore: true },
           }),
         );
-        if (eloBacklog > 0) {
-          logger?.info?.({ scheduler: "scoreFastPoll", eloBacklog, action: "running incremental ELO catch-up" });
-          // Truly incremental (July 2026 audit): reset:false seeds from
-          // the stored EloRating rows and skips games already present
-          // in EloHistory, so this sweep only applies the backlog
-          // instead of wiping + recomputing the whole season on every
-          // 5-min tick. sinceDate bounds the scan to the oldest
-          // unprocessed final (falling back to a 7-day window if that
-          // lookup blips — never unbounded, since a reset:false pass
-          // over multiple seasons would re-apply between-season
-          // regression to already-regressed ratings). The hourly
-          // refreshElo cron still does the authoritative full rebuild,
-          // which corrects any drift this fast path accrues.
-          const oldestBacklog = await withRetry(() =>
-            prisma.game.findFirst({
-              where: {
-                homeScore: { not: null },
-                awayScore: { not: null },
-                eloHistory: { none: {} },
-              },
-              orderBy: { date: "asc" },
-              select: { date: true },
-            }),
-          ).catch(() => null);
+        const backlog = missing.filter(isEloFinal);
+        if (backlog.length) {
+          logger?.info?.({ scheduler: "scoreFastPoll", eloBacklog: backlog.length, action: "running incremental ELO catch-up" });
           const eloResult = await runEloBackfill(prisma, {
             reset: false,
-            sinceDate: oldestBacklog?.date ?? new Date(Date.now() - 7 * 86_400_000),
+            sinceDate: backlog[0].date,
           }).catch((err) => ({
             error: (err as Error).message,
           }));
@@ -588,7 +573,10 @@ export function startScheduler(
                   { awayTeamId: { in: teamIds } },
                 ],
               },
-              select: { id: true, homeTeamId: true, awayTeamId: true },
+              select: {
+                id: true, homeTeamId: true, awayTeamId: true,
+                matchupAnalyses: { select: { generatedAt: true } },
+              },
             });
             for (const ug of upcoming) {
               const homeRecent = mostRecentByTeam.get(ug.homeTeamId);
@@ -598,13 +586,15 @@ export function startScheduler(
                   ? new Date(Math.max(homeRecent.getTime(), awayRecent.getTime()))
                   : homeRecent ?? awayRecent ?? null;
               if (!mostRecentRelevant) continue;
-              const ma = await prisma.matchupAnalysis.findFirst({
-                where: { gameId: ug.id },
-                select: { generatedAt: true },
-              });
-              if (ma && ma.generatedAt < mostRecentRelevant) {
-                await prisma.matchupAnalysis.deleteMany({ where: { gameId: ug.id } });
-                invalidated++;
+              if (ug.matchupAnalyses.some(ma => ma.generatedAt < mostRecentRelevant)) {
+                const deleted = await prisma.matchupAnalysis.deleteMany({
+                  where: {
+                    gameId: ug.id,
+                    generatedAt: { lt: mostRecentRelevant },
+                    game: { date: { gt: new Date() }, homeScore: null, awayScore: null },
+                  },
+                });
+                invalidated += deleted.count;
               }
             }
           }

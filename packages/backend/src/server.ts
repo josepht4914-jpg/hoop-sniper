@@ -14,7 +14,7 @@ import { subscriberRoutes } from "./routes/subscribers";
 import { feedbackRoutes } from "./routes/feedback";
 import { sitemapRoutes } from "./routes/sitemap";
 import { feedRoutes } from "./routes/feed";
-import prisma, { withRetry } from "./db";
+import prisma, { isTransientPrismaError } from "./db";
 import {
   initSentry,
   registerSentryErrorReporting,
@@ -42,7 +42,7 @@ export function buildServer(): FastifyInstance {
 
   const app = Fastify({
     logger: process.env.NODE_ENV !== "test",
-    // Trust proxy so rate-limit keying / req.ip / Stripe-Signature
+    // Trust proxy so rate-limit keying / req.ip
     // forwarding all see the real client IP when running behind
     // Cloudflare → Azure App Service. Set to a specific number of
     // proxy hops in prod (1 for direct CF→app, 2 for CF→ALB→app)
@@ -165,8 +165,7 @@ export function buildServer(): FastifyInstance {
   // + OddsAPI credits) and the global 200/min/IP wasn't tight enough to
   // prevent cost-amplification attacks. We add a much tighter quota for
   // the refresh path specifically; ordinary cached reads stay under the
-  // global limit. Keyed by user when authed (the paywall hook above
-  // ensures every refresh call is authed); falls back to IP otherwise.
+  // global limit. Public refresh requests are keyed by IP.
   app.addHook("preHandler", async (req, reply) => {
     // Path filter first — only `/api/games/.../matchup` qualifies.
     // Strict prefix + suffix check so unrelated routes don't trip
@@ -209,31 +208,23 @@ export function buildServer(): FastifyInstance {
   // is not set.
   registerSentryErrorReporting(app);
 
-  // Health check.
-  //
-  // Two purposes (May 2026 audit):
-  //   1. App Service / load-balancer probe: 200 = healthy, 5xx = unhealthy.
-  //   2. Pool-warm-up endpoint: the frontend pings this on app boot so
-  //      the Prisma connection pool wakes BEFORE the user clicks into
-  //      a route like /api/elo. Without this, the first user-facing
-  //      request after worker idle paid the full cold-start tax,
-  //      which was the dominant source of "signal timed out" symptoms.
-  //
-  // We run a trivial `SELECT 1` so the route exercises the DB
-  // round-trip rather than just confirming the process is alive.
-  // Wrapped in withRetry to absorb the very cold-start case it's
-  // meant to warm — without retry, the first health ping after a
-  // long idle could fail with P1001 and defeat the warm-up.
-  app.get("/api/health", async (_req, reply) => {
+  // Coalesce overlapping probes, but never cache a health result.
+  // A probe should report a connection failure promptly, without
+  // competing with real reads for three rounds of pool retries.
+  let probe: Promise<unknown> | undefined;
+  app.get("/api/health", async (req, reply) => {
+    reply.header("Cache-Control", "no-store");
     try {
-      await withRetry(() => prisma.$queryRaw`SELECT 1`);
+      probe ??= Promise.resolve(prisma.$queryRaw`SELECT 1`).finally(() => { probe = undefined; });
+      await probe;
       return { status: "ok", db: "ok", timestamp: new Date().toISOString() };
     } catch (err) {
+      req.log.warn({ err }, "Database health check failed");
       reply.code(503);
       return {
         status: "degraded",
         db: "error",
-        error: (err as Error).message,
+        error: "Database unavailable",
         timestamp: new Date().toISOString(),
       };
     }
@@ -255,9 +246,7 @@ export function buildServer(): FastifyInstance {
   // canonical paths /sitemap.xml and /robots.txt resolve directly.
   // Vercel's frontend rewrites these two paths to api.hoopsniper.app
   // — Googlebot fetches https://hoopsniper.app/sitemap.xml and ends
-  // up here. The paywall preHandler above only gates paths that
-  // start with one of PAID_PREFIXES (all `/api/...`), so these
-  // routes pass through unauthenticated by construction.
+  // up here. These routes are public.
   app.register(sitemapRoutes);
 
   // Atom syndication feed at /feed.xml — same root-mount pattern as
@@ -269,11 +258,18 @@ export function buildServer(): FastifyInstance {
   app.register(adminRoutes, { prefix: "/api/admin" });
 
   // Global error handler — consistent JSON responses
-  app.setErrorHandler((error, _request, reply) => {
-    const statusCode = error.statusCode ?? 500;
+  app.setErrorHandler((error, request, reply) => {
+    const unavailable = isTransientPrismaError(error);
+    const statusCode = unavailable ? 503 : error.statusCode ?? 500;
+    if (statusCode >= 500) {
+      request.log.error({ err: error }, "Request failed");
+      reply.header("Cache-Control", "no-store");
+    }
+    if (unavailable) reply.header("Retry-After", "30");
     reply.status(statusCode).send({
       error: true,
-      message: error.message,
+      message: unavailable ? "Data temporarily unavailable. Please try again shortly."
+        : statusCode >= 500 ? "Request failed. Please try again." : error.message,
       statusCode,
     });
   });

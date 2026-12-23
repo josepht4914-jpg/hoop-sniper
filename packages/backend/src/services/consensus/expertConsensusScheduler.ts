@@ -39,11 +39,8 @@ import { reconcileExpertPicks } from "./expertSourceAccuracy";
 // burning the Pro Max budget faster than necessary.
 const TICK_INTERVAL_MS = 20 * 60 * 1000;
 
-// Window of "upcoming". Slightly negative-skewed so games that just
-// started (within 6h ago) still get refreshed — we want consensus
-// available even mid-game in case props are still bookable.
+// Do not collect new picks after tip, even while scores remain null.
 const UPCOMING_LOOKAHEAD_MS = 30 * 3600 * 1000;
-const UPCOMING_LOOKBEHIND_MS = 6 * 3600 * 1000;
 
 // Wait before the FIRST tick fires after process start. Nonzero so a
 // dev restart doesn't immediately spin up a heavy CLI subprocess on
@@ -83,10 +80,11 @@ export async function runRefreshTick(prisma: PrismaClient): Promise<RefreshTickR
     const upcoming = await prisma.game.findMany({
       where: {
         date: {
-          gte: new Date(now - UPCOMING_LOOKBEHIND_MS),
+          gt: new Date(now),
           lt: new Date(now + UPCOMING_LOOKAHEAD_MS),
         },
         homeScore: null,
+        awayScore: null,
       },
       select: { id: true, date: true },
       orderBy: { date: "asc" },

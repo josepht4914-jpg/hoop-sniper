@@ -8,7 +8,7 @@ import prisma from "../../db";
  * and is updated shortly after each game final.
  *
  * Game statuses in the feed: 1 = scheduled, 2 = in-progress, 3 = final.
- * We only persist final games (status === 3) with both scores populated — those
+ * We only persist scores for final games (status === 3) — those
  * are the ones ELO / form / matchup engines actually consume.
  */
 
@@ -61,7 +61,7 @@ interface RawTeam {
   teamTricode: string;
   // NBA's CDN sometimes returns score as a string (contract drift seen
   // historically). Typed loosely + coerced at the upsert site via
-  // `coerceScore()` rather than `typeof === "number"` rejecting strings.
+  // `finalScore()` rather than `typeof === "number"` rejecting strings.
   score: number | string | null | undefined;
 }
 
@@ -140,6 +140,7 @@ export async function ingestNbaSchedule(
   // site flips it back to 200. May 2026 incident — scores stopped
   // ingesting for 24h until we caught the 403 on the manual force run.
   const res = await fetchImpl(SCHEDULE_URL, {
+    signal: AbortSignal.timeout(15_000),
     headers: {
       "User-Agent":
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -182,26 +183,9 @@ export async function ingestNbaSchedule(
         continue;
       }
 
-      // A "played" game is one with both scores present + finite + > 0.
-      // NBA sometimes lags `gameStatus` → 3 for minutes after the final
-      // horn, so we trust the scores field rather than the flag alone.
-      //
-      // H5 (May 2026 audit): the prior implementation used
-      // `typeof score === "number" && score > 0`. If NBA's CDN ever
-      // returns scores as strings (contract drift — exactly the kind of
-      // thing this codepath needs to be robust against), `typeof`
-      // returned `"string"` and `hasScores` evaluated false, silently
-      // dropping the score on first ingest of a freshly-finished game.
-      // Coerce via Number() + Number.isFinite, accept >= 1 (a true
-      // final has both teams ≥ 50 anyway).
-      const homeScoreNum = coerceScore(g.homeTeam?.score);
-      const awayScoreNum = coerceScore(g.awayTeam?.score);
-      const hasScores =
-        homeScoreNum !== null &&
-        awayScoreNum !== null &&
-        homeScoreNum > 0 &&
-        awayScoreNum > 0;
-      const isFinal = g.gameStatus === 3 || hasScores;
+      // An in-progress game also has two positive scores. Wait for the
+      // official final before exposing a score to Elo or reconciliation.
+      const isFinal = Number(g.gameStatus) === 3;
 
       if (!isFinal && !includeUpcoming) {
         skip.notYetPlayed++;
@@ -221,7 +205,7 @@ export async function ingestNbaSchedule(
 
       // Treat the game as final only when we have real scores to persist;
       // upcoming games get their scores left null (no ELO impact).
-      if (isFinal && !hasScores && !includeUpcoming) {
+      if (!includeUpcoming && !finalScore(g.gameStatus, g.homeTeam.score, g.awayTeam.score)) {
         skip.noScores++;
         continue;
       }
@@ -300,15 +284,7 @@ export async function ingestNbaSchedule(
       skip.unresolvedTeam++;
       continue;
     }
-    // H5 (May 2026): coerce + finite-check rather than typeof. See
-    // coerceScore helper at end of file.
-    const homeScoreNum = coerceScore(g.homeTeam.score);
-    const awayScoreNum = coerceScore(g.awayTeam.score);
-    const hasScores =
-      homeScoreNum !== null &&
-      awayScoreNum !== null &&
-      homeScoreNum > 0 &&
-      awayScoreNum > 0;
+    const scores = finalScore(g.gameStatus, g.homeTeam.score, g.awayTeam.score);
     const externalId = `nbagame_${g.gameId}`;
     // Prefer actual tipoff timestamp (gameDateTimeUTC) over calendar-day
     // midnight (gameDateEst) so the UI can display real tip times. Fall back
@@ -329,9 +305,9 @@ export async function ingestNbaSchedule(
       date: tipTime,
       season: seasonYear,
     };
-    if (hasScores) {
-      updatePayload.homeScore = homeScoreNum;
-      updatePayload.awayScore = awayScoreNum;
+    if (scores) {
+      updatePayload.homeScore = scores.homeScore;
+      updatePayload.awayScore = scores.awayScore;
     }
     // Skip the write when the stored row already matches everything the
     // update would set. Score comparison mirrors the never-null-out
@@ -342,21 +318,22 @@ export async function ingestNbaSchedule(
       existing &&
       existing.date.getTime() === tipTime.getTime() &&
       existing.season === seasonYear &&
-      (!hasScores ||
-        (existing.homeScore === homeScoreNum && existing.awayScore === awayScoreNum))
+      (!scores ||
+        (existing.homeScore === scores.homeScore && existing.awayScore === scores.awayScore))
     ) {
       gamesUnchanged++;
       continue;
     }
     await prisma.game.upsert({
+      select: { id: true },
       where: { externalId },
       create: {
         externalId,
         date: tipTime,
         homeTeamId: homeId,
         awayTeamId: awayId,
-        homeScore: hasScores ? homeScoreNum : null,
-        awayScore: hasScores ? awayScoreNum : null,
+        homeScore: scores?.homeScore ?? null,
+        awayScore: scores?.awayScore ?? null,
         season: seasonYear,
       },
       update: updatePayload,
@@ -386,16 +363,14 @@ export async function ingestNbaSchedule(
   };
 }
 
-// Coerce a score field that the NBA CDN may return as either number or
-// string (contract drift) into a finite number, or null on anything
-// nonsensical (NaN, undefined, negative). The "never overwrite non-null
-// with null" guard at the upsert site covers already-persisted finals;
-// this coercion is what lets a FIRST-TIME ingest of a freshly-finished
-// game survive a string-typed payload.
-function coerceScore(v: unknown): number | null {
-  if (v === null || v === undefined) return null;
-  const n = typeof v === "number" ? v : Number(v);
-  if (!Number.isFinite(n)) return null;
-  if (n < 0) return null;
-  return n;
+// The CDN can send strings. Reject partial, tied and malformed scores.
+export function finalScore(status: unknown, home: unknown, away: unknown) {
+  if (Number(status) !== 3) return null;
+  const parse = (value: unknown) =>
+    typeof value === "number" || typeof value === "string" ? Number(value) : NaN;
+  const homeScore = parse(home);
+  const awayScore = parse(away);
+  if (!Number.isSafeInteger(homeScore) || !Number.isSafeInteger(awayScore) ||
+      homeScore <= 0 || awayScore <= 0 || homeScore === awayScore) return null;
+  return { homeScore, awayScore };
 }

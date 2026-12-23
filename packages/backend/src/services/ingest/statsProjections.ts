@@ -67,21 +67,20 @@ function extractOpponent(rowHtml: string): string | null {
   // (which is the first cell). So index 0 is the matchup since we're
   // already inside the row's content after the player cell.
   const cell = tdMatches[0][1].trim();
-  const m = cell.match(/^(?:vs\s+|@\s+)?([A-Z]{2,4})$/);
+  const m = cell.match(/^(?:(?:vs\.?|at|@)\s*)?([A-Z]{2,4})$/);
   return m ? m[1] : null;
 }
 
 // Pull each <td class="center">VALUE</td> in column order. Returns
 // the values as numbers; non-numeric cells become NaN.
 function extractCenterCells(rowHtml: string): number[] {
-  const cells = [...rowHtml.matchAll(/<td[^>]*class="center[^"]*"[^>]*>([^<]+)<\/td>/g)];
+  const cells = [...rowHtml.matchAll(/<td[^>]*class="center[^"]*"[^>]*>([\s\S]*?)<\/td>/g)];
   return cells.map((m) => {
-    const raw = m[1].trim();
+    const raw = m[1].replace(/<[^>]*>/g, "").trim();
     // FantasyPros formats percentages as ".461" — they're not stat
     // projections we care about (they're FG%/FT%) so they'd parse to
     // 0.461 which is fine; we just won't store them.
-    const n = parseFloat(raw);
-    return isNaN(n) ? NaN : n;
+    return raw === "" ? NaN : Number(raw);
   });
 }
 
@@ -114,6 +113,7 @@ export async function ingestStatsProjections(
   let html: string;
   try {
     const res = await fetch(FANTASYPROS_DAILY_URL, {
+      signal: AbortSignal.timeout(15_000),
       headers: {
         "User-Agent": BROWSER_UA,
         Accept: "text/html,application/xhtml+xml",
@@ -144,19 +144,13 @@ export async function ingestStatsProjections(
   //    <td class="center">GP</td>
   //    <td class="center">MIN</td>
   //    <td class="center">TO</td>
-  const rowMatches = [
-    ...html.matchAll(/<tr[^>]*class="mpb-player-\d+"[^>]*>([\s\S]*?)<\/tr>/g),
-  ];
-  if (rowMatches.length === 0) {
-    // Fallback: looser pattern in case the wrapper class changes.
-    const looseRows = [
-      ...html.matchAll(/<tr[^>]*>([\s\S]*?fp-player-link[\s\S]*?)<\/tr>/g),
-    ];
-    if (looseRows.length === 0) {
-      result.errors.push("fantasypros: no player rows parsed (selector regression?)");
-      return result;
-    }
-    rowMatches.push(...looseRows);
+  // Parse row boundaries first. Missing cells must not shift later stats
+  // or pick up an opponent from an adjacent row.
+  const rowMatches = [...html.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)]
+    .filter((row) => row[1].includes('fp-player-name="'));
+  if (!rowMatches.length) {
+    result.errors.push("fantasypros: no player rows parsed (selector regression?)");
+    return result;
   }
 
   // 3. Build a roster lookup ONCE up front. Pull every player in the
@@ -164,40 +158,41 @@ export async function ingestStatsProjections(
   const players = await prisma.player.findMany({
     select: { id: true, firstName: true, lastName: true, teamId: true },
   });
-  const playerByCanon = new Map<string, { id: string; teamId: string | null }>();
+  const playerByTeam = new Map<string, (typeof players)[number] | null>();
   for (const p of players) {
-    const full = canonName(`${p.firstName} ${p.lastName}`);
-    if (!playerByCanon.has(full)) {
-      playerByCanon.set(full, { id: p.id, teamId: p.teamId });
-    }
+    if (!p.teamId) continue;
+    const key = p.teamId + ":" + canonName(`${p.firstName} ${p.lastName}`);
+    playerByTeam.set(key, playerByTeam.has(key) ? null : p);
   }
 
-  // 4. Build a game lookup keyed by (homeTeamAbbrev, awayTeamAbbrev)
-  //    for tonight's CT slate so we can match player-team + opponent
-  //    to a Game row. Use a wider window (yesterday → +30h) to match
-  //    upcoming.ts's logic.
+  // This daily feed is pregame only. A null score also covers live games.
   const now = new Date();
-  const wideWindowStart = new Date(now.getTime() - 6 * 60 * 60 * 1000);
   const wideWindowEnd = new Date(now.getTime() + 30 * 60 * 60 * 1000);
   const games = await prisma.game.findMany({
     where: {
-      date: { gte: wideWindowStart, lte: wideWindowEnd },
+      date: { gt: now, lte: wideWindowEnd },
       homeScore: null,
+      awayScore: null,
     },
-    include: {
-      homeTeam: { select: { abbreviation: true } },
-      awayTeam: { select: { abbreviation: true } },
+    orderBy: { date: "asc" },
+    select: {
+      id: true, date: true,
+      homeTeam: { select: { id: true, abbreviation: true } },
+      awayTeam: { select: { id: true, abbreviation: true } },
     },
   });
   const gameByPair = new Map<string, string>(); // "ABBR1::ABBR2" → gameId
-  const teamToOpponent = new Map<string, string>(); // teamAbbr → opponentAbbr (single mapping per slate)
+  const teams = new Map<string, string>();
+  const gameTimes = new Map<string, number>();
   for (const g of games) {
     const a = g.awayTeam.abbreviation;
     const h = g.homeTeam.abbreviation;
+    teams.set(a, g.awayTeam.id);
+    teams.set(h, g.homeTeam.id);
+    if (gameByPair.has(`${a}::${h}`)) continue;
     gameByPair.set(`${a}::${h}`, g.id);
     gameByPair.set(`${h}::${a}`, g.id); // accept either orientation
-    teamToOpponent.set(a, h);
-    teamToOpponent.set(h, a);
+    gameTimes.set(g.id, g.date.getTime());
   }
 
   // 5. Walk each parsed row and upsert StatsProjection entries.
@@ -213,24 +208,19 @@ export async function ingestStatsProjections(
     const opponent = extractOpponent(rowHtml);
 
     // Resolve player.
-    const player = playerByCanon.get(canonName(playerNameRaw));
+    const player = team ? playerByTeam.get(teams.get(team) + ":" + canonName(playerNameRaw)) : null;
     if (player) result.rowsResolvedPlayer++;
 
     // Resolve game by (team, opponent) pair.
     let gameId: string | null = null;
     if (team && opponent) {
       gameId = gameByPair.get(`${team}::${opponent}`) ?? null;
-    } else if (team) {
-      // Fallback: just look up by team. Today only one game per team,
-      // so this is unambiguous.
-      const opp = teamToOpponent.get(team);
-      if (opp) gameId = gameByPair.get(`${team}::${opp}`) ?? null;
     }
     if (gameId) result.rowsResolvedGame++;
 
     // Skip if we couldn't resolve to a game — without that we can't
     // attach the projection anywhere meaningful.
-    if (!gameId) continue;
+    if (!gameId || (gameTimes.get(gameId) ?? 0) <= Date.now()) continue;
 
     // Parse the stat columns.
     const center = extractCenterCells(rowHtml);
@@ -268,8 +258,10 @@ export async function ingestStatsProjections(
       continue;
     }
     for (const u of upserts) {
+      if ((gameTimes.get(gameId) ?? 0) <= Date.now()) break;
       try {
         await prisma.statsProjection.upsert({
+          select: { id: true },
           where: {
             uniq_stats_projection: {
               gameId,
@@ -303,5 +295,8 @@ export async function ingestStatsProjections(
     }
   }
 
+  if (result.rowsParsed && !result.rowsResolvedGame) {
+    result.errors.push("No matching pregame team pairs found in the daily feed.");
+  }
   return result;
 }

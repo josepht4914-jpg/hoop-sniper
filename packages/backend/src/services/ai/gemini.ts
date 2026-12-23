@@ -26,6 +26,7 @@ const DEFAULT_MODEL = "gemini-2.5-flash-lite";
 export interface GeminiMessageOpts {
   model?: string;
   maxTokens?: number;
+  deadline?: number; // optional absolute deadline shared by one scraper batch
   temperature?: number;
   system?: string;
 }
@@ -88,6 +89,7 @@ export async function geminiMessage(
   const url = `${API_BASE}/${model}:generateContent?key=${encodeURIComponent(key)}`;
   const res = await fetch(url, {
     method: "POST",
+    signal: AbortSignal.timeout(Math.max(1, Math.min(10_000, (opts.deadline ?? Infinity) - Date.now()))),
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
@@ -102,9 +104,9 @@ export async function geminiMessage(
     ?.map((p) => p.text ?? "")
     .join("")
     .trim();
-  if (!text) {
+  if (!text || json.candidates?.[0]?.finishReason === "MAX_TOKENS") {
     throw new Error(
-      `Gemini returned no text: finish=${json.candidates?.[0]?.finishReason ?? "?"}`,
+      `Incomplete Gemini response: finish=${json.candidates?.[0]?.finishReason ?? "?"}`,
     );
   }
   return {
