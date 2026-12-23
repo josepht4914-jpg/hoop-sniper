@@ -741,21 +741,18 @@ export async function analyzeMatchup(
           : h2hMc.venueMode === "venue-shift"
             ? `venue-adjusted (${h2hMc.sameVenueSamples}H/${h2hMc.crossVenueSamples}A)`
             : `unconditioned`;
-      // Surface injury weighting only when it actually compresses the
-      // effective sample (otherwise it adds clutter for full-health
-      // matchups). ESS < 0.85 × raw means injuries materially shrunk
-      // the bootstrap.
+      // The estimate accounts for both venue selection and injury similarity.
       const essRatio = h2hMc.effectiveSampleSize / h2hMc.samples;
-      const injuryLabel =
+      const evidenceLabel =
         essRatio < 0.85
-          ? `; injury-weighted ESS ${h2hMc.effectiveSampleSize.toFixed(1)}/${h2hMc.samples} (tonight missing ~${h2hMc.tonightMissingHomeImpact.toFixed(0)}H/${h2hMc.tonightMissingAwayImpact.toFixed(0)}A vs avg past ${h2hMc.avgPastMissingHomeImpact.toFixed(0)}H/${h2hMc.avgPastMissingAwayImpact.toFixed(0)}A)`
+          ? `; effective games after venue and injury weighting ${h2hMc.effectiveSampleSize.toFixed(1)}/${h2hMc.samples} (tonight missing ~${h2hMc.tonightMissingHomeImpact.toFixed(0)}H/${h2hMc.tonightMissingAwayImpact.toFixed(0)}A vs avg past ${h2hMc.avgPastMissingHomeImpact.toFixed(0)}H/${h2hMc.avgPastMissingAwayImpact.toFixed(0)}A)`
           : "";
       seriesProjectionFactors.push({
         label: "H2H Monte Carlo anchor",
         delta: round(h2hMc.marginAdjust, 1),
         detail:
           `${h2hMc.samples} prior matchups, ${venueLabel}: empirical margin ${h2hMc.empiricalHomeMargin >= 0 ? "+" : ""}${h2hMc.empiricalHomeMargin.toFixed(1)} ` +
-          `(80% CI ${h2hMc.ci80.low.toFixed(1)} → ${h2hMc.ci80.high.toFixed(1)}); blended at ${(h2hMc.empiricalWeight * 100).toFixed(0)}% weight${injuryLabel}.`,
+          `(80% bootstrap interval for the mean ${h2hMc.ci80.low.toFixed(1)} to ${h2hMc.ci80.high.toFixed(1)}). Blended at ${(h2hMc.empiricalWeight * 100).toFixed(0)}% weight${evidenceLabel}.`,
       });
     }
   } catch (e) {
@@ -2170,14 +2167,7 @@ export async function analyzeMatchup(
   // drift — e.g. BOS-PHI Game 7 ended up with margin +0.3 but
   // winProb 78.9% because H2H MC's margin shift never propagated
   // to winProb. Now winProb is always coupled to final margin.
-  const marginImpliedWP = 1 / (1 + Math.exp(-projection.impliedMargin / 5.8));
-  // Apply calibration's blend-toward-0.5 to the margin-implied prob.
-  // This preserves the calibrated under/over-confidence correction
-  // (winProbBlend learned from Brier-residual analysis).
-  const blendedWP =
-    marginImpliedWP * (1 - corrections.winProbBlend) +
-    0.5 * corrections.winProbBlend;
-  let reconciledWP = blendedWP + corrections.homeWinProbAdjust;
+  let reconciledWP = calibratedMarginProbability(projection.impliedMargin, calibrated, corrections);
   // Sign-consistency for explicit shifts. The explicit shifts (Game 7
   // variance shrink, TZ-shift fatigue, etc) are mostly toward 0.5 in
   // intent, but they're written as ADDITIVE (e.g. -0.05). When the
@@ -2307,7 +2297,8 @@ export async function analyzeMatchup(
         leaning: sp.leaning,
         bookLine: sp.bookLine?.value ?? null,
         bookLineSource: sp.bookLine?.book ?? null,
-        factors: sp.factors.map((f) => ({ label: f.label, delta: f.delta })),
+        factors: sp.factors.map(({ label, delta, rawDelta }) =>
+          rawDelta == null ? { label, delta } : { label, delta, rawDelta }),
         position: playerPositionById.get(pp.playerId) ?? null,
         minutesPerGame: playerMpgById.get(pp.playerId) ?? 0,
         archetype,
@@ -2631,6 +2622,18 @@ export function richTemplateSummary(i: RichTemplateInput): string {
   ].filter(Boolean).join("\n\n");
 }
 
+// Final margin changes replace the initial probability, but the learned
+// context adjustment still applies exactly once to the new estimate.
+export function calibratedMarginProbability(
+  margin: number,
+  calibrated: { winProbBlendApplied?: number },
+  corrections: { winProbBlend: number; homeWinProbAdjust?: number },
+): number {
+  const implied = 1 / (1 + Math.exp(-margin / 5.8));
+  const blend = calibrated.winProbBlendApplied ?? corrections.winProbBlend;
+  return implied + (0.5 - implied) * blend + (corrections.homeWinProbAdjust ?? 0);
+}
+
 // The UI chooses the favored team by margin, so the final probability
 // must not name its opponent as favored after calibration/market shifts.
 export function reconcileWinProbabilityWithMargin(margin: number, candidate: number): number {
@@ -2749,51 +2752,51 @@ export function expectedReturnDaysET(iso: string, gameDate: Date): number | null
   return calendarDaysDiffET(gameDate, noon);
 }
 
-// Standard normal via Box-Muller. Used by the Monte Carlo projection
-// path. Deliberately not seeded — game-to-game variance is genuinely
-// random, and reproducible tests can mock Math.random when needed.
-function gaussianSample(): number {
-  let u1 = Math.random();
-  while (u1 === 0) u1 = Math.random();
-  const u2 = Math.random();
-  return Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+// Integrate the standard normal density using its positive-term series
+// Φ(z) = 1/2 + φ(z) (z + z³/3 + z⁵/15 + ...). Outside ±8 the omitted
+// tail is below the precision of the displayed stats.
+function standardNormalCdf(z: number): number {
+  if (z >= 8) return 1;
+  if (z <= -8) return 0;
+  let term = Math.abs(z);
+  let sum = term;
+  for (let k = 3; k <= 301; k += 2) {
+    term *= (z * z) / k;
+    sum += term;
+    if (term <= Number.EPSILON * sum) break;
+  }
+  const area = Math.exp(-0.5 * z * z) * sum / Math.sqrt(2 * Math.PI);
+  return clamp(0.5 + Math.sign(z) * area, 0, 1);
 }
 
-// Run a Monte Carlo simulation of a single per-game stat, where each factor
-// delta carries its own noise (proportional to |delta|) and the baseline
-// itself has a stat-dependent inherent variance. Returns the empirical
-// mean (final mid), the 15th/85th percentiles (final low/high), and the
-// standard deviation. This replaces the deterministic clamp + linear
-// variance band with a sampling-based range that accounts for both
-// factor uncertainty and game-to-game noise.
-function monteCarloRange(opts: {
+// The former simulation added independent normal errors, then floored
+// each draw at zero. Integrating that same model removes sampling noise
+// from the saved midpoint and from subsequent calibration.
+export function gaussianStatRange(opts: {
   baseline: number;
   factorDeltas: number[];
-  baselineSigma: number; // stat-dependent inherent game-to-game noise
-  factorSigmaWeight?: number; // 0..1 — how uncertain we are about each factor's exact magnitude
-  samples?: number;
-}): { mid: number; low: number; high: number; std: number } {
-  const samples = opts.samples ?? 2000;
+  baselineSigma: number;
+  factorSigmaWeight?: number;
+}): { mid: number; low: number; high: number } {
   const factorSigmaWeight = opts.factorSigmaWeight ?? 0.4;
-  const draws: number[] = new Array(samples);
-  for (let i = 0; i < samples; i++) {
-    let value = opts.baseline;
-    for (const delta of opts.factorDeltas) {
-      const sigma = Math.abs(delta) * factorSigmaWeight;
-      value += delta + gaussianSample() * sigma;
-    }
-    value += gaussianSample() * opts.baselineSigma;
-    draws[i] = Math.max(0, value);
+  let mean = opts.baseline;
+  let variance = opts.baselineSigma ** 2;
+  for (const delta of opts.factorDeltas) {
+    mean += delta;
+    variance += (delta * factorSigmaWeight) ** 2;
   }
-  draws.sort((a, b) => a - b);
-  const mean = draws.reduce((s, v) => s + v, 0) / samples;
-  const variance = draws.reduce((s, v) => s + (v - mean) ** 2, 0) / samples;
-  return {
-    mid: mean,
-    low: draws[Math.floor(samples * 0.15)],
-    high: draws[Math.floor(samples * 0.85)],
-    std: Math.sqrt(variance),
-  };
+  const sigma = Math.sqrt(variance);
+  if (!sigma) {
+    const value = Math.max(0, mean);
+    return { mid: value, low: value, high: value };
+  }
+  const z = mean / sigma;
+  const density = Math.exp(-0.5 * z * z) / Math.sqrt(2 * Math.PI);
+  const mid = Math.max(0, mean * standardNormalCdf(z) + sigma * density);
+  const radius = 1.0364333894937898 * sigma; // 15th and 85th percentiles
+  // If more than 85% of the mass is at zero, the mean can exceed
+  // the upper quantile. Keep the displayed interval ordered.
+  return { mid, low: Math.max(0, mean - radius), high: Math.max(mid, mean + radius) };
 }
 
 // Capture the available independent markets. A missing spread must not
@@ -4851,7 +4854,12 @@ export function applyContextFactorsToProjections(
   // Multiplier set ~1pp under measured (8% / 5%) to be conservative;
   // calibration loop will scale up if empirically warranted.
   if (ctx.paceSurplus) {
+    const exposure = baseline && ctx.opponentTeamId
+      ? exposureToOpponent(baseline, ctx.opponentTeamId) : 0;
     for (const sp of projections) {
+      // The continuous pace term already represents these possessions,
+      // even when recent opponent exposure reduced that term to zero.
+      if (sp.factors.some(f => f.label === "Fast-paced matchup" || f.label === "Slow-paced matchup")) continue;
       let pct = 0;
       let label = "";
       if (sp.stat === "rebounds") {
@@ -4861,12 +4869,12 @@ export function applyContextFactorsToProjections(
         pct = 0.05;
         label = "Pace surplus (assists)";
       } else continue;
-      const baseDelta = sp.baseline * pct;
+      const baseDelta = sp.baseline * pct * Math.max(0, 1 - exposure);
       apply(
         sp,
         label,
         baseDelta,
-        `Both teams pace ≥100 (league avg ~98) — high-pace matchups produce ${(pct * 100).toFixed(0)}% more ${sp.stat} on average (empirically measured).`,
+        `Both teams average at least 100 possessions. The pace adjustment reflects ${Math.round(100 * (1 - exposure))}% new opponent exposure.`,
       );
     }
   }
@@ -5192,7 +5200,9 @@ function clampCumulativeFactorDeltas(projections: StatProjection[]): void {
     // values). Apply scale to every factor; small factors barely
     // shift, large factors get pulled in.
     for (const f of sp.factors) {
-      f.delta = Math.round(f.delta * scaleDown * 100) / 100;
+      const previous = f.delta;
+      f.delta = Math.round(previous * scaleDown * 100) / 100;
+      if (f.rawDelta != null && previous !== 0) f.rawDelta *= f.delta / previous;
     }
     // Append a synthetic factor so the cap is auditable in the UI.
     sp.factors.push({
@@ -5413,7 +5423,7 @@ function applyExposureScalingToInlineFactors(
 
   for (const sp of projections) {
     if (sp.factors.length === 0) continue;
-    let cumulativeAdjust = 0;
+    let changed = false;
     sp.factors = sp.factors.map((f) => {
       let scale = 1;
       if (OPP_LABELS.has(f.label) || isZoneFactor(f.label)) {
@@ -5421,24 +5431,22 @@ function applyExposureScalingToInlineFactors(
       }
       if (scale === 1) return f;
       const newDelta = f.delta * scale;
-      cumulativeAdjust += newDelta - f.delta;
+      if (newDelta !== f.delta) changed = true;
       const exposureBit =
         oppExposure > 0
           ? ` · already in baseline ${Math.round(oppExposure * 100)}% → residual ${scale.toFixed(2)}`
           : "";
       return {
-        label: f.label,
-        // Preserve precision until the combined range is rounded.
+        ...f,
         delta: newDelta,
+        ...(f.rawDelta == null ? {} : { rawDelta: f.rawDelta * scale }),
         detail: f.detail + exposureBit,
       };
     });
-    // Points get a fresh range from the residual factors below. A raw
-    // subtraction from a capped mid can reverse a positive adjustment.
-    if (sp.stat !== "points" && Math.abs(cumulativeAdjust) >= 0.05) {
-      sp.mid = round(sp.mid + cumulativeAdjust, 1);
-      sp.low = round(sp.low + cumulativeAdjust, 1);
-      sp.high = round(sp.high + cumulativeAdjust, 1);
+    // Exposure changes both the mean and each factor's uncertainty.
+    // Points receive their own range calculation after this pass.
+    if (changed && sp.stat !== "points") {
+      Object.assign(sp, secondaryRange(sp.stat, sp.baseline, sp.factors));
     }
   }
 }
@@ -5621,7 +5629,8 @@ function canonName(s: string): string {
 // the new prompt on next read.
 // v32: calibrate components only and finalize PRA after market adjustments.
 // v33: correct per-shot scoring, defensive form, minutes, market direction and centered calibration.
-export const PLAYER_PROJECTION_VERSION = "v33";
+// v34: one recent-form prior, measured zeroes and residual-based factor calibration.
+export const PLAYER_PROJECTION_VERSION = "v34";
 
 // ---------------------------------------------------------------------------
 // Team context + projection helpers
@@ -5755,6 +5764,7 @@ interface TeamContext {
     // primary baseline; last10 / last5 / last3 are kept as drift
     // signals for the "Recent form" factor.
     recent: {
+      sample?: number; // positive-weight games, including real zero counts
       // Points carries companion mean values for the cooling-off
       // detector — see the comment where these are populated. Other
       // stats stick with median-only because their distributions are
@@ -6024,11 +6034,10 @@ function buildStatBaseline(
   const { season, last10, last7, last5, last3 } = values;
   const sample = values.last7Sample;
 
-  // Cold start: not enough recent games. Anchor on whatever long-term
-  // signal we have so we don't return 0.
-  if (sample < 3 || last7 <= 0) {
-    return last10 > 0 ? last10 : last5 > 0 ? last5 : season;
-  }
+  // No logged window can still have a provider last-15 or last-5
+  // snapshot. One or two eligible games alone cannot replace a season.
+  if (!sample) return last10 > 0 ? last10 : last5 > 0 ? last5 : season;
+  if (sample < 3) return season > 0 ? season : last7;
 
   // Sample-weighted last-7: when we have all 7 games it's worth ~85%
   // of the blend; with only 3 games scales down to ~60% so a tiny hot
@@ -6043,13 +6052,9 @@ function buildStatBaseline(
   // factor-side "Heating up" emit because of anti-signal; the tilt is
   // the deliberate residual heating signal — see Chesterton review.)
   const cfg = STAT_BASELINE_CAPS[stat];
-  if (last3 > 0) {
-    baseline += clamp((last3 - last7) * 0.15, -cfg.tiltCap, cfg.tiltCap);
-  }
-
-  if (baseline <= 0) {
-    baseline = last7 || last5 || last10 || season || last3 || 0;
-  }
+  // Secondary stats emit this same tilt as a calibrated form factor.
+  if (stat === "points") baseline += clamp((last3 - last7) * 0.15, -cfg.tiltCap, cfg.tiltCap);
+  baseline = Math.max(0, baseline);
   // Drift cap relative to season. Two regimes:
   //   - Tight (default): protect against 1-week injury blips or
   //     2-game heater outliers
@@ -6278,6 +6283,9 @@ export async function buildTeamContext(
   // Index NBA.com advanced stats by scope.
   const advanced: TeamContext["advanced"] = {};
   for (const a of advancedRows) {
+    if (!Number.isInteger(a.gamesPlayed) || a.gamesPlayed < 1 ||
+        ![a.offRating, a.defRating, a.pace].every(value => Number.isFinite(value) && value > 0) ||
+        !Number.isFinite(a.netRating)) continue;
     const snapshot: AdvancedStatsSnapshot = {
       scope: a.scope,
       gamesPlayed: a.gamesPlayed,
@@ -6510,6 +6518,10 @@ export async function buildTeamContext(
       isPlayoff,
     });
     logsByPlayer.set(row.playerId, current);
+    // The Base feed can be absent even when complete box scores exist.
+    if (row.minutes > 0 && !realPpgByPlayer.has(row.playerId) && playerById.has(row.playerId)) {
+      realPpgByPlayer.set(row.playerId, emptyRealPpg());
+    }
   }
   // Career-window logs: separate map indexed the same way, populated
   // from the parallel 18-month query. Used as a Bayesian prior for
@@ -6537,25 +6549,9 @@ export async function buildTeamContext(
   // Points carries companion mean values (last3Mean / last7Mean) for
   // the cooling-off detector — see weightedMeanOf comments. Other
   // stats stick with median-only (their distributions are less spiky).
-  const recentByPlayer = new Map<
-    string,
-    {
-      points: {
-        last10: number;
-        last7: number;
-        last5: number;
-        last3: number;
-        last3Mean: number;
-        last7Mean: number;
-        cvL10: number;
-      };
-      rebounds: { last10: number; last7: number; last5: number; last3: number; cvL10: number };
-      assists: { last10: number; last7: number; last5: number; last3: number; cvL10: number };
-      threes: { last10: number; last7: number; last5: number; last3: number; cvL10: number };
-    }
-  >();
+  const recentByPlayer = new Map<string, TeamContext["topContributors"][number]["recent"]>();
   for (const [pid, p] of realPpgByPlayer) {
-    const allLogs = logsByPlayer.get(pid) ?? [];
+    const allLogs = (logsByPlayer.get(pid) ?? []).filter(g => g.minutes > 0);
     // Injury-aware baseline filter. Games where the player exited
     // early (mid-game injury, ejection, blowout pull) shouldn't drag
     // the recent baseline down — a Brandon Ingram who normally plays
@@ -6658,8 +6654,7 @@ export async function buildTeamContext(
     // joins) doesn't see mid-game-injury noise. Games at weight > 0
     // are kept in `logs`; the actual weighting happens via
     // weightedMedianOf below.
-    const filtered = allLogs.filter((g) => gameBaselineWeight(g) > 0);
-    const logs = filtered.slice(0, 10).length >= 3 ? filtered : allLogs;
+    const logs = allLogs.filter((g) => gameBaselineWeight(g) > 0);
     const top = (n: number): typeof logs => logs.slice(0, n);
     const avgOf = (arr: typeof logs, sel: (g: typeof logs[number]) => number): number =>
       arr.length === 0 ? 0 : arr.reduce((s, g) => s + sel(g), 0) / arr.length;
@@ -6782,86 +6777,21 @@ export async function buildTeamContext(
       const neutralized = neutralization.neutralizedByGame.get(g.gameId);
       return neutralized ?? g.points;
     };
-    // Sample-size-aware sanity guard on the recent-N median:
-    //
-    // The original implementation hard-clamped every recent-N median
-    // to [seasonAvg × 0.8, seasonAvg × 1.15]. This breaks when the
-    // season average is a stale anchor (early-season or post-role-
-    // change). Two real-world failures (May 2026):
-    //   - Tobias Harris on a 5-game heater, last-7 median ~22, season
-    //     anchor stale → got clamped DOWN below 18.5, "STRONG UNDER"
-    //     flag fired against the actual trend.
-    //   - Jaylon Tyson recent volume cratered, last-N median ~6, but
-    //     stale season anchor pulled projection UP toward 12 PPG.
-    //
-    // Fix: scale the trust we put in the recent window by its size.
-    //   ≥10 games   → genuine sustained shift, do NOT clamp.
-    //    5–9 games  → blend recent toward season with weight =
-    //                 sample/10, then apply a wider [0.6×, 1.4×]
-    //                 guardrail purely to catch true outliers.
-    //   <5 games    → original tight [0.8×, 1.15×] clamp; one
-    //                 anomalous game would otherwise dominate.
-    //
-    // Falls through unchanged when seasonAvg is missing or 0
-    // (cold-start protection).
-    const seasonAvg = p.ppgSeason ?? 0;
-    const clampSane = (v: number, sampleSize: number): number => {
-      // Keep empty windows absent so last15, last5 or season can supply
-      // the baseline. A zero in a played game still receives the guard.
-      if (sampleSize === 0) return 0;
-      if (seasonAvg <= 0) return v;
-      if (sampleSize >= 10) {
-        // Trust the recent window — the player has clearly shifted.
-        return v;
-      }
-      if (sampleSize >= 5) {
-        // Moderate sample: blend toward season average, then guard.
-        const recentWeight = sampleSize / 10;
-        const blended = v * recentWeight + seasonAvg * (1 - recentWeight);
-        const wideUpper = seasonAvg * 1.4;
-        const wideLower = seasonAvg * 0.6;
-        return Math.max(wideLower, Math.min(wideUpper, blended));
-      }
-      // Small sample (<5): keep the original tight clamp so a single
-      // anomalous game can't drive the baseline.
-      const capUpper = seasonAvg * 1.15;
-      const capLower = seasonAvg * 0.8;
-      return Math.max(capLower, Math.min(capUpper, v));
-    };
+    // Keep observed windows independent of the season prior. The baseline
+    // applies sample weighting and drift caps once. Applying a different
+    // prior to each median also creates spurious last-3 vs last-7 trends.
+    const pointsMedian = (window: typeof logs) => Math.max(0, blendCoverage(
+      weightedMedianOf(window, pointsValue),
+      weightedMedianOf(window, (g) => g.points),
+      neutralization.coverage,
+    ));
     const recent = {
+      sample: last7.length,
       points: {
-        last10: clampSane(
-          blendCoverage(
-            weightedMedianOf(last10, pointsValue),
-            weightedMedianOf(last10, (g) => g.points),
-            neutralization.coverage,
-          ),
-          last10.length,
-        ),
-        last7: clampSane(
-          blendCoverage(
-            weightedMedianOf(last7, pointsValue),
-            weightedMedianOf(last7, (g) => g.points),
-            neutralization.coverage,
-          ),
-          last7.length,
-        ),
-        last5: clampSane(
-          blendCoverage(
-            weightedMedianOf(last5, pointsValue),
-            weightedMedianOf(last5, (g) => g.points),
-            neutralization.coverage,
-          ),
-          last5.length,
-        ),
-        last3: clampSane(
-          blendCoverage(
-            weightedMedianOf(last3, pointsValue),
-            weightedMedianOf(last3, (g) => g.points),
-            neutralization.coverage,
-          ),
-          last3.length,
-        ),
+        last10: pointsMedian(last10),
+        last7: pointsMedian(last7),
+        last5: pointsMedian(last5),
+        last3: pointsMedian(last3),
         // Companion MEAN values for hot/cold detection. The median-
         // based last3/last7 above is outlier-resistant by design (good
         // for the baseline projection — one bad game shouldn't crater
@@ -6903,11 +6833,11 @@ export async function buildTeamContext(
       },
     };
     recentByPlayer.set(pid, recent);
-    if (recent.points.last10 > 0) p.ppgLast10 = recent.points.last10;
+    if (last10.length) p.ppgLast10 = recent.points.last10;
     else if (p.ppgLast15 > 0) p.ppgLast10 = p.ppgLast15;
-    if (recent.points.last7 > 0) p.ppgLast7 = recent.points.last7;
-    if (recent.points.last5 > 0) p.ppgLast5 = recent.points.last5;
-    if (recent.points.last3 > 0) p.ppgLast3 = recent.points.last3;
+    if (last7.length) p.ppgLast7 = recent.points.last7;
+    if (last5.length) p.ppgLast5 = recent.points.last5;
+    if (last3.length) p.ppgLast3 = recent.points.last3;
     // Minutes stay as a mean — minutes are intrinsically less spiky
     // than counting stats (a player either plays or doesn't; the
     // distribution doesn't have the same heavy tail), and the
@@ -6943,9 +6873,8 @@ export async function buildTeamContext(
     // (sample=3, weighted-median=hot value) fully replace the season
     // anchor with no drift cap. Per-stat caps are looser than points
     // (28% rebs/ast, 50% threes) to respect their natural CVs.
-    const havePointsSample = last7.length >= 3 && recent.points.last7 > 0;
-    if (havePointsSample) p.minutesPerGame = p.minutesLast7;
-    if (last7.length >= 3 && recent.rebounds.last7 > 0) {
+    if (last7.length >= 3) {
+      p.minutesPerGame = p.minutesLast7;
       p.reboundsPerGame = buildStatBaseline("rebounds", {
         season: p.seasonReboundsPerGame ?? recent.rebounds.last7,
         last10: recent.rebounds.last10,
@@ -6954,8 +6883,6 @@ export async function buildTeamContext(
         last3: recent.rebounds.last3,
         last7Sample: last7.length,
       });
-    }
-    if (last7.length >= 3 && recent.assists.last7 > 0) {
       p.assistsPerGame = buildStatBaseline("assists", {
         season: p.seasonAssistsPerGame ?? recent.assists.last7,
         last10: recent.assists.last10,
@@ -6964,8 +6891,6 @@ export async function buildTeamContext(
         last3: recent.assists.last3,
         last7Sample: last7.length,
       });
-    }
-    if (last7.length >= 3 && recent.threes.last7 > 0) {
       p.threesMadePerGame = buildStatBaseline("threes", {
         season: p.seasonThreesMadePerGame ?? recent.threes.last7,
         last10: recent.threes.last10,
@@ -7119,7 +7044,7 @@ export async function buildTeamContext(
       // with tracked attempts and excludes free throws.
       const realStats = realPpgByPlayer.get(pid);
       let ppg: number;
-      if (realStats && realStats.ppg > 0) {
+      if (realStats && (realStats.ppg > 0 || realStats.minutesLast7 > 0)) {
         ppg = realStats.ppg;
       } else {
         ppg = v.games.size ? v.points / v.games.size : 0;
@@ -7182,6 +7107,7 @@ export async function buildTeamContext(
         // for the rationale ("hot last 3", "cooling off vs season") and
         // for the per-stat "Recent form" acceleration factor.
         recent: recent ?? {
+          sample: 0,
           points: { last10: 0, last7: 0, last5: 0, last3: 0, last3Mean: 0, last7Mean: 0, cvL10: 0 },
           rebounds: { last10: 0, last7: 0, last5: 0, last3: 0, cvL10: 0 },
           assists: { last10: 0, last7: 0, last5: 0, last3: 0, cvL10: 0 },
@@ -7988,7 +7914,9 @@ function projectPlayerScoring(
   //   Old: trendDelta = +5.0 × 0.3 = +1.5 (overcounted vs the
   //        baseline already including last-3's contribution)
   //   New: trendDelta = +5.0 × 0.15 = +0.75 (correctly damped)
-  if (contributor.ppgLast7 > 0 && contributor.ppgLast3 > 0) {
+  if (contributor.recent.points && (contributor.recent.sample != null
+      ? contributor.recent.sample >= 3
+      : contributor.ppgLast7 > 0 && contributor.ppgLast3 > 0)) {
     // Blend median + mean for accel detection.
     //
     // Median (existing): outlier-resistant — a 30 → 30 → 13 last-3 has
@@ -8006,7 +7934,8 @@ function projectPlayerScoring(
     const last3Mean = contributor.recent.points.last3Mean;
     const last7Mean = contributor.recent.points.last7Mean;
     const accelMean =
-      last3Mean > 0 && last7Mean > 0 ? last3Mean - last7Mean : accelMedian;
+      contributor.recent.sample || (last3Mean > 0 && last7Mean > 0)
+        ? last3Mean - last7Mean : accelMedian;
     const accel = 0.5 * accelMedian + 0.5 * accelMean;
     if (Math.abs(accel) >= Math.max(2.0, baseline * 0.08)) {
       // [ASYMMETRIC GATE — V4 backtest audit (May 2026)]
@@ -8223,7 +8152,7 @@ function projectPlayerScoring(
             delta: adj,
             detail:
               `Vs this opponent ${venue}: ${sameSideVsOpp.points.toFixed(1)} PPG over ${sameSideVsOpp.sample} games — ` +
-              `${incrementalDelta > 0 ? "+" : ""}${incrementalDelta.toFixed(1)} beyond what single-axis splits predict (shrunk to ${Math.round(shrink * 100)}% confidence).`,
+              `${incrementalDelta > 0 ? "+" : ""}${incrementalDelta.toFixed(1)} beyond what single-axis splits predict (sample weight ${Math.round(shrink * 100)}%).`,
           });
         }
       }
@@ -8505,7 +8434,9 @@ export interface StatProjection {
   // the displayed/blended mid. Optional for backward compatibility
   // with existing rows; absent when no market signal was available.
   rawMid?: number;
-  factors: Array<{ label: string; delta: number; detail: string }>;
+  // rawDelta omits the calibration multiplier alone. Other adjustments
+  // such as exposure and caps are shared with the displayed delta.
+  factors: Array<{ label: string; delta: number; detail: string; rawDelta?: number }>;
   // Per-stat last-N averages so the frontend can show stat-relevant recent
   // numbers (APG / RPG / 3PG) on assist / rebound / three props instead of
   // always-PPG. Computed from per-game logs in buildTeamContext. last7
@@ -8721,7 +8652,7 @@ function projectGenericStat(
   // last-7, so the apparent accel double-counts the same hot/cold games
   // already pulling the baseline. Coefficient halved (0.3 → 0.15),
   // threshold raised (0.1 → 0.15), cap tightened (12% → 8%).
-  if (options.recent && options.recent.last7 > 0 && options.recent.last3 > 0 && baseline > 0) {
+  if (options.recent && baseline > 0) {
     const accel = options.recent.last3 - options.recent.last7;
     const meaningful = Math.max(0.6, baseline * 0.15);
     if (Math.abs(accel) >= meaningful) {
@@ -9227,23 +9158,36 @@ function projectGenericStat(
     }
   }
 
-  // Monte Carlo simulation — 2000 draws where each factor's delta is
-  // perturbed by Gaussian noise scaled to its magnitude, plus a baseline
-  // variance term that captures inherent game-to-game volatility for that
-  // stat. Outputs are the empirical mean (mid) and 15th/85th percentiles
-  // (low/high). This replaces the prior deterministic clamp + linear
-  // variance band — under the same factor inputs the new mid is within
-  // ~0.1 of the old, but the range is now a real probabilistic interval
-  // and adapts to how noisy the factors themselves are.
-  //
+  // Integrate the Gaussian baseline and factor errors with the same
+  // zero floor as the original simulation.
   // Baseline sigma: Poisson-ish stats with smaller means are noisier in
   // % terms. These were calibrated against historical NBA per-game
   // standard deviations: points ~25%, rebounds ~30%, assists ~38%,
   // threes ~80% (sigma / mean for typical regulars).
   //
+  const anchor = round(baseline, 1);
+  return {
+    stat,
+    baseline: anchor,
+    ...secondaryRange(stat, anchor, factors),
+    factors,
+    last10: options.recent ? round(options.recent.last10, 1) : undefined,
+    last7: options.recent ? round(options.recent.last7, 1) : undefined,
+    last5: options.recent ? round(options.recent.last5, 1) : undefined,
+    last3: options.recent ? round(options.recent.last3, 1) : undefined,
+  };
+}
+
+// Use exactly the same distribution and decision thresholds at creation,
+// after learned calibration, and after scaling out repeated exposure.
+function secondaryRange(
+  stat: StatKind,
+  baseline: number,
+  factors: StatProjection["factors"],
+): Pick<StatProjection, "low" | "mid" | "high" | "leaning"> {
   const baselineSigma = Math.max(0.5, baseline * baselineSigmaShareFor(stat));
   const totalDelta = factors.reduce((s, f) => s + f.delta, 0);
-  const mc = monteCarloRange({
+  const mc = gaussianStatRange({
     baseline,
     factorDeltas: factors.map((f) => f.delta),
     baselineSigma,
@@ -9270,17 +9214,10 @@ function projectGenericStat(
       ? "under"
       : "neutral";
   return {
-    stat,
-    baseline: round(baseline, 1),
     low: round(low, 1),
     mid: round(mid, 1),
     high: round(high, 1),
     leaning,
-    factors,
-    last10: options.recent ? round(options.recent.last10, 1) : undefined,
-    last7: options.recent ? round(options.recent.last7, 1) : undefined,
-    last5: options.recent ? round(options.recent.last5, 1) : undefined,
-    last3: options.recent ? round(options.recent.last3, 1) : undefined,
   };
 }
 
@@ -9363,6 +9300,7 @@ function applyFactorCorrectionsToProjection(
     return {
       ...f,
       delta: newDelta,
+      rawDelta: f.delta,
       detail: note ? cleanDetail + note : cleanDetail,
     };
   });
@@ -9373,35 +9311,7 @@ function applyFactorCorrectionsToProjection(
   if (sp.stat === "points") {
     return { ...sp, ...pointsRange(baseline, correctedFactors), factors: correctedFactors };
   }
-  // Recompute baseline sigma from the stat kind via the shared helper
-  // so this pass can never drift from projectGenericStat again.
-  const baselineSigma = Math.max(0.5, baseline * baselineSigmaShareFor(sp.stat));
-  const mc = monteCarloRange({
-    baseline,
-    factorDeltas: correctedFactors.map((f) => f.delta),
-    baselineSigma,
-  });
-  const totalDelta = correctedFactors.reduce((s, f) => s + f.delta, 0);
-  // Same stat-aware threshold as the projectGenericStat block above —
-  // threes get a lower absolute floor (0.25 vs 0.5) because book lines
-  // step in 0.5 increments and a 0.3-three edge is a real signal.
-  const leanFloor2 = sp.stat === "threes" ? 0.25 : 0.5;
-  const leanPct2 = sp.stat === "threes" ? 0.10 : 0.05;
-  const leanThreshold2 = Math.max(leanFloor2, baseline * leanPct2);
-  const leaning: StatProjection["leaning"] =
-    totalDelta > leanThreshold2
-      ? "over"
-      : totalDelta < -leanThreshold2
-        ? "under"
-        : "neutral";
-  return {
-    ...sp,
-    factors: correctedFactors,
-    low: round(mc.low, 1),
-    mid: round(mc.mid, 1),
-    high: round(mc.high, 1),
-    leaning,
-  };
+  return { ...sp, ...secondaryRange(sp.stat, baseline, correctedFactors), factors: correctedFactors };
 }
 
 // Position helpers for the competing-rebounder factor (May 2026 audit).
@@ -9575,16 +9485,16 @@ export function projectAllStats(
       high: points.high,
       leaning: points.leaning,
       factors: points.factors,
-      last10: contributor.recent.points.last10
+      last10: contributor.recent.sample || contributor.recent.points.last10
         ? round(contributor.recent.points.last10, 1)
         : undefined,
-      last7: contributor.recent.points.last7
+      last7: contributor.recent.sample || contributor.recent.points.last7
         ? round(contributor.recent.points.last7, 1)
         : undefined,
-      last5: contributor.recent.points.last5
+      last5: contributor.recent.sample || contributor.recent.points.last5
         ? round(contributor.recent.points.last5, 1)
         : undefined,
-      last3: contributor.recent.points.last3
+      last3: contributor.recent.sample || contributor.recent.points.last3
         ? round(contributor.recent.points.last3, 1)
         : undefined,
     },
@@ -9608,7 +9518,7 @@ export function projectAllStats(
         usageBoost: usageBoost?.rebounds,
         usageBoostChannel: usageBoost?.channel,
         paceVsLeague: matchupPaceVsLeague ?? undefined,
-        recent: contributor.recent.rebounds,
+        recent: contributor.recent.sample === 0 ? undefined : contributor.recent.rebounds,
         opponentReb:
           oppOrebPct != null && oppDrebPct != null
             ? { orebPct: oppOrebPct, drebPct: oppDrebPct }
@@ -9638,7 +9548,7 @@ export function projectAllStats(
         usageBoost: usageBoost?.assists,
         usageBoostChannel: usageBoost?.channel,
         paceVsLeague: matchupPaceVsLeague ?? undefined,
-        recent: contributor.recent.assists,
+        recent: contributor.recent.sample === 0 ? undefined : contributor.recent.assists,
         teamAstPct: selfAstPct,
         opponentTovPct: oppTovPct,
         opponentAllowed: oppAllowedFor("assists"),
@@ -9659,7 +9569,7 @@ export function projectAllStats(
         usageBoost: usageBoost?.threes,
         usageBoostChannel: usageBoost?.channel,
         paceVsLeague: matchupPaceVsLeague ?? undefined,
-        recent: contributor.recent.threes,
+        recent: contributor.recent.sample === 0 ? undefined : contributor.recent.threes,
         opponentDefenseByZone,
         threesShareOfDiet,
         // Tier-1: pass primaryZone so the 3PT factor can pick
@@ -9715,7 +9625,10 @@ export function projectAllStats(
   const applied = cappedPointsDelta(scoring.baseline, total);
   if (applied !== total && total !== 0) {
     const scale = applied / total;
-    for (const factor of scoring.factors) factor.delta *= scale;
+    for (const factor of scoring.factors) {
+      factor.delta *= scale;
+      if (factor.rawDelta != null) factor.rawDelta *= scale;
+    }
   }
 
   // Inconsistency band-widening (May 2026 v2 — re-introduced after the

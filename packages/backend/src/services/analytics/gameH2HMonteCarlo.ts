@@ -110,9 +110,7 @@ export interface H2HMonteCarloResult {
   tonightMissingAwayImpact: number;
   avgPastMissingHomeImpact: number;
   avgPastMissingAwayImpact: number;
-  // Effective sample size after injury weighting (sum of weights);
-  // when this drops well below `samples`, the bootstrap is leaning on
-  // a smaller injury-similar subset.
+  // Injury-similar game count, adjusted for the venue mix actually used.
   effectiveSampleSize: number;
 }
 
@@ -126,12 +124,11 @@ export interface H2HMonteCarloResult {
 // cumulative-distribution-function sampling). Weights are normalized
 // internally — caller passes raw injury-similarity weights and we
 // handle the rest.
-function bootstrap(
+function bootstrapDraws(
   values: number[],
-  iterations = BOOTSTRAP_N,
+  iterations: number,
   weights?: number[],
-): { mean: number; ciLow: number; ciHigh: number } {
-  if (values.length === 0) return { mean: 0, ciLow: 0, ciHigh: 0 };
+): { mean: number; means: number[] } {
   // Build a cumulative-weight array for O(log n) sampling. When no
   // weights are given, fall back to uniform — same as before.
   let cumulative: number[] | null = null;
@@ -166,15 +163,34 @@ function bootstrap(
     }
     means.push(sum / values.length);
   }
-  means.sort((a, b) => a - b);
   // The expected bootstrap mean is the weighted sample mean. Estimate
   // only the interval by simulation so repeated requests agree on the pick.
   const overallMean = cumulative && weights
     ? values.reduce((s, x, i) => s + x * Math.max(0, weights[i]), 0) /
       cumulative[cumulative.length - 1]
     : values.reduce((s, x) => s + x, 0) / values.length;
+  return { mean: overallMean, means };
+}
+
+function bootstrap(
+  values: number[],
+  iterations: number,
+  weights: number[],
+  cross?: { values: number[]; weights: number[]; share: number },
+): { mean: number; ciLow: number; ciHigh: number } {
+  if (!values.length) return { mean: 0, ciLow: 0, ciHigh: 0 };
+  let { mean, means } = bootstrapDraws(values, iterations, weights);
+  if (cross && cross.share > 0) {
+    // Each replicate must estimate the same venue mixture as the point
+    // estimate. Combine independent draws before sorting for quantiles.
+    const other = bootstrapDraws(cross.values, iterations, cross.weights);
+    const mix = (a: number, b: number) => (1 - cross.share) * a + cross.share * b;
+    mean = mix(mean, other.mean);
+    means = means.map((x, i) => mix(x, other.means[i]));
+  }
+  means.sort((a, b) => a - b);
   return {
-    mean: overallMean,
+    mean,
     ciLow: means[Math.floor(iterations * 0.1)],
     ciHigh: means[Math.floor(iterations * 0.9)],
   };
@@ -502,59 +518,54 @@ export async function computeH2HMonteCarloAnchor(
   let marginBs: { mean: number; ciLow: number; ciHigh: number };
   let totalBs: { mean: number; ciLow: number; ciHigh: number };
   let venueMode: "same-venue" | "venue-shift" | "overall";
+  const sum = (values: number[]) => values.reduce((total, x) => total + x, 0);
+  const sameWeight = sum(sameVenueWeights);
+  const crossWeight = sum(crossVenueWeights);
+  let effectiveSampleSize: number;
   if (sameVenueMargins.length >= MIN_VENUE_SAMPLE) {
     marginBs = bootstrap(sameVenueMargins, BOOTSTRAP_N, sameVenueWeights);
     totalBs = bootstrap(sameVenueTotals, BOOTSTRAP_N, sameVenueWeights);
     venueMode = "same-venue";
-  } else if (sameVenueMargins.length > 0 && crossVenueMargins.length > 0) {
-    const overallMargin = bootstrap(allMargins, BOOTSTRAP_N, allWeights);
-    const overallTotal = bootstrap(allTotals, BOOTSTRAP_N, allWeights);
-    // The combined mean is only halfway between venue means when
-    // both groups have equal total weight. Preserve the half-difference
-    // rule but never extrapolate beyond the observed home estimate.
-    const sum = (values: number[]) => values.reduce((total, x) => total + x, 0);
-    const sameWeight = sum(sameVenueWeights);
-    const crossWeight = sum(crossVenueWeights);
-    const shiftFraction = Math.min(0.5, crossWeight / (sameWeight + crossWeight));
-    const shift = (same: number[], cross: number[]) =>
-      (sum(same.map((x, i) => x * sameVenueWeights[i])) / sameWeight -
-       sum(cross.map((x, i) => x * crossVenueWeights[i])) / crossWeight) * shiftFraction;
-    const venueShiftMargin = shift(sameVenueMargins, crossVenueMargins);
-    const venueShiftTotal = shift(sameVenueTotals, crossVenueTotals);
-    marginBs = {
-      mean: overallMargin.mean + venueShiftMargin,
-      ciLow: overallMargin.ciLow + venueShiftMargin,
-      ciHigh: overallMargin.ciHigh + venueShiftMargin,
-    };
-    totalBs = {
-      mean: overallTotal.mean + venueShiftTotal,
-      ciLow: overallTotal.ciLow + venueShiftTotal,
-      ciHigh: overallTotal.ciHigh + venueShiftTotal,
-    };
+    effectiveSampleSize = sameWeight;
+  } else if (sameWeight > 0 && crossWeight > 0) {
+    // The capped half-difference correction moves up to half the total
+    // weight from cross-venue to same-venue games, preserving the original
+    // point estimate. A canceled group supplies no evidence for that mean.
+    const totalWeight = sameWeight + crossWeight;
+    const crossShare = Math.max(0, crossWeight / totalWeight - 0.5);
+    const sameShare = 1 - crossShare;
+    // For two independent group means with evidence S and C, a mixture
+    // a*same + b*cross has variance proportional to a²/S + b²/C.
+    effectiveSampleSize = Math.min(totalWeight,
+      1 / (sameShare ** 2 / sameWeight + crossShare ** 2 / crossWeight));
+    marginBs = bootstrap(sameVenueMargins, BOOTSTRAP_N, sameVenueWeights, {
+      values: crossVenueMargins, weights: crossVenueWeights, share: crossShare,
+    });
+    totalBs = bootstrap(sameVenueTotals, BOOTSTRAP_N, sameVenueWeights, {
+      values: crossVenueTotals, weights: crossVenueWeights, share: crossShare,
+    });
     venueMode = "venue-shift";
   } else {
     marginBs = bootstrap(allMargins, BOOTSTRAP_N, allWeights);
     totalBs = bootstrap(allTotals, BOOTSTRAP_N, allWeights);
     venueMode = "overall";
+    effectiveSampleSize = sum(allWeights);
   }
   // Bayesian weight on the empirical mean — at SHRINK_K games we trust
   // the bootstrap at 50%; below that, weight shrinks toward the
   // parametric model.
   //
   // Two adjustments to "raw count":
-  //   1. venue: same-venue mode uses only same-venue games' count
-  //   2. injury weighting: effective sample size is the SUM of
-  //      injury-similarity weights, not raw count. If a 6-game sample
+  //   1. venue: use the actual contribution of each venue group
+  //   2. injury weighting: each group's effective sample size is the
+  //      sum of injury-similarity weights. If a 6-game sample
   //      had 4 games where Embiid was out (low weight ~0.2 each) and 2
   //      games at full health (weight ~1.0), the effective N is
   //      ~2.8, NOT 6. This stops "we have lots of past games" from
   //      over-counting when most of those games look injury-different
   //      from tonight.
-  const venueWeights =
-    venueMode === "same-venue" ? sameVenueWeights : allWeights;
   const venueRawN =
     venueMode === "same-venue" ? sameVenueMargins.length : priorGames.length;
-  const effectiveSampleSize = venueWeights.reduce((s, w) => s + w, 0);
   // Use the smaller of raw venue count and effective sample size — if
   // injury weighting collapses ESS below raw count, that's the more
   // honest sample.

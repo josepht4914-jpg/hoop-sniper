@@ -244,7 +244,7 @@ function fitSlope(opts: {
   let sxy = 0;
   let count = 0;
   for (const r of opts.rows) {
-    if (typeof r.x !== "number") continue;
+    if (r.x == null || !Number.isFinite(r.x)) continue;
     const xc = r.x - opts.mean;
     sxx += xc * xc;
     sxy += xc * r.residual;
@@ -295,6 +295,18 @@ export function backToBackContrast(c: Corrections, context: PredictionContext): 
   return indicator == null ? 0 : Number(indicator) - (c.b2bShare ?? 0);
 }
 
+// The same observations must qualify for the rolling report and model fit.
+// A non-finite measurement would poison every average and residual.
+function usableResult(r: {
+  actualTotal: number | null; actualHomeMargin: number | null; actualHomeWon: boolean | null;
+  predictedTotal: number; predictedHomeMargin: number; predictedHomeWinProb: number;
+}): boolean {
+  return Number.isFinite(r.actualTotal) && Number.isFinite(r.actualHomeMargin) &&
+    typeof r.actualHomeWon === "boolean" && Number.isFinite(r.predictedTotal) &&
+    Number.isFinite(r.predictedHomeMargin) && Number.isFinite(r.predictedHomeWinProb) &&
+    r.predictedHomeWinProb >= 0 && r.predictedHomeWinProb <= 1;
+}
+
 export async function getCurrentCorrections(
   prisma: PrismaClient,
   asOf: Date = new Date(),
@@ -327,9 +339,7 @@ export async function getCurrentCorrections(
     take: 100,
   });
 
-  const valid = reconciled.filter(
-    (r) => r.actualTotal != null && r.actualHomeMargin != null && r.actualHomeWon != null,
-  );
+  const valid = reconciled.filter(usableResult);
   if (valid.length < MIN_RECONCILED_FOR_CORRECTION) {
     return { ...NEUTRAL_CORRECTIONS, basedOnGames: valid.length };
   }
@@ -366,30 +376,31 @@ export async function getCurrentCorrections(
   //   3. Gate: if |β−1| < 2·SE(β), apply identity (calibration unnecessary)
   //   4. The intercept α becomes the home-margin-adjust offset
   //      (any systematic bias in the home/away direction).
-  let sumPred = 0;
-  let sumAct = 0;
-  let sumPredSq = 0;
-  let sumActSq = 0;
-  let sumPredAct = 0;
+  // Incremental means keep identical decimal values exactly centered.
+  // Repeated sums can leave tiny nonzero residuals even for a constant
+  // feature, creating a spurious slope that can reach the clipping limit.
+  let meanPred = 0;
+  let meanAct = 0;
+  let nPairs = 0;
   let marginAbsErr = 0;
   for (const r of valid) {
     const pred = r.predictedHomeMargin;
     const act = r.actualHomeMargin ?? 0;
-    sumPred += pred;
-    sumAct += act;
-    sumPredSq += pred * pred;
-    sumActSq += act * act;
-    sumPredAct += pred * act;
+    nPairs++;
+    meanPred += (pred - meanPred) / nPairs;
+    meanAct += (act - meanAct) / nPairs;
     marginAbsErr += Math.abs(pred - act);
   }
-  const nPairs = valid.length;
-  const meanPred = sumPred / nPairs;
-  const meanAct = sumAct / nPairs;
   // OLS slope and intercept (with intercept):
   //   β = Σ(pred − μP)(act − μA) / Σ(pred − μP)²
   //   α = μA − β·μP
-  const xVar = sumPredSq - nPairs * meanPred * meanPred;
-  const xyCov = sumPredAct - nPairs * meanPred * meanAct;
+  let xVar = 0;
+  let xyCov = 0;
+  for (const r of valid) {
+    const dx = r.predictedHomeMargin - meanPred;
+    xVar += dx * dx;
+    xyCov += dx * ((r.actualHomeMargin ?? 0) - meanAct);
+  }
   const rawMarginScale = xVar > 0 ? xyCov / xVar : 1;
   const interceptAdj = meanAct - rawMarginScale * meanPred;
   // Standard error of slope: SE(β) = sqrt(MSE / Σ(pred − μP)²)
@@ -450,20 +461,18 @@ export async function getCurrentCorrections(
   // captures additional context-dependent error on top of the
   // global bias). Slope is then Bayesian-shrunk toward 0 by
   // sample size.
-  let paceSum = 0;
   let paceMean = 0;
   let paceCount = 0;
   for (const r of valid) {
-    if (typeof r.ctxPaceVsLeague === "number") {
-      paceSum += r.ctxPaceVsLeague;
+    if (r.ctxPaceVsLeague != null && Number.isFinite(r.ctxPaceVsLeague)) {
       paceCount++;
+      paceMean += (r.ctxPaceVsLeague - paceMean) / paceCount;
     }
   }
-  if (paceCount > 0) paceMean = paceSum / paceCount;
   let sxx = 0;
   let sxy = 0;
   for (const r of valid) {
-    if (typeof r.ctxPaceVsLeague !== "number") continue;
+    if (r.ctxPaceVsLeague == null || !Number.isFinite(r.ctxPaceVsLeague)) continue;
     const x = r.ctxPaceVsLeague - paceMean;
     const residual = r.predictedTotal - (r.actualTotal ?? 0) - rawTotalOffset;
     sxx += x * x;
@@ -517,7 +526,7 @@ export async function getCurrentCorrections(
   let marginSxx = 0;
   let marginSxy = 0;
   for (const r of valid) {
-    if (typeof r.ctxPaceVsLeague !== "number") continue;
+    if (r.ctxPaceVsLeague == null || !Number.isFinite(r.ctxPaceVsLeague)) continue;
     const x = r.ctxPaceVsLeague - paceMean;
     // Margin residual after the marginScale multiplier was applied.
     // We're learning the additional context-dependent error on top
@@ -560,7 +569,7 @@ export async function getCurrentCorrections(
   let wpSxx = 0;
   let wpSxy = 0;
   for (const r of valid) {
-    if (typeof r.ctxPaceVsLeague !== "number") continue;
+    if (r.ctxPaceVsLeague == null || !Number.isFinite(r.ctxPaceVsLeague)) continue;
     const x = r.ctxPaceVsLeague - paceMean;
     const o = r.actualHomeWon ? 1 : 0;
     const brierResidual = (r.predictedHomeWinProb - o) ** 2 - 0.25;
@@ -609,16 +618,15 @@ export async function getCurrentCorrections(
     mean: number;
     samples: number;
   } => {
-    let sum = 0;
+    let mean = 0;
     let count = 0;
     for (const r of valid) {
       const v = extract(r);
-      if (typeof v === "number") {
-        sum += v;
+      if (v != null && Number.isFinite(v)) {
         count++;
+        mean += (v - mean) / count;
       }
     }
-    const mean = count > 0 ? sum / count : 0;
     const forTotal: Array<{ x: number | null; residual: number }> = [];
     const forMargin: Array<{ x: number | null; residual: number }> = [];
     const forWinProb: Array<{ x: number | null; residual: number }> = [];
@@ -882,6 +890,9 @@ export interface CalibratedPrediction extends RawPrediction {
   // contextual coefficients are kicking in vs just the global
   // offset.
   totalAdjustmentApplied: number;
+  // Reuse this bounded global + contextual blend when the final margin
+  // changes later. Earlier prediction records may omit it.
+  winProbBlendApplied?: number;
 }
 
 export function applyCorrections(
@@ -1005,6 +1016,7 @@ export function applyCorrections(
     calibratedHomeWinProb,
     correctionVersion: c.version,
     totalAdjustmentApplied: totalAdjustment,
+    winProbBlendApplied: blend,
   };
 }
 
@@ -1227,9 +1239,7 @@ export async function getCalibrationSummary(
     orderBy: { reconciledAt: "desc" },
     take: 20,
   });
-  const valid = recent.filter(
-    (r) => r.actualTotal != null && r.actualHomeMargin != null && r.actualHomeWon != null,
-  );
+  const valid = recent.filter(usableResult);
   let totalAbsErr = 0;
   let marginAbsErr = 0;
   let brierSum = 0;

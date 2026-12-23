@@ -8,7 +8,7 @@
 //   - Data stays in our DB — no third-party PII handoff
 //   - Matches the rest of the design system out of the box
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { apiTimeout } from "../api";
 import { track } from "../lib/analytics";
 
@@ -38,25 +38,17 @@ export function FeedbackWidget() {
   const [email, setEmail] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const textRef = useRef<HTMLTextAreaElement | null>(null);
 
-  // Focus the textarea when the modal opens. Reset state when it closes.
+  // Focus on mount so the animation never steals focus back from email.
   useEffect(() => {
-    if (open) {
-      // Slight delay so the modal animation runs first.
-      const t = setTimeout(() => textRef.current?.focus(), 100);
-      return () => clearTimeout(t);
-    } else {
-      // Reset for the next open. Don't clobber category/rating
-      // immediately so the success state animations get to render.
-      const t = setTimeout(() => {
-        setSubmitted(false);
-        setMessage("");
-        setRating(null);
-        setErr(null);
-      }, 300);
-      return () => clearTimeout(t);
-    }
+    if (open) return;
+    const t = setTimeout(() => {
+      setSubmitted(false);
+      setMessage("");
+      setRating(null);
+      setErr(null);
+    }, 300);
+    return () => clearTimeout(t);
   }, [open]);
 
   // Close on Escape for keyboard parity with native dialogs.
@@ -207,7 +199,7 @@ export function FeedbackWidget() {
                 <label className="fb-field">
                   <span className="fb-field-label">Your message</span>
                   <textarea
-                    ref={textRef}
+                    autoFocus
                     value={message}
                     onChange={(e) => setMessage(e.target.value)}
                     placeholder={

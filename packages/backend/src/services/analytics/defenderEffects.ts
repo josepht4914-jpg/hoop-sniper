@@ -72,6 +72,9 @@ export interface RecomputeDefenderEffectsResult {
 interface PairAggregate {
   defenderId: string;
   shooterId: string;
+  // Unweighted volume and distinct games measure physical coverage.
+  observedPossessions: number;
+  // Decayed volume and outcomes measure rates and confidence.
   partialPossessions: number;
   fga: number;
   fgm: number;
@@ -197,6 +200,7 @@ export async function recomputeDefenderEffects(
     const p = byPair.get(pkey) ?? {
       defenderId: r.defenderId,
       shooterId: r.shooterId,
+      observedPossessions: 0,
       partialPossessions: 0,
       fga: 0,
       fgm: 0,
@@ -206,6 +210,7 @@ export async function recomputeDefenderEffects(
       assists: 0,
       gameIds: new Set<string>(),
     };
+    p.observedPossessions += r.partialPossessions;
     p.partialPossessions += r.partialPossessions * w;
     p.fga += r.fga * w;
     p.fgm += r.fgm * w;
@@ -345,7 +350,9 @@ export async function recomputeDefenderEffects(
     toWrite.push({
       defenderId: p.defenderId,
       shooterId: p.shooterId,
-      partialPossessions: p.partialPossessions,
+      // Only physical volume is divided by the raw game count. Weighted
+      // counts, rates and shrinkage all use the decayed volume in samples.
+      partialPossessions: p.observedPossessions,
       fga: Math.round(p.fga),
       fgm: Math.round(p.fgm),
       points: Math.round(p.points),
@@ -460,7 +467,7 @@ const PAIR_STRONG_SAMPLES = 60;
 //   garbage-time filter + position compatibility.
 const PAIR_MIN_SAMPLES = 15;
 // Blend threshold: when two defenders are within this ratio of each
-// other's samples, blend their deltas weighted by samples.
+// other's samples, blend their deltas by expected possession share.
 // Blend two close-sample defenders so the projection isn't a winner-
 // takes-all on samples alone. Bumped 1.3 → 1.7 alongside the v3
 // PAIR_MIN_SAMPLES walkdown to 15: with smaller per-pair sample sizes
@@ -689,17 +696,13 @@ async function deriveSingleDefenderFromCandidates(
     );
   }
 
-  // Realistic per-game matchup share — cornerstone of the May 2026
-  // weighting fix. partialPossessions is recency-weighted (so it's a
-  // float, not an integer poss-count), but the ratio to
-  // gamesObserved still gives a meaningful per-game expectation.
-  // Floor at 1 game to avoid divide-by-zero on legacy rows that
-  // pre-date the column.
+  // Count actual possessions per observed game. Recency decay already
+  // enters the rate and its shrinkage through samples.
   const topAvgPerGame =
     top.gamesObserved > 0 ? top.partialPossessions / top.gamesObserved : 0;
 
   // Blend check: if a second eligible defender has samples within
-  // BLEND_RATIO of the top, blend their deltas weighted by samples.
+  // BLEND_RATIO of the top, combine their per-game assignments.
   const second = eligible.length > 1 ? eligible[1] : null;
   if (
     second &&
@@ -707,34 +710,30 @@ async function deriveSingleDefenderFromCandidates(
     top.samples / second.samples <= BLEND_RATIO
   ) {
     const totalW = top.samples + second.samples;
-    const blendedPts =
-      (top.shrunkPtsDelta * top.samples + second.shrunkPtsDelta * second.samples) /
-      totalW;
-    const blendedThrees =
-      (top.shrunkThreesDelta * top.samples + second.shrunkThreesDelta * second.samples) /
-      totalW;
-    const blendedAst =
-      (top.shrunkAstDelta * top.samples + second.shrunkAstDelta * second.samples) /
-      totalW;
     // Blended share: sum of both defenders' per-game shares is the
     // right answer because a blend represents BOTH guarding the
     // shooter, so the combined exposure is additive.
     const secondAvgPerGame =
       second.gamesObserved > 0 ? second.partialPossessions / second.gamesObserved : 0;
+    // Rates already reflect the confidence in each pair. The combined
+    // rate times total volume must recover the two per-game contributions.
+    const volume = topAvgPerGame + secondAvgPerGame;
+    const blend = (first: number, other: number) =>
+      volume > 0 ? (first * topAvgPerGame + other * secondAvgPerGame) / volume : 0;
     return {
       defenderId: top.defenderId,
       defenderName: `${top.defender.firstName} ${top.defender.lastName}`,
       samples: totalW,
-      ptsDeltaPer100: blendedPts,
-      threesDeltaPer100: blendedThrees,
-      astDeltaPer100: blendedAst,
+      ptsDeltaPer100: blend(top.shrunkPtsDelta, second.shrunkPtsDelta),
+      threesDeltaPer100: blend(top.shrunkThreesDelta, second.shrunkThreesDelta),
+      astDeltaPer100: blend(top.shrunkAstDelta, second.shrunkAstDelta),
       source: "blend",
       blendedWith: {
         defenderName: `${second.defender.firstName} ${second.defender.lastName}`,
         samples: second.samples,
       },
       expectedPossessions,
-      avgPossessionsPerGame: topAvgPerGame + secondAvgPerGame,
+      avgPossessionsPerGame: volume,
       preferredDefenderUnavailable,
     };
   }

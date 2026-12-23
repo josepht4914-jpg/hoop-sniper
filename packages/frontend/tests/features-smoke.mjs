@@ -89,6 +89,7 @@ async function checkFeatures(width, height, touch) {
   const calls = [];
   let graded = false;
   let inboxReads = 0;
+  let feedbackSent;
   let invalidFeedback = true;
   let projected = projection;
   let propLines = {alex:[{book:"Second", market:"player_points", playerName:"Alex East",
@@ -151,7 +152,10 @@ async function checkFeatures(width, height, touch) {
     if (path.endsWith("/shotchart")) return data(url.searchParams.get("zone") === "zone"
       ? {mode:"zone",zones:[]} : {mode:"hex",bins:[],rawShots:[]});
     if (path === "feedback") {
-      if (req.method() === "POST") return json({ok:true});
+      if (req.method() === "POST") {
+        feedbackSent = req.postDataJSON();
+        return json({ok:true});
+      }
       inboxReads++;
       if (req.headers()["x-admin-token"] !== "qa-local") return json({error:"Inbox requires operator token"},401);
       if (url.searchParams.get("resolved") === "all" && invalidFeedback) {
@@ -304,13 +308,23 @@ async function checkFeatures(width, height, touch) {
       "feedback must stay in the header and clear the theme switch");
   }
   await activate(button("Send feedback"));
-  await page.locator(".fb-form textarea").fill("Fixture only. No network submission.");
-  await page.locator('.fb-form input[type="email"]').fill("fixture@example.test");
+  const message = page.locator(".fb-form textarea");
+  const email = page.locator('.fb-form input[type="email"]');
+  const isFocused = el => el === document.activeElement;
+  assert.ok(await message.evaluate(isFocused), "focus the message as soon as the form opens");
+  await message.fill("Fixture only. No network submission.");
+  await email.fill("fixture@example.test");
+  await page.locator(".fb-panel").evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
+  assert.ok(await email.evaluate(isFocused), "keep email focused through the opening animation");
+  assert.equal(await email.inputValue(), "fixture@example.test");
+  assert.equal(await message.inputValue(), "Fixture only. No network submission.");
   await checkLayout("feedback");
   const panel = await page.locator(".fb-panel").boundingBox();
   assert.ok(panel.y >= 0 && panel.y + panel.height <= height + 1, "feedback extends beyond viewport");
   await activate(page.locator('.fb-form button[type="submit"]'));
   await text("Got it. Thanks.");
+  assert.equal(feedbackSent.email, "fixture@example.test");
+  assert.equal(feedbackSent.message, "Fixture only. No network submission.");
   await visit("/feedback");
   const guestInbox = "Operator access is required to view submissions.";
   await text(guestInbox);

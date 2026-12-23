@@ -35,7 +35,9 @@ export interface PlayerPropPredictionInput {
   leaning: "over" | "under" | "neutral";
   bookLine: number | null;
   bookLineSource: string | null;
-  factors: Array<{ label: string; delta: number }>;
+  // rawDelta excludes this factor's calibration scale. Legacy rows only
+  // contain the applied delta and use that as the best available input.
+  factors: Array<{ label: string; delta: number; rawDelta?: number }>;
   position: string | null;
   minutesPerGame: number;
   // Player archetype tag (one of 9 buckets from playerArchetype.ts).
@@ -713,7 +715,7 @@ export function summarizeReconciledRows(rows: ReconciledPropRow[]): PlayerPropAc
       agg.dnp++;
       continue;
     }
-    if (r.actualValue == null) continue;
+    if (r.actualValue == null || !Number.isFinite(r.actualValue) || !Number.isFinite(r.predictedMid)) continue;
     totalReconciled++;
     agg.observations++;
     const err = r.predictedMid - r.actualValue;
@@ -733,7 +735,7 @@ export function summarizeReconciledRows(rows: ReconciledPropRow[]): PlayerPropAc
     }
 
     // Walk factors. factors is JSON array of {label, delta}.
-    if (Array.isArray(r.factors)) {
+    if (Array.isArray(r.factors) && Number.isFinite(r.baseline)) {
       const actualDelta = r.actualValue - r.baseline;
       for (const f of r.factors) {
         if (
@@ -745,7 +747,7 @@ export function summarizeReconciledRows(rows: ReconciledPropRow[]): PlayerPropAc
           continue;
         }
         const ff = f as { label: string; delta: number };
-        if (Math.abs(ff.delta) < 0.3) continue; // skip rounding noise
+        if (!Number.isFinite(ff.delta) || Math.abs(ff.delta) < 0.3) continue;
         const cur = byFactor.get(ff.label) ?? {
           fires: 0,
           hits: 0,
@@ -822,7 +824,7 @@ function round(n: number, decimals: number): number {
 // 0 or negative.
 //
 // Bayesian shrinkage: with few reconciled fires, the raw ratio
-// (avgActualDelta / avgPredictedDelta) is wildly noisy. We shrink
+// of sign-aligned targets to absolute raw deltas is noisy. We shrink
 // toward the prior of "no correction" (scale = 1) until we have
 // enough samples to trust the data:
 //
@@ -931,6 +933,46 @@ const ARCHETYPE_KEY = (archetype: string, stat: string, label: string): string =
 const STAT_AWARE_KEY = (stat: string, label: string): string => `${stat}::${label}`;
 const FALLBACK_KEY = (label: string): string => `*::${label}`;
 
+// Dynamic labels and stat prefixes must resolve to the same key in
+// training and inference, including duplicate terms within one snapshot.
+function normalizeFactorLabel(label: string): string {
+  return label
+    .replace(/\s*\(\d+\s+(?:of|back|out|in)\s+[\d.]+\)/i, "")
+    .replace(/\s*\(game\s+\d+\s+back\)/i, "")
+    .replace(/^(Points|Rebounds|Assists|Threes)\s*·\s*/i, "")
+    .trim();
+}
+
+// Group terms before counting observations. A forecast can contain two
+// variants of one signal or two effects that cancel each other.
+function eligibleFactors(factors: unknown[]) {
+  const grouped = new Map<string, { applied: number; raw: number }>();
+  for (const f of factors) {
+    if (!f || typeof f !== "object") continue;
+    const { label, delta, rawDelta = delta } = f as Partial<PlayerPropPredictionInput["factors"][number]>;
+    if (typeof label !== "string" || delta == null || rawDelta == null ||
+        !Number.isFinite(delta) || !Number.isFinite(rawDelta)) continue;
+    const key = normalizeFactorLabel(label);
+    if (!key) continue;
+    const term = grouped.get(key) ?? { applied: 0, raw: 0 };
+    term.applied += delta;
+    term.raw += rawDelta;
+    grouped.set(key, term);
+  }
+  let totalMagnitude = 0;
+  for (const [key, term] of grouped) {
+    // Calibration scales are nonnegative. A zero or reversed input
+    // cannot support a ratio estimate for this observation.
+    if (!Number.isFinite(term.applied) || !Number.isFinite(term.raw) ||
+        Math.abs(term.applied) < 0.3 || Math.sign(term.raw) !== Math.sign(term.applied)) {
+      grouped.delete(key);
+    } else {
+      totalMagnitude += Math.abs(term.applied);
+    }
+  }
+  return { grouped, totalMagnitude };
+}
+
 // Pure aggregation function. Given reconciled rows, produces the
 // correction map. Aggregates at FOUR scopes simultaneously so the
 // projection-time resolver can pick the most-specific tier with
@@ -948,15 +990,8 @@ export function deriveFactorCorrections(
   rows: ReconciledPropRow[],
   asOfMs = Date.now(),
 ): FactorCorrections {
-  // Per-bucket tracking. `correctSigns` counts fires where the
-  // factor's predicted delta and the actual baseline-deviation pointed
-  // the SAME direction — used as a directional-correlation gate to
-  // suppress spurious calibration on factors that flip signs randomly
-  // even when avgActualDelta / avgPredictedDelta happens to look
-  // calibrated by chance. Without this gate, a factor with rawScale≈1
-  // but 50% directional accuracy is indistinguishable from a coin
-  // flip; we'd lock in the empirical 1.0 and treat the factor as
-  // healthy when it's actually noise.
+  // The directional gate counts observations where the raw factor
+  // and its allocated target agree on direction.
   // Recency weighting on the calibration aggregator. Rationale: a row
   // reconciled 60 days ago was anchored on a baseline that may reflect
   // a different performance regime than today (the same regime-mismatch
@@ -972,8 +1007,8 @@ export function deriveFactorCorrections(
   type Bucket = {
     fires: number;            // raw count — used for MIN_FIRES gate + display
     weightedFires: number;    // weighted count — used as effective sample size
-    predSum: number;          // weighted sum of predicted deltas
-    actSum: number;           // weighted sum of actual deltas
+    predSum: number;          // weighted sum of absolute raw deltas
+    actSum: number;           // weighted sum of sign-aligned targets
     correctSigns: number;     // weighted sum of same-sign indicators
   };
   const playerScoped = new Map<string, Bucket>();
@@ -987,7 +1022,10 @@ export function deriveFactorCorrections(
     // target. Only component factors receive calibration at inference.
     if (r.stat === "pra" || r.dnp || r.actualValue == null) continue;
     if (!Array.isArray(r.factors)) continue;
-    const actualDelta = r.actualValue - r.baseline;
+    if (!Number.isFinite(r.baseline) || !Number.isFinite(r.actualValue) ||
+        !Number.isFinite(r.predictedMid)) continue;
+    const residual = r.actualValue - r.predictedMid;
+    if (!Number.isFinite(residual)) continue;
     // Per-row recency weight. Use reconciledAt as the staleness anchor.
     // Fix 1.2 (May 2026 audit): formerly fell back to weight=1.0 on null
     // reconciledAt, which let any row that bypassed the upstream
@@ -1009,39 +1047,17 @@ export function deriveFactorCorrections(
     if (!Number.isFinite(age) || age < 0) continue;
     const days = age / 86_400_000;
     const wRow = Math.exp((-days * CAL_LN2) / CAL_HALF_LIFE_DAYS);
-    for (const f of r.factors) {
-      if (
-        !f ||
-        typeof f !== "object" ||
-        typeof (f as { label?: unknown }).label !== "string" ||
-        typeof (f as { delta?: unknown }).delta !== "number"
-      ) {
-        continue;
-      }
-      const ff = f as { label: string; delta: number };
-      if (Math.abs(ff.delta) < 0.3) continue;
-      // Calibration label normalization (May 2026 audit). Some
-      // factors emit DYNAMIC labels for transparency in the UI:
-      //   "Minutes cap (27 of 30)" / "Minutes lift (32 of 30)"
-      //   "Returning from injury (game 1 back)" / "(game 2 back)" / "(game 3 back)"
-      // Each unique numeric pair fragments the calibration buckets,
-      // making per-(player|archetype|stat, label) tier samples too
-      // small to ever clear MIN_FIRES. Strip the parenthetical
-      // numeric component for calibration purposes only — display
-      // labels remain intact in the prediction.factors JSON.
-      // Three-step normalization: (1) strip dynamic numeric tails,
-      // (2) strip "<stat> · " prefix carried by PRA sub-stat factors,
-      // (3) trim whitespace. Without (2), the May 2026 audit showed
-      // PRA-prefixed labels like "Points · Cooling off" never pooled
-      // samples with bare "Cooling off" — fragmenting calibration by
-      // ~3× and starving the corrections of statistical power.
-      const calibrationLabel = ff.label
-        .replace(/\s*\(\d+\s+(?:of|back|out|in)\s+[\d.]+\)/i, "")
-        .replace(/\s*\(game\s+\d+\s+back\)/i, "")
-        .replace(/^(Points|Rebounds|Assists|Threes)\s*·\s*/i, "")
-        .trim();
-      const sameSign =
-        (ff.delta > 0 && actualDelta > 0) || (ff.delta < 0 && actualDelta < 0);
+    const { grouped, totalMagnitude } = eligibleFactors(r.factors);
+    if (!(totalMagnitude > 0) || !Number.isFinite(totalMagnitude)) continue;
+    for (const [calibrationLabel, { applied, raw }] of grouped) {
+      // Allocate one signed miss across eligible contributors. The frozen
+      // midpoint also includes adjustments absent from the factor list.
+      // An exact forecast keeps each contribution, even with mixed signs.
+      const target = applied + (Math.abs(applied) / totalMagnitude) * residual;
+      if (!Number.isFinite(target)) continue;
+      // Align before pooling so positive and negative occurrences of one
+      // label reinforce the same scale instead of canceling in the mean.
+      const alignedTarget = Math.sign(raw) * target;
       const bump = (m: Map<string, Bucket>, key: string) => {
         const cur = m.get(key) ?? {
           fires: 0,
@@ -1052,9 +1068,9 @@ export function deriveFactorCorrections(
         };
         cur.fires++;
         cur.weightedFires += wRow;
-        cur.predSum += ff.delta * wRow;
-        cur.actSum += actualDelta * wRow;
-        if (sameSign) cur.correctSigns += wRow;
+        cur.predSum += Math.abs(raw) * wRow;
+        cur.actSum += alignedTarget * wRow;
+        if (alignedTarget > 0) cur.correctSigns += wRow;
         m.set(key, cur);
       };
       if (r.playerId) bump(playerScoped, PLAYER_KEY(r.playerId, r.stat, calibrationLabel));
@@ -1081,7 +1097,7 @@ export function deriveFactorCorrections(
     // user-facing detail still reads "47 picks" not "12.6 picks".
     const wf = Math.max(0.001, v.weightedFires);
     const avgPred = v.predSum / wf;
-    if (Math.abs(avgPred) < 0.05) {
+    if (avgPred < 0.05 || !Number.isFinite(avgPred) || !Number.isFinite(v.actSum)) {
       out[key] = { scale: 1, samples: v.fires, rawScale: null, hitRate: null };
       return;
     }
@@ -1167,20 +1183,7 @@ export function resolveCorrection(
     return { scale: 0, samples: 0, rawScale: null, hitRate: null };
   }
   if (!corrections) return null;
-  // Mirror of the calibration-aggregation normalization: dynamic-label
-  // factors ("Minutes cap (27 of 30)", "Returning from injury (game 1
-  // back)") are persisted under their dynamic display label but
-  // CALIBRATED under a normalized label. Look up under the normalized
-  // form so emitted dynamic labels find their calibrated scale.
-  // Mirror of the three-step normalization in deriveFactorCorrections:
-  // dynamic numeric tails + "<stat> · " sub-stat prefix + trim.
-  // Resolution must use the SAME normalization as aggregation or
-  // emitted labels won't find their calibrated scales.
-  const normalizedLabel = label
-    .replace(/\s*\(\d+\s+(?:of|back|out|in)\s+[\d.]+\)/i, "")
-    .replace(/\s*\(game\s+\d+\s+back\)/i, "")
-    .replace(/^(Points|Rebounds|Assists|Threes)\s*·\s*/i, "")
-    .trim();
+  const normalizedLabel = normalizeFactorLabel(label);
   // Tier 1: per-player
   if (playerId) {
     const pk = PLAYER_KEY(playerId, stat, normalizedLabel);

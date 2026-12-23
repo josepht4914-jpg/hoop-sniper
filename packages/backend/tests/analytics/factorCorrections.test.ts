@@ -189,6 +189,7 @@ describe("deriveFactorCorrections", () => {
     const rows = Array.from({ length: 200 }, () =>
       row({
         baseline: 18,
+        predictedMid: 19, // baseline plus the one recorded +1 signal
         actualValue: 23,
         factors: [{ label: "Minutes lift", delta: 1 }],
       }),
