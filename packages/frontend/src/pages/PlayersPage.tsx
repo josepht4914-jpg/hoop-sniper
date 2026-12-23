@@ -1,4 +1,6 @@
-import { useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
+import { useBoardFeed } from "../hooks/useBoardFeed";
+import { FeedFailure } from "../components/FeedFailure";
 import { Link } from "react-router-dom";
 import { fetchPlayers, Player } from "../api";
 import { nbaHeadshotUrl } from "../components/PlayerAvatar";
@@ -6,65 +8,24 @@ import { teamColor } from "../lib/teamColors";
 import { DocumentHead } from "../components/DocumentHead";
 
 export function PlayersPage() {
-  const [players, setPlayers] = useState<Player[]>([]);
   const [page, setPage] = useState(1);
-  const [totalPages, setTotalPages] = useState(1);
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  // Debounce the search — fetching on every keystroke makes the UI
-  // flicker and stresses the API. 250ms is fast enough that typing
-  // feels live without firing a request per character.
   useEffect(() => {
-    const handle = setTimeout(() => setDebouncedSearch(search), 250);
+    if (search === debouncedSearch) return;
+    const handle = setTimeout(() => {
+      // Batch both changes to avoid requesting page N of a new query.
+      setPage(1);
+      setDebouncedSearch(search);
+    }, 200);
     return () => clearTimeout(handle);
-  }, [search]);
+  }, [search, debouncedSearch]);
 
-  useEffect(() => {
-    setLoading(true);
-    setError(null);
-    // Fix (May 2026 review): cancel-flag prevents a previous fetch from
-    // overwriting state when the user types fast enough that a stale
-    // response resolves AFTER a fresher one. Without this, a 500ms
-    // request for "Lebr" can land on the page when the input has
-    // already moved on to "Lebron".
-    let cancelled = false;
-    // Pull a generous page size so the photo grid feels full. 102
-    // is divisible by 6 (the most common column count at our default
-    // breakpoint) so the bottom row tiles out evenly instead of
-    // ending in two stragglers. Drops to 102/4=multi-row neat on
-    // narrower screens too.
-    fetchPlayers(page, debouncedSearch || undefined, 102)
-      .then((res) => {
-        if (cancelled) return;
-        setPlayers(res.data);
-        setTotalPages(res.pagination.totalPages);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        console.error(err);
-        setError(
-          err instanceof Error
-            ? err.message
-            : "Couldn't load players. Try again in a moment.",
-        );
-      })
-      .finally(() => {
-        if (cancelled) return;
-        setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [page, debouncedSearch]);
-
-  // Reset to page 1 when the search term changes so the user isn't
-  // stranded on page 5 of stale results after a new query.
-  useEffect(() => {
-    setPage(1);
-  }, [debouncedSearch]);
+  const feed = useBoardFeed(useCallback(
+    () => fetchPlayers(page, debouncedSearch || undefined, 102), [page, debouncedSearch],
+  ));
+  const players = feed.value?.data ?? [];
+  const totalPages = feed.value?.pagination.totalPages ?? 1;
 
   return (
     <div>
@@ -101,13 +62,9 @@ export function PlayersPage() {
         <SearchInput value={search} onChange={setSearch} />
       </div>
 
-      {error && (
-        <div className="lfg-error-banner" role="alert" style={{ marginBottom: "1rem" }}>
-          {error}
-        </div>
-      )}
-
-      {loading ? (
+      {feed.status === "unavailable" ? (
+        <FeedFailure label="players" retry={feed.retry} />
+      ) : feed.status === "loading" ? (
         <SkeletonGrid />
       ) : players.length === 0 ? (
         <EmptyState query={debouncedSearch} />

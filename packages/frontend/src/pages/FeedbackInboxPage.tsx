@@ -9,7 +9,7 @@
 //   All       — everything
 
 import { useEffect, useState } from "react";
-import { getAdminToken } from "../api";
+import { apiTimeout, getAdminToken } from "../api";
 import { DocumentHead } from "../components/DocumentHead";
 
 interface FeedbackRow {
@@ -48,8 +48,9 @@ export function FeedbackInboxPage() {
     try {
       const res = await fetch(
         `${import.meta.env.VITE_API_URL ?? ""}/api/feedback?resolved=${filter}&limit=100`,
-        { headers: { "x-admin-token": getAdminToken() ?? "" } },
+        { headers: { "x-admin-token": getAdminToken() ?? "" }, signal: apiTimeout(12_000) },
       );
+      if (res.status >= 500) throw new Error("Inbox temporarily unavailable.");
       if (!res.ok) {
         const body = (await res.json().catch(() => ({}))) as { error?: string };
         throw new Error(body.error ?? `HTTP ${res.status}`);
@@ -76,6 +77,7 @@ export function FeedbackInboxPage() {
         `${import.meta.env.VITE_API_URL ?? ""}/api/feedback/${id}/resolve`,
         {
           method: "POST",
+          signal: apiTimeout(12_000),
           headers: {
             "x-admin-token": getAdminToken() ?? "",
             "Content-Type": "application/json",

@@ -1,26 +1,8 @@
-// Bettor-first dashboard. The old version led with ELO ratings and
-// "hottest team" flair which is NBA-fan content, not bettor content.
-// What a bettor lands here for is: "what should I bet tonight, and
-// is this model worth my money." So:
-//
-//   1) Hero strip with model accuracy (proof) + tonight's slate count
-//   2) Today's Best Bets (top 3-5 player props with edge)
-//   3) Tonight's Slate (compact game list with click-thru to matchup)
-//   4) Quick-jump rail (Players · Matchups · Best Bets full list)
-//
-// We do NOT show ELO rankings, hot/cold movers, or top-of-the-ladder
-// trivia. Those live on the dedicated /elo page for users who want
-// them. Dashboard is for the bet-making job, not the fan-engagement
-// job.
-
-import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import {
-  BestBet,
-  UpcomingGame,
-  fetchBestBets,
-  fetchUpcomingGames,
-} from "../api";
+import { BestBet, UpcomingGame, fetchBestBets } from "../api";
+import { useBoardFeed, fetchBoardGames } from "../hooks/useBoardFeed";
+import { ScoreboardFallback } from "../components/ScoreboardFallback";
+import { FeedFailure } from "../components/FeedFailure";
 import { readableTeamColor } from "../lib/teamColors";
 import { useTheme } from "../hooks/useTheme";
 import { TeamLogo } from "../components/TeamLogo";
@@ -35,56 +17,13 @@ const STAT_LABEL: Record<string, string> = {
 };
 
 export function DashboardPage() {
-  const [picks, setPicks] = useState<BestBet[]>([]);
-  const [upcoming, setUpcoming] = useState<UpcomingGame[]>([]);
-  // setLoading still drives the silent auto-fetch effect; the `loading`
-  // state value isn't read anywhere now that the Refresh button is gone.
-  // Keep the setter wired so re-introducing a button later doesn't
-  // require re-threading state.
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const [loading, setLoading] = useState(true);
-  void loading;
-  const [hasLoaded, setHasLoaded] = useState(false);
-  const [msg, setMsg] = useState<string | null>(null);
+  const props = useBoardFeed(fetchBestBets);
+  const schedule = useBoardFeed(fetchBoardGames);
+  const picks = props.value?.data ?? [];
+  const upcoming = schedule.value?.data ?? [];
   const { theme } = useTheme();
-
-  async function refresh() {
-    setLoading(true);
-    setMsg(null);
-    try {
-      // Each .catch falls back to an empty payload so a single
-      // endpoint failure (cold backend, network hiccup, partial
-      // outage) doesn't poison the whole dashboard with a red
-      // banner. The user sees what worked + a quiet log message
-      // about what didn't, instead of a "Failed to load" wall.
-      const [b, u] = await Promise.all([
-        fetchBestBets().catch((err) => {
-          // eslint-disable-next-line no-console
-          console.warn("[dashboard] best-bets failed:", err);
-          return { data: [] as BestBet[] };
-        }),
-        fetchUpcomingGames(15).catch((err) => {
-          // eslint-disable-next-line no-console
-          console.warn("[dashboard] upcoming failed:", err);
-          return { data: [] };
-        }),
-      ]);
-      setPicks(b.data ?? []);
-      setUpcoming(u.data ?? []);
-    } catch (err) {
-      setMsg(`Failed to load: ${(err as Error).message}`);
-    } finally {
-      setLoading(false);
-      setHasLoaded(true);
-    }
-  }
-
-  useEffect(() => {
-    refresh();
-  }, []);
-
-  const tonightCount = upcoming.filter((g) => !g.isFinal).length;
   const finalCount = upcoming.filter((g) => g.isFinal).length;
+
   // Top 4 picks, prioritized by strength tier then edge magnitude.
   const heroPicks = [...picks]
     .sort((a, b) => {
@@ -99,67 +38,52 @@ export function DashboardPage() {
   return (
     <div className="dash">
       <DocumentHead
-        title="Tonight's Best Bets"
-        description="Today's top NBA player prop edges from the Hoop Sniper model."
+        title="NBA game board"
+        description="Check NBA scores, tip times and player projections."
         canonical="/dashboard"
       />
 
-      {/* ─── Hero ─────────────────────────────────────────────── */}
       <header className="dash-hero">
         <div className="dash-hero-content">
-          <span className="dash-hero-eyebrow">Tonight</span>
-          <h1 className="dash-hero-title">
-            {!hasLoaded
-              ? "Loading tonight's edges…"
-              : heroPicks.length > 0
-                ? `${heroPicks.length} ${heroPicks.length === 1 ? "edge" : "edges"} worth betting`
-                : tonightCount > 0
-                  ? "No edges clear quality gates yet"
-                  : "No games tonight"}
-          </h1>
-          <p className="dash-hero-sub">
-            {tonightCount > 0
-              ? `${tonightCount} ${tonightCount === 1 ? "game" : "games"} on tonight's slate · ${finalCount} already final`
-              : "Off-night. New picks arrive ~2 hours before tomorrow's first tip."}
+          <span className="dash-hero-eyebrow">
+            {new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })}
+          </span>
+          <h1 className="dash-hero-title">NBA game board</h1>
+          <p className="dash-hero-sub" role="status">
+            {schedule.status === "loading"
+              ? "Checking the schedule…"
+              : schedule.status === "unavailable"
+                ? "Schedule temporarily unavailable"
+                : upcoming.length === 0
+                  ? "No games listed in the current schedule."
+                  : `${upcoming.length} ${upcoming.length === 1 ? "game" : "games"} · ${finalCount} final · Times shown in your time zone`}
           </p>
         </div>
-        {/* May 2026: removed Refresh button. Dashboard auto-revalidates
-            via the client-side stale-while-revalidate cache (api.ts).
-            Manual refresh added no value — the data the user sees is
-            already at most ~60s stale, and a force-refresh post-tipoff
-            risks blanking captured book lines on player props. */}
       </header>
-
-      {/* Model accuracy strip removed (May 2026) — the user asked us to
-          keep diagnostic numbers off the regular Dashboard. The full
-          calibration breakdown (Self-calibration active, base correction,
-          context slopes, per-feature MAE) lives on /admin via the
-          ModelAccuracyPanel import there. */}
-
-      {msg && (
-        <div className="dash-error" role="alert">
-          {msg}
-        </div>
-      )}
 
       {/* ─── Best Bets — the main event ───────────────────────── */}
       <section className="dash-section">
         <div className="dash-section-head">
-          <h2>Tonight&apos;s Best Bets</h2>
+          <h2>Player props</h2>
           <Link to="/best-bets" className="dash-section-link">
             See all picks →
           </Link>
         </div>
-        {!hasLoaded ? (
-          <div className="dash-pick-grid">
-            {[0, 1, 2, 3].map((i) => (
-              <PickSkeleton key={i} />
-            ))}
-          </div>
+        {props.status === "unavailable" ? (
+          <FeedFailure label="player props" retry={props.retry} />
+        ) : props.status === "loading" ? (
+          <>
+            {props.delayed && <p role="status">Still checking player projections against available lines…</p>}
+            <div className="dash-pick-grid">
+              {[0, 1, 2, 3].map((i) => (
+                <PickSkeleton key={i} />
+              ))}
+            </div>
+          </>
         ) : heroPicks.length === 0 ? (
           <EmptyState
-            title="No edges qualify tonight"
-            body="The model hasn't found a pick that clears its quality gates. We'd rather show nothing than push a marginal call. Check back tomorrow."
+            title="No player props listed"
+            body="When a projection qualifies, you’ll see the player, the line and the model estimate here."
           />
         ) : (
           <div className="dash-pick-grid">
@@ -173,12 +97,14 @@ export function DashboardPage() {
       {/* ─── Tonight's Slate ──────────────────────────────────── */}
       <section className="dash-section">
         <div className="dash-section-head">
-          <h2>Tonight&apos;s Slate</h2>
+          <h2>Games</h2>
           <Link to="/upcoming" className="dash-section-link">
             View all games →
           </Link>
         </div>
-        {!hasLoaded ? (
+        {schedule.status === "unavailable" || (schedule.status === "loading" && schedule.delayed) ? (
+          <ScoreboardFallback retry={schedule.status === "unavailable" ? schedule.retry : undefined} />
+        ) : schedule.status === "loading" ? (
           <div className="dash-game-list">
             {[0, 1, 2].map((i) => (
               <GameRowSkeleton key={i} />
@@ -186,8 +112,8 @@ export function DashboardPage() {
           </div>
         ) : upcoming.length === 0 ? (
           <EmptyState
-            title="No games scheduled"
-            body="Off-day. The next game appears here as soon as it's posted."
+            title="No games listed"
+            body="The schedule feed returned no matchups. Check back for the next slate."
           />
         ) : (
           <div className="dash-game-list">
@@ -206,21 +132,21 @@ export function DashboardPage() {
               <QuickIconBoard />
             </span>
             <span className="dash-quick-title">Full picks board</span>
-            <span className="dash-quick-sub">All qualifying edges, ranked</span>
+            <span className="dash-quick-sub">Browse game lines and player props</span>
           </Link>
           <Link to="/players" className="dash-quick-card">
             <span className="dash-quick-icon" aria-hidden>
               <QuickIconSearch />
             </span>
             <span className="dash-quick-title">Player search</span>
-            <span className="dash-quick-sub">Look up any player&apos;s projection</span>
+            <span className="dash-quick-sub">Check recent box scores</span>
           </Link>
           <Link to="/matchups" className="dash-quick-card">
             <span className="dash-quick-icon" aria-hidden>
               <QuickIconMatchup />
             </span>
             <span className="dash-quick-title">Matchup explorer</span>
-            <span className="dash-quick-sub">Player vs defender deep-dive</span>
+            <span className="dash-quick-sub">Compare a player and defender</span>
           </Link>
         </div>
       </section>
@@ -355,6 +281,9 @@ function PickCard({ pick, theme }: { pick: BestBet; theme: "light" | "dark" }) {
           {pick.modelMid != null ? pick.modelMid.toFixed(1) : "—"}
         </span>
       </div>
+      {!pick.sharpAgreement && !(pick.expertAgree > 0) && (
+        <span className="dash-pick-team" title="No confirming line movement or expert pick">Model-only</span>
+      )}
       {pick.expertAgree + pick.expertDisagree > 0 ? (
         <div className="dash-pick-experts">
           <span className="dash-pick-expert-pos">
@@ -390,7 +319,8 @@ function PickSkeleton() {
 }
 
 function GameRow({ g, theme }: { g: UpcomingGame; theme: "light" | "dark" }) {
-  const time = new Date(g.date).toLocaleTimeString("en-US", {
+  const tip = new Date(g.date);
+  const time = tip.toLocaleTimeString("en-US", {
     hour: "numeric",
     minute: "2-digit",
   });
@@ -399,6 +329,9 @@ function GameRow({ g, theme }: { g: UpcomingGame; theme: "light" | "dark" }) {
   return (
     <Link to={`/games/${g.id}`} className="dash-game-row">
       <span className="dash-game-time">
+        <time dateTime={g.date}>
+          {tip.toLocaleDateString("en-US", { month: "short", day: "numeric" })}
+        </time>
         {g.isFinal ? <span className="dash-game-final">FINAL</span> : time}
       </span>
       <span className="dash-game-team">

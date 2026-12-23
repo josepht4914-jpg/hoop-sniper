@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { getAdminToken, setAdminToken } from "../api";
+import { apiTimeout, getAdminToken, setAdminToken } from "../api";
 import { notifyAdminTokenChanged } from "../hooks/useIsAdmin";
 import { DocumentHead } from "../components/DocumentHead";
 // Self-calibration / drift panel. Previously rendered on the public
@@ -133,19 +133,16 @@ export function AdminPage() {
     try {
       const res = await fetch(`${API_BASE}/api/admin/results?days=${windowDays}`, {
         headers: { "x-admin-token": authToken },
+        signal: apiTimeout(12_000),
       });
       if (res.status === 401 || res.status === 503) {
-        let backendDetail = "";
-        try {
-          const body = (await res.json()) as { error?: string; message?: string };
-          backendDetail = body.message ?? body.error ?? "";
-        } catch {
-          /* non-JSON body, fall through */
-        }
+        const body = await res.json().catch(() => null);
         setError(
           res.status === 401
-            ? `Token rejected by the server${backendDetail ? ` (${backendDetail})` : ""}. Clear it and paste the current ADMIN_TOKEN.`
-            : `Admin console disabled on the server${backendDetail ? ` (${backendDetail})` : ""}.`,
+            ? "Token rejected by the server. Clear it and paste the current ADMIN_TOKEN."
+            : body?.error === "admin disabled"
+              ? "Admin console disabled on the server. Set ADMIN_TOKEN to enable it."
+              : "Results are temporarily unavailable. Please try again.",
         );
         return;
       }
@@ -179,6 +176,8 @@ export function AdminPage() {
         },
         body: JSON.stringify({ days }),
       });
+      if (!res.ok) throw new Error(res.status === 401 || res.status === 403
+        ? "Operator access denied." : "Refresh unavailable. Please try again shortly.");
       const json = (await res.json()) as { data: { rowsWritten: number; errors: string[] } };
       setRefreshMsg(
         `Wrote ${json.data.rowsWritten} player rows.${
@@ -210,6 +209,8 @@ export function AdminPage() {
         },
         body: JSON.stringify({}),
       });
+      if (!res.ok) throw new Error(res.status === 401 || res.status === 403
+        ? "Operator access denied." : "Refresh unavailable. Please try again shortly.");
       const json = (await res.json()) as {
         data: Array<{ gameId: string; picksWritten: number; errors: string[] }>;
       };
@@ -1178,7 +1179,7 @@ function LineSourceHealth() {
     (async () => {
       try {
         const upRes = await fetch(`${API_BASE}/api/games/upcoming`, {
-          credentials: "include",
+          signal: apiTimeout(12_000),
         });
         if (!upRes.ok) throw new Error(`upcoming: ${upRes.status}`);
         const upcoming = (await upRes.json()) as {
@@ -1219,10 +1220,12 @@ function LineSourceHealth() {
             message: "Provider currently blocking server. Other sources still cover the slate; retry hourly.",
           },
         };
-        let totalGames = 0;
-        for (const g of sample) {
-          totalGames++;
-          const linesRes = await fetch(`${API_BASE}/api/games/${g.id}/lines`);
+        const totalGames = sample.length;
+        const probes = await Promise.all(sample.map(g =>
+          fetch(`${API_BASE}/api/games/${g.id}/lines`, { signal: apiTimeout(25_000) }),
+        ));
+        if (cancelled) return;
+        for (const linesRes of probes) {
           if (!linesRes.ok) {
             // A failed probe is itself a degraded signal — the old code
             // silently skipped these, so auth/network failures could
@@ -1380,6 +1383,7 @@ function SubscribersPanel() {
     let cancelled = false;
     fetch(`${API_BASE}/api/admin/subscribers`, {
       headers: { "x-admin-token": token },
+      signal: apiTimeout(12_000),
     })
       .then((r) => {
         if (!r.ok) throw new Error(`Status ${r.status}`);

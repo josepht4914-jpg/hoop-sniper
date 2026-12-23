@@ -1,23 +1,16 @@
-import { useEffect, useState } from "react";
+import { useBoardFeed } from "../hooks/useBoardFeed";
+import { FeedFailure } from "../components/FeedFailure";
 import { Link } from "react-router-dom";
-import { EloRow, fetchElo } from "../api";
+import { fetchElo } from "../api";
 import { readableTeamColor } from "../lib/teamColors";
 import { useTheme } from "../hooks/useTheme";
 import { TeamLogo } from "../components/TeamLogo";
 import { DocumentHead } from "../components/DocumentHead";
 
 export function EloPage() {
-  const [rows, setRows] = useState<EloRow[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [err, setErr] = useState<string | null>(null);
+  const feed = useBoardFeed(fetchElo);
+  const rows = feed.value?.data ?? [];
   const { theme } = useTheme();
-
-  useEffect(() => {
-    fetchElo()
-      .then((r) => setRows(r.data))
-      .catch((e) => setErr((e as Error).message))
-      .finally(() => setLoading(false));
-  }, []);
 
   return (
     <div style={{ width: "100%", display: "flex", flexDirection: "column", gap: 20 }}>
@@ -42,9 +35,9 @@ export function EloPage() {
         </p>
       </header>
 
-      {loading && <EloTableSkeleton />}
-      {err && <div className="lfg-error-banner" role="alert">{err}</div>}
-      {!loading && !err && rows.length === 0 && (
+      {feed.status === "loading" && <EloTableSkeleton />}
+      {feed.status === "unavailable" && <FeedFailure label="team ratings" retry={feed.retry} />}
+      {feed.status === "ready" && rows.length === 0 && (
         <div className="lfg-empty">
           <div className="lfg-empty-title">No ELO ratings yet.</div>
           <div>Once tonight&apos;s game data is ingested, the ladder will populate automatically.</div>

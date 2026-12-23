@@ -2,6 +2,10 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "rewrites": [
     {
+      "source": "/scores/nba",
+      "destination": "/api/scoreboard"
+    },
+    {
       "source": "/sitemap.xml",
       "destination": "https://propedge-api-k9p03.azurewebsites.net/sitemap.xml"
     },
@@ -14,7 +18,7 @@
       "destination": "https://propedge-api-k9p03.azurewebsites.net/feed.xml"
     },
     {
-      "source": "/((?!assets/|favicon\\.|robots\\.txt|sitemap\\.xml|feed\\.xml).*)",
+      "source": "/((?!api/|scores/|assets/|favicon\\.|robots\\.txt|sitemap\\.xml|feed\\.xml).*)",
       "destination": "/index.html"
     }
   ],

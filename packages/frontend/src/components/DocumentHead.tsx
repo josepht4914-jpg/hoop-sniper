@@ -12,7 +12,7 @@ import { useEffect } from "react";
 
 const BRAND_SUFFIX = "Hoop Sniper";
 const DEFAULT_DESCRIPTION =
-  "Hoop Sniper models tonight's NBA slate — ELO ratings, projected player props, and best-bet picks confirmed by sharp money and expert consensus.";
+  "Explore NBA game schedules, player projections, box scores, matchup histories and team Elo ratings.";
 
 interface DocumentHeadProps {
   title: string;

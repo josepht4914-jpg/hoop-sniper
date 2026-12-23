@@ -1,15 +1,6 @@
-// Best Bets — curated list of tonight's strongest picks. Quality-over-
-// quantity: server-side filters to picks where the model edge clears
-// the strong-strength threshold AND at least one independent
-// confirmation (sharp line movement OR ≥2 expert sources) supports
-// the model's read. Picks where the market or experts fade the model
-// are excluded entirely.
-//
-// If the slate is thin — every pick is a coin-flip, or experts haven't
-// been refreshed yet — the page intentionally shows fewer cards. Empty
-// is a feature: it means tonight isn't a night to be reaching for
-// volume.
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { useBoardFeed } from "../hooks/useBoardFeed";
+import { FeedFailure } from "../components/FeedFailure";
 import { Link } from "react-router-dom";
 import {
   BestBet,
@@ -29,37 +20,14 @@ import { ShareButton } from "../components/ShareButton";
 import { STAT_UNIT, tierStyles } from "../lib/betDisplay";
 
 export function BestBetsPage(): JSX.Element {
-  const [bets, setBets] = useState<BestBet[] | null>(null);
-  const [gameBets, setGameBets] = useState<BestGameBet[] | null>(null);
-  const [totalQualifying, setTotalQualifying] = useState<number | null>(null);
-  const [totalQualifyingGames, setTotalQualifyingGames] = useState<number | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    setErr(null);
-    fetchBestBets()
-      .then((r) => {
-        if (cancelled) return;
-        setBets(r.data);
-        setGameBets(r.gameBets);
-        setTotalQualifying(r.totalQualifying);
-        setTotalQualifyingGames(r.totalQualifyingGames);
-      })
-      .catch((e) => {
-        if (cancelled) return;
-        setErr((e as Error).message);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  const feed = useBoardFeed(fetchBestBets);
+  const { data: bets, gameBets, totalQualifying, totalQualifyingGames } = feed.value ?? {};
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
       <DocumentHead
         title="Today's Best NBA Bets"
-        description="Curated NBA player props, totals, and spreads where the Hoop Sniper model has a clear edge and sharp money or expert consensus agrees."
+        description="Compare NBA player projections, totals and spreads with posted lines."
         canonical="/best-bets"
       />
 
@@ -76,9 +44,8 @@ export function BestBetsPage(): JSX.Element {
           <div className="lfg-page-eyebrow">Curated picks</div>
           <h1 className="lfg-page-title">Today&apos;s Best Bets</h1>
           <p className="lfg-page-lead">
-            Curated to picks where the model has a strong edge AND at least one
-            independent source (sharp line movement or expert articles) agrees.
-            Books at +EV alone don&apos;t make the list. Quality over quantity.
+            Compare posted lines with the model’s estimates. Open a player
+            prop to see which factors shaped the projection.
           </p>
         </div>
         {bets && bets.length > 0 && (
@@ -94,22 +61,15 @@ export function BestBetsPage(): JSX.Element {
         )}
       </header>
 
-      {err && (
-        <div className="lfg-error-banner" role="alert">
-          Couldn&apos;t load best bets: {err}
-        </div>
+      {feed.status === "unavailable" && <FeedFailure label="picks" retry={feed.retry} />}
+      {feed.status === "loading" && feed.delayed && (
+        <p role="status">Still comparing player projections with posted lines…</p>
       )}
-
-      {!bets && !err && <BetsLoadingSkeleton />}
+      {feed.status === "loading" && <BetsLoadingSkeleton />}
 
       {bets && bets.length === 0 && (
         <div className="lfg-empty">
-          <div className="lfg-empty-title">No qualifying bets tonight.</div>
-          <div>
-            The model has edges, but no independent sources are confirming
-            them yet. Either the slate genuinely has nothing standout, or
-            the expert-pick refresh hasn&apos;t run yet for tonight&apos;s games.
-          </div>
+          <div className="lfg-empty-title">No player props listed yet.</div>
         </div>
       )}
 
@@ -520,11 +480,11 @@ function BestBetCard({ bet, rank }: { bet: BestBet; rank: number }): JSX.Element
                 }
               />
             )}
-            {bet.expertAgree === 0 && bet.expertDisagree === 0 && (
+            {!bet.sharpAgreement && !(bet.expertAgree > 0) && (
               <SignalChip
                 label="model-only"
                 tone="info"
-                title="No expert coverage scraped for this slate yet. Pick is on the model's edge alone."
+                title="No confirming line movement or expert pick."
               />
             )}
             {bet.expertDisagree > 0 && (

@@ -1,4 +1,6 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { useBoardFeed } from "../hooks/useBoardFeed";
+import { FeedFailure } from "../components/FeedFailure";
 import { useParams, Link } from "react-router-dom";
 import {
   fetchPlayer,
@@ -8,9 +10,6 @@ import {
   fetchPlayerGameShots,
   triggerPlayerGameShotsFetch,
   PlayerDetail,
-  ShotBin,
-  ZoneBin,
-  OnOffData,
   PlayerRecentGame,
   PlayerWindowSummary,
   RawShot,
@@ -46,12 +45,14 @@ const WINDOW_OPTIONS: { value: number; label: string }[] = [
 
 export function PlayerPage() {
   const { id } = useParams<{ id: string }>();
-  const [player, setPlayer] = useState<PlayerDetail | null>(null);
-  const [shotBins, setShotBins] = useState<ShotBin[]>([]);
-  const [zoneBins, setZoneBins] = useState<ZoneBin[]>([]);
-  const [onOff, setOnOff] = useState<OnOffData | null>(null);
-  const [recentGames, setRecentGames] = useState<PlayerRecentGame[]>([]);
-  const [windowSummary, setWindowSummary] = useState<PlayerWindowSummary | null>(null);
+  return id ? <PlayerProfile key={id} id={id} /> : <Link to="/players">Browse players</Link>;
+}
+
+function PlayerProfile({ id }: { id: string }) {
+  // Reveal the profile as soon as it arrives. Charts, logs and on/off
+  // figures are independent and should never block the player's name.
+  const profile = useBoardFeed(useCallback(() => fetchPlayer(id), [id]));
+  const player = profile.value?.data;
   // Two independent pieces of state:
   //   `windowSize` — controls the AVERAGING WINDOW for the Hero
   //   summary card (FG%, 3P%, PPG over last N games). Selectable via
@@ -62,10 +63,6 @@ export function PlayerPage() {
   // also paging through individual games.
   const [windowSize, setWindowSize] = useState(15);
   const [page, setPage] = useState(0);
-  const [paginationMeta, setPaginationMeta] = useState<{
-    total: number;
-    hasMore: boolean;
-  } | null>(null);
   const [chartMode, setChartMode] = useState<"hex" | "zone">("hex");
   // When the user clicks a row in the recent-games table, the chart
   // switches into isolated mode for that single game. selectedGameId
@@ -76,84 +73,21 @@ export function PlayerPage() {
   const [isolatedShots, setIsolatedShots] = useState<RawShot[] | null>(null);
   const [isolatedTitle, setIsolatedTitle] = useState<string | null>(null);
   const [isolatedLoading, setIsolatedLoading] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [recentLoading, setRecentLoading] = useState(false);
-
-  useEffect(() => {
-    if (!id) return;
-    setLoading(true);
-
-    const loadPlayer = fetchPlayer(id)
-      .then((res) => setPlayer(res.data))
-      .catch((err) => console.warn("[player-page] player:", err));
-
-    const loadHex = fetchShotChart(id, "hex")
-      .then((res) => { if (res.data.mode === "hex") setShotBins(res.data.bins); })
-      .catch((err) => console.warn("[player-page] hex chart:", err));
-
-    const loadZones = fetchShotChart(id, "zone")
-      .then((res) => { if (res.data.mode === "zone") setZoneBins(res.data.zones); })
-      .catch((err) => console.warn("[player-page] zone chart:", err));
-
-    const loadOnOff = fetchOnOff(id)
-      .then((res) => setOnOff(res.data))
-      .catch((err) => console.warn("[player-page] on/off:", err));
-
-    Promise.allSettled([loadPlayer, loadHex, loadZones, loadOnOff])
-      .finally(() => setLoading(false));
-  }, [id]);
-
-  // SUMMARY fetch: re-fires whenever windowSize changes (user
-  // clicks 5/10/15/Season/All etc). Pulls last-N games and reads
-  // ONLY the summary block — ignores the games array (the table
-  // gets its own paginated fetch below).
-  useEffect(() => {
-    if (!id) return;
-    fetchPlayerRecentGames(id, windowSize, 0)
-      .then((res) => setWindowSummary(res.data.summary))
-      .catch((err) => console.warn("[player-page] player summary:", err));
-  }, [id, windowSize]);
-
-  // GAMES TABLE fetch: re-fires whenever page changes (user clicks
-  // Prev/Next). Pulls 20 rows starting at the page offset and reads
-  // ONLY the games array — ignores the summary (Hero owns that).
-  useEffect(() => {
-    if (!id) return;
-    setRecentLoading(true);
-    fetchPlayerRecentGames(id, RECENT_GAMES_PAGE_SIZE, page * RECENT_GAMES_PAGE_SIZE)
-      .then((res) => {
-        setRecentGames(res.data.games);
-        setPaginationMeta(
-          res.data.pagination
-            ? {
-                total: res.data.pagination.total,
-                hasMore: res.data.pagination.hasMore,
-              }
-            : null,
-        );
-      })
-      .catch((err) => console.warn("[player-page] recent games:", err))
-      .finally(() => setRecentLoading(false));
-  }, [id, page]);
-
-  // Reset to page 0 when the player changes — otherwise switching
-  // from a player with 80 games (deep paging available) to one with
-  // 15 games could land you on a beyond-the-end blank page.
-  useEffect(() => {
-    setPage(0);
-  }, [id]);
-
-  // Per-game isolation: when the user picks a game row, fetch that
-  // game's raw shots and flip the chart into isolated mode. Clearing
-  // the selection (clicking the same row again or the "Season" pill)
-  // resets to the aggregated season view. Switching players or
-  // window resets too — those changes invalidate the isolation
-  // anchor.
-  useEffect(() => {
-    setSelectedGameId(null);
-    setIsolatedShots(null);
-    setIsolatedTitle(null);
-  }, [id]);
+  const summary = useBoardFeed(useCallback(
+    () => fetchPlayerRecentGames(id, windowSize, 0), [id, windowSize],
+  ));
+  const table = useBoardFeed(useCallback(
+    () => fetchPlayerRecentGames(id, RECENT_GAMES_PAGE_SIZE, page * RECENT_GAMES_PAGE_SIZE), [id, page],
+  ));
+  const chart = useBoardFeed(useCallback(() => fetchShotChart(id, chartMode), [id, chartMode]));
+  const impact = useBoardFeed(useCallback(() => fetchOnOff(id), [id]));
+  const onOff = impact.value?.data;
+  const recentGames = table.value?.data.games ?? [];
+  const paginationMeta = table.value?.data.pagination;
+  const recentLoading = table.status === "loading";
+  const windowSummary = summary.value?.data.summary ?? null;
+  const shotBins = chart.value?.data.mode === "hex" ? chart.value.data.bins : [];
+  const zoneBins = chart.value?.data.mode === "zone" ? chart.value.data.zones : [];
 
   // Title derivation lives in its own effect so the shot fetch below
   // doesn't have to depend on recentGames — otherwise every background
@@ -174,39 +108,28 @@ export function PlayerPage() {
   }, [selectedGameId, recentGames]);
 
   useEffect(() => {
-    if (!id || !selectedGameId) {
-      setIsolatedShots(null);
-      return;
-    }
-    setIsolatedLoading(true);
-    // First try the cheap GET (DB-only). If it comes back empty, we
-    // auto-fall-back to the POST endpoint which triggers an on-demand
-    // PBP ingest from NBA.com. This handles the ~10-30% of games
-    // where the original ingest scheduler tick failed/skipped.
+    let active = true;
+    setIsolatedShots(null);
+    setIsolatedLoading(Boolean(selectedGameId));
+    if (!selectedGameId) return;
     fetchPlayerGameShots(id, selectedGameId)
-      .then((res) => {
-        if (res.data.shots.length > 0) {
-          setIsolatedShots(res.data.shots);
-          return;
-        }
-        // DB has no shots for this game — try fetching from NBA.com.
-        return triggerPlayerGameShotsFetch(id, selectedGameId)
-          .then((fres) => setIsolatedShots(fres.data.shots))
-          .catch((err) => {
-            // NBA.com 404 / older game / transient error — show empty
-            // state but log the cause for debugging.
-            console.warn("On-demand shot fetch failed:", err);
-            setIsolatedShots([]);
-          });
+      .then(async (res) => {
+        if (!active) return;
+        const shots = res.data.shots.length > 0
+          ? res.data.shots
+          : (await triggerPlayerGameShotsFetch(id, selectedGameId)).data.shots;
+        if (active) setIsolatedShots(shots);
       })
-      .catch((err) => {
-        console.warn("[player-page] game shots:", err);
-        setIsolatedShots([]);
-      })
-      .finally(() => setIsolatedLoading(false));
+      .catch(() => { if (active) setIsolatedShots([]); })
+      .finally(() => { if (active) setIsolatedLoading(false); });
+    return () => { active = false; };
   }, [id, selectedGameId]);
 
-  if (loading) return <PlayerPageSkeleton />;
+  if (profile.status === "loading") return <PlayerPageSkeleton />;
+  if (profile.status === "unavailable" &&
+      !(profile.reason instanceof Error && profile.reason.message === "Player not found")) {
+    return <FeedFailure label="the player profile" retry={profile.retry} />;
+  }
   if (!player) {
     return (
       <>
@@ -377,12 +300,14 @@ export function PlayerPage() {
           summary={windowSummary}
           windowSize={windowSize}
           onWindowChange={setWindowSize}
-          recentLoading={recentLoading}
+          recentLoading={summary.status === "loading"}
         />
 
         {/* Splits — flat cards inside the same container so they feel
             like a continuation of the hero rather than a new widget. */}
-        <SplitsRow summary={windowSummary} />
+        {summary.status === "unavailable"
+          ? <FeedFailure label="player averages" retry={summary.retry} />
+          : <SplitsRow summary={windowSummary} />}
 
         {/* Two-up: recent games table on the left, shot chart on the
             right. Same surface as the hero — no inner card chrome. Stacks
@@ -413,7 +338,7 @@ export function PlayerPage() {
               <SectionHeader
                 title="Recent games"
                 sub={
-                  paginationMeta != null
+                  recentLoading ? "Loading…" : paginationMeta != null && recentGames.length > 0
                     ? `Games ${page * RECENT_GAMES_PAGE_SIZE + 1}–${page * RECENT_GAMES_PAGE_SIZE + recentGames.length} of ${paginationMeta.total}${selectedGameId ? " · 1 isolated" : ""}`
                     : `Showing ${recentGames.length}${selectedGameId ? " · 1 isolated" : ""}`
                 }
@@ -470,6 +395,11 @@ export function PlayerPage() {
                 );
               })()}
             </div>
+            {table.status === "unavailable" ? (
+              <FeedFailure label="recent games" retry={table.retry} />
+            ) : recentLoading ? (
+              <p role="status">Loading game logs…</p>
+            ) : (
             <RecentGamesTable
               games={recentGames}
               selectedGameId={selectedGameId}
@@ -478,6 +408,7 @@ export function PlayerPage() {
               }
               tColor={tColor}
             />
+            )}
           </div>
           <div
             className="lfg-player-split__chart"
@@ -531,7 +462,11 @@ export function PlayerPage() {
                 </div>
               }
             />
-            {chartMode === "hex" ? (
+            {chart.status === "unavailable" ? (
+              <FeedFailure label="the shot chart" retry={chart.retry} />
+            ) : chart.status === "loading" || (chartMode === "hex" && isolatedLoading) ? (
+              <p role="status">Loading shot locations…</p>
+            ) : chartMode === "hex" ? (
               <ShotChart
                 bins={shotBins}
                 rawShots={selectedGameId ? (isolatedLoading ? null : isolatedShots) : null}

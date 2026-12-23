@@ -57,7 +57,7 @@ export function setAdminToken(token: string | null): void {
 type CacheEntry = { value: unknown; expiresAt: number };
 const CACHE_MEM = new Map<string, CacheEntry>();
 const CACHE_INFLIGHT = new Map<string, Promise<unknown>>();
-const SS_PREFIX = "hoopsniper.api.cache:";
+const SS_PREFIX = "hoopsniper.api.cache:v2:";
 
 function ttlForPath(path: string): number {
   // Path here is the post-BASE portion (e.g. "/games/upcoming?limit=20").
@@ -82,6 +82,10 @@ function ttlForPath(path: string): number {
   // 60s cache is safe.
   if (path.startsWith("/elo")) return 60_000;
   if (path.startsWith("/games/source-accuracy")) return 120_000;
+  // Roster and profile views share requests on duplicate mounts and
+  // short back/forward visits. Do not persist free-text search queries.
+  if (path.startsWith("/players?") && !path.includes("search=")) return 60_000;
+  if (/^\/players\/[^/?]+(?:\/(?:shotchart|onoff)(?:\?|$)|$)/.test(path)) return 30_000;
   return 0; // not cacheable
 }
 
@@ -129,62 +133,59 @@ function hasRefreshFlag(path: string): boolean {
   return v === "true" || v === "1";
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  // Global 45s timeout per request. Without this, a wedged Azure
-  // backend (Prisma pool exhausted, network blip) hangs ANY page
-  // (player detail, ELO, matchups) indefinitely with no error.
-  //
-  // Why 45s instead of 30s (May 2026 audit): the original 30s budget
-  // was tuned for warm Azure B1 (~500ms typical) plus a single 5-30s
-  // cold-start tax. In practice the worst-case stack — App Service
-  // worker wake (5-15s) + Postgres connection pool re-establishment
-  // (1-3s) + serial queries (200-500ms × 2) — could push 30s on a
-  // double-cold scenario, producing the recurring "signal timed out"
-  // on /elo. 45s adds 15s of headroom without making the bad-case
-  // user wait noticeably longer (they'd already be staring at a
-  // spinner). Caller can override via `init.signal` if needed.
-  const timeoutSignal =
-    typeof AbortSignal !== "undefined" && "timeout" in AbortSignal
-      ? // Modern browsers (Chrome 103+, Firefox 100+, Safari 16+).
-        // Falls back below for older user agents.
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        (AbortSignal as any).timeout(45_000)
-      : (() => {
-          const c = new AbortController();
-          setTimeout(() => c.abort(), 45_000);
-          return c.signal;
-        })();
+export function apiTimeout(ms: number): AbortSignal {
+  if (typeof AbortSignal.timeout === "function") return AbortSignal.timeout(ms);
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), ms);
+  return controller.signal;
+}
 
-  const doFetch = async (): Promise<Response> => {
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-      ...((init?.headers as Record<string, string>) ?? {}),
-    };
-    // Operator console credential — harmless on public endpoints,
-    // required by /admin, /feedback (list), and /elo mutations.
-    const adminToken = getAdminToken();
-    if (adminToken) headers["x-admin-token"] = adminToken;
+export function requestBudget(path: string, method = "GET"): number {
+  if (method !== "GET" || path.startsWith("/picks/analysis") || path.startsWith("/form/") ||
+      path === "/games/best-bets" || /^\/games\/[^/]+\/matchup(?:\?|$)/.test(path)) return 45_000;
+  if (path.startsWith("/matchups?") || path.includes("/lines")) return 25_000;
+  return 12_000;
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const method = (init?.method ?? "GET").toUpperCase();
+  // Keep simple public GETs free of JSON / admin headers. Both trigger
+  // cross-origin OPTIONS. The operator pages send their own credentials.
+  const doFetch = (): Promise<Response> => {
+    const headers = new Headers(init?.headers);
+    if (init?.body != null && !headers.has("Content-Type")) {
+      headers.set("Content-Type", "application/json");
+    }
+    // Apply timeouts only to network requests. A cached hit shouldn't
+    // allocate a timer. Analysis and external provider calls can take
+    // longer than a database read, especially on the first visit.
     return fetch(`${BASE}${path}`, {
       ...init,
       headers,
-      signal: init?.signal ?? timeoutSignal,
+      signal: init?.signal ?? apiTimeout(requestBudget(path, method)),
     });
   };
 
   // Inner: actually run the network round-trip with error-envelope
   // handling. Hoisted so the cache wrapper below can call it both for
   // cold reads and background revalidation.
+  const isMatchup = /^\/games\/[^/]+\/matchup(?:\?|$)/.test(path);
+  const isLines = /^\/games\/[^/]+\/lines(?:\?|$)/.test(path);
+  const isBoard = path.startsWith("/games/upcoming?") || path === "/games/best-bets";
   const performFetch = async (): Promise<T> => {
     const res = await doFetch();
 
+    // Older API releases sometimes return internal provider and database
+    // diagnostics. Do not render them, including in expanded analysis.
+    if (res.status >= 500) throw new Error("Data temporarily unavailable. Please try again shortly.");
     if (!res.ok) {
       // Backend routes are split between two error envelope styles:
-      //   { error: "..." }           — most routes (billing, picks, feedback)
+      //   { error: "..." }           — most routes (picks, feedback)
       //   { error: true, message: "..." }  — older routes (matchups, analytics)
       // Try BOTH keys before falling back to a generic message. Without
       // this fallback, every 4xx response from the first style of routes
       // surfaced as the unhelpful "Request failed: 401" instead of the
-      // actual reason ("subscription required", "auth required", etc.)
+      // actual reason ("invalid admin token", etc.)
       const body = await res.json().catch(() => ({}));
       const reason =
         (typeof body.error === "string" && body.error) ||
@@ -192,11 +193,21 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
         `Request failed: ${res.status}`;
       throw new Error(reason);
     }
-    return res.json() as Promise<T>;
+    const body = await res.json();
+    // A 200 error envelope must never be cached as a successful empty board.
+    if (isBoard && (body?.error || !Array.isArray(body?.data))) {
+      throw new Error("Invalid game feed");
+    }
+    if (isMatchup && (!body?.data?.game || typeof body.data.summary !== "string")) {
+      throw new Error("Matchup unavailable");
+    }
+    if (isLines && (!body?.data || body.stale || body.error)) {
+      throw new Error("Current lines unavailable");
+    }
+    return body as T;
   };
 
   // ---- Cache layer (GET only) -----------------------------------------
-  const method = (init?.method ?? "GET").toUpperCase();
   const ttl = ttlForPath(path);
   const isCacheable = method === "GET" && ttl > 0;
 
@@ -204,17 +215,16 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     return performFetch();
   }
 
-  const key = cacheKeyFor(path);
-
-  // Force-refresh: invalidate cache, run fresh, repopulate.
-  if (hasRefreshFlag(path)) {
+  // A refresh updates the same entry as a normal read. Invalidate any
+  // prior request's right to populate the cache if it settles afterwards.
+  const params = new URLSearchParams(path.split("?")[1]);
+  const force = hasRefreshFlag(path);
+  if (force) params.delete("refresh");
+  const key = cacheKeyFor(path.split("?")[0] + (params.toString() ? "?" + params : ""));
+  if (force) {
     CACHE_MEM.delete(key);
     deleteSessionStorage(key);
-    const value = await performFetch();
-    const entry: CacheEntry = { value, expiresAt: Date.now() + ttl };
-    CACHE_MEM.set(key, entry);
-    writeSessionStorage(key, entry);
-    return value;
+    CACHE_INFLIGHT.delete(key);
   }
 
   // Look up — prefer in-memory; fall back to sessionStorage so soft
@@ -237,6 +247,14 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     if (inflight) return inflight;
     inflight = performFetch()
       .then((value) => {
+        if (CACHE_INFLIGHT.get(key) !== inflight) return value;
+        if (isLines) {
+          const lines = (value as { data: GameLines }).data;
+          // Recheck empty markets on the next visit. A transient provider
+          // outage can also arrive as an ordinary, empty 200 response.
+          if (![lines.spread, lines.total, lines.h2h, ...Object.values(lines.playerProps ?? {})]
+              .some(market => Array.isArray(market) && market.length)) return value;
+        }
         const entry: CacheEntry = { value, expiresAt: Date.now() + ttl };
         CACHE_MEM.set(key, entry);
         writeSessionStorage(key, entry);
@@ -248,7 +266,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
         throw err;
       })
       .finally(() => {
-        CACHE_INFLIGHT.delete(key);
+        if (CACHE_INFLIGHT.get(key) === inflight) CACHE_INFLIGHT.delete(key);
       });
     CACHE_INFLIGHT.set(key, inflight);
     return inflight;
@@ -259,7 +277,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     return cached.value as T;
   }
 
-  if (cached) {
+  // A stale game schedule or prop list can present yesterday's results
+  // as current, and silently mask an outage. Wait for the latest response.
+  if (cached && !isBoard && !isMatchup && !isLines && !path.startsWith("/players")) {
     // Stale-while-revalidate: serve the stale value NOW, kick off a
     // background refetch so the next caller sees fresh data.
     void revalidate().catch(() => undefined);
@@ -269,26 +289,6 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   // Cold miss — must wait for the network. Dedupe via the same
   // inflight map so concurrent first-callers share the round trip.
   return revalidate() as Promise<T>;
-}
-
-// --- Email gate ---
-export interface SubscriberSnapshot {
-  id: string;
-  email: string;
-  firstSeenAt: string;
-  visits: number;
-}
-export function postSubscriber(email: string, source?: string) {
-  return request<{ data: SubscriberSnapshot }>("/subscribers", {
-    method: "POST",
-    body: JSON.stringify({ email, source }),
-  });
-}
-export function identifySubscriber(email: string) {
-  return request<{ data: { id: string } | null }>("/subscribers/identify", {
-    method: "POST",
-    body: JSON.stringify({ email }),
-  });
 }
 
 // --- Players ---
@@ -667,6 +667,7 @@ export interface EloHistoryRow {
   reason: string;
   espnGameId: string | null;
   espnUrl: string;
+  espnLookup?: string;
 }
 export interface EloHistoryResponse {
   data: {
@@ -678,7 +679,14 @@ export interface EloHistoryResponse {
 }
 export function fetchEloHistory(teamId: string, season?: string) {
   const q = season ? `?season=${encodeURIComponent(season)}` : "";
-  return request<EloHistoryResponse>(`/elo/${teamId}/history${q}`);
+  return request<EloHistoryResponse>(`/elo/${teamId}/history${q}`).then(({ data }) => ({
+    data: {
+      ...data,
+      history: data.history.map(row => row.espnLookup?.startsWith("/elo/espn/")
+        ? { ...row, espnUrl: BASE + row.espnLookup }
+        : row),
+    },
+  }));
 }
 
 // --- Form ---
@@ -1025,6 +1033,7 @@ export function fetchGameLines(id: string, refresh = false) {
 // --- Calibration ---
 export interface CalibrationSummary {
   reconciledCount: number;
+  rollingSampleSize?: number;
   rollingTotalMae: number;
   rollingMarginMae: number;
   rollingBrier: number;

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
   BookLine,
@@ -13,8 +13,10 @@ import {
   fetchCalibration,
   fetchGameLines,
   fetchGameMatchup,
-  fetchUpcomingGames,
 } from "../api";
+import { fetchBoardGames, useBoardFeed } from "../hooks/useBoardFeed";
+import { ScoreboardFallback } from "../components/ScoreboardFallback";
+import { FeedFailure } from "../components/FeedFailure";
 import { DocumentHead } from "../components/DocumentHead";
 // Shared avatar (headshot + tinted silhouette fallback) — replaces a
 // private copy that had drifted (hard-coded light photo backdrop that
@@ -32,113 +34,38 @@ import { STAT_UNIT, STAT_LABEL } from "../lib/betDisplay";
 // the structural blocker for route-level code splitting.
 import { teamColor, readableTeamColor } from "../lib/teamColors";
 
-// Short relative time string used by Regenerate / Refresh buttons so the
-// user can tell at a glance whether the data they're looking at is fresh.
-function timeAgoShort(epochMs: number): string {
-  const seconds = Math.max(0, Math.round((Date.now() - epochMs) / 1000));
-  if (seconds < 5) return "just now";
-  if (seconds < 60) return `${seconds}s ago`;
-  const minutes = Math.round(seconds / 60);
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.round(minutes / 60);
-  return `${hours}h ago`;
-}
-
 export function UpcomingGamesPage() {
-  const [rows, setRows] = useState<UpcomingGame[]>([]);
-  const [err, setErr] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  useEffect(() => {
-    setLoading(true);
-    fetchUpcomingGames(30)
-      .then((r) => setRows(r.data))
-      .catch((e) => setErr((e as Error).message))
-      .finally(() => setLoading(false));
-  }, []);
-  const liveCount = rows.filter((g) => !g.isFinal).length;
+  const feed = useBoardFeed(fetchBoardGames);
+  const rows = feed.value?.data ?? [];
   const finalCount = rows.filter((g) => g.isFinal).length;
-  const today = new Date().toLocaleDateString("en-US", {
-    weekday: "long",
-    month: "long",
-    day: "numeric",
-  });
 
   return (
     <div style={{ maxWidth: 1100, margin: "0 auto" }}>
       <DocumentHead
-        title="Tonight's NBA Games"
-        description="Live and upcoming NBA games tonight, with Hoop Sniper model analysis ready for click-through to a full matchup breakdown."
+        title="NBA schedule"
+        description="NBA tip times, final scores and matchup breakdowns."
         canonical="/upcoming"
       />
-      {/* Hero header — gradient title block + live/final counts */}
-      <header style={{ marginBottom: 28 }}>
-        <div
-          style={{
-            fontSize: 11,
-            fontWeight: 700,
-            letterSpacing: 2,
-            textTransform: "uppercase",
-            color: "var(--accent)",
-            opacity: 0.85,
-            marginBottom: 8,
-          }}
-        >
-          {today}
+      <header className="dash-hero" style={{ marginBottom: 28 }}>
+        <div className="dash-hero-content">
+          <span className="dash-hero-eyebrow">Hoop Sniper</span>
+          <h1 className="dash-hero-title">NBA schedule</h1>
+          {rows.length > 0 && (
+            <p className="dash-hero-sub">
+              {rows.length} {rows.length === 1 ? "game" : "games"} · {finalCount} final · Times shown in your time zone
+            </p>
+          )}
         </div>
-        <h1
-          style={{
-            fontSize: "clamp(2rem, 5vw, 2.85rem)",
-            fontWeight: 800,
-            letterSpacing: "-0.025em",
-            lineHeight: 1.05,
-            margin: 0,
-            background:
-              "linear-gradient(135deg, var(--text-primary) 0%, var(--accent) 80%)",
-            WebkitBackgroundClip: "text",
-            WebkitTextFillColor: "transparent",
-            backgroundClip: "text",
-          }}
-        >
-          Today&rsquo;s Games
-        </h1>
-        {rows.length > 0 && (
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 14,
-              marginTop: 10,
-              fontSize: 13,
-              color: "var(--text-secondary)",
-            }}
-          >
-            <Pill
-              dot="var(--success)"
-              label={`${liveCount} upcoming`}
-              show={liveCount > 0}
-            />
-            <Pill
-              dot="var(--text-muted)"
-              label={`${finalCount} final`}
-              show={finalCount > 0}
-            />
-            <span style={{ color: "var(--text-muted)" }}>
-              · {rows.length} on the slate
-            </span>
-          </div>
-        )}
       </header>
 
-      {err && (
-        <div className="lfg-error-banner" role="alert" style={{ marginBottom: 16 }}>
-          {err}
-        </div>
+      {(feed.status === "unavailable" || (feed.status === "loading" && feed.delayed)) && (
+        <ScoreboardFallback retry={feed.status === "unavailable" ? feed.retry : undefined} />
       )}
-      {loading && rows.length === 0 && !err && (
+      {feed.status === "loading" && !feed.delayed && (
         <div
           style={{
             display: "grid",
-            gridTemplateColumns: "repeat(auto-fill, minmax(320px, 1fr))",
+            gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 320px), 1fr))",
             gap: 14,
           }}
           aria-hidden
@@ -152,10 +79,10 @@ export function UpcomingGamesPage() {
           ))}
         </div>
       )}
-      {!loading && rows.length === 0 && !err && (
+      {feed.status === "ready" && rows.length === 0 && (
         <div className="lfg-empty">
-          <div className="lfg-empty-title">No games scheduled today.</div>
-          <div>Check back closer to tip-off — the schedule refreshes throughout the day.</div>
+          <div className="lfg-empty-title">No games listed.</div>
+          <div>Check back for the next slate.</div>
         </div>
       )}
 
@@ -163,7 +90,7 @@ export function UpcomingGamesPage() {
         <div
           style={{
             display: "grid",
-            gridTemplateColumns: "repeat(auto-fill, minmax(320px, 1fr))",
+            gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 320px), 1fr))",
             gap: 14,
           }}
         >
@@ -173,45 +100,6 @@ export function UpcomingGamesPage() {
         </div>
       )}
     </div>
-  );
-}
-
-function Pill({
-  label,
-  dot,
-  show = true,
-}: {
-  label: string;
-  dot: string;
-  show?: boolean;
-}) {
-  if (!show) return null;
-  return (
-    <span
-      style={{
-        display: "inline-flex",
-        alignItems: "center",
-        gap: 6,
-        padding: "4px 10px",
-        background: "var(--bg-elevated)",
-        border: "1px solid var(--border-subtle)",
-        borderRadius: 999,
-        fontSize: 12,
-        fontWeight: 600,
-        color: "var(--text-primary)",
-      }}
-    >
-      <span
-        style={{
-          width: 6,
-          height: 6,
-          background: dot,
-          borderRadius: 999,
-          boxShadow: `0 0 8px ${dot}`,
-        }}
-      />
-      {label}
-    </span>
   );
 }
 
@@ -248,7 +136,7 @@ function GameCardTile({ game: g }: { game: UpcomingGame }) {
           .toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })
           .toUpperCase() + " · ";
   const finalLabel = g.isFinal
-    ? "FINAL"
+    ? dayPrefix + "FINAL"
     : dayPrefix +
       tipTime.toLocaleTimeString("en-US", {
         hour: "numeric",
@@ -540,62 +428,23 @@ function TeamRow({
 
 export function GameMatchupPage() {
   const { id } = useParams<{ id: string }>();
-  // Track once per game-id mount. id-keyed so navigating between
-  // games re-fires the event but a re-render with the same id doesn't.
-  useEffect(() => {
-    if (id) track("pick_viewed", { gameId: id });
-  }, [id]);
-  const [data, setData] = useState<MatchupFullResponse["data"] | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [err, setErr] = useState<string | null>(null);
+  // Keep every child state (including manual inputs and the chart modal)
+  // scoped to one game, even when React Router reuses this route.
+  return id ? <GameDetail key={id} id={id} /> : <p>Game not found.</p>;
+}
+
+function GameDetail({ id }: { id: string }) {
+  useEffect(() => { track("pick_viewed", { gameId: id }); }, [id]);
   const [tendencyView, setTendencyView] = useState<"offense" | "defense">("offense");
-  // Pre-fetched data for the two child components below — kicked off in
-  // parallel with the matchup payload so the user doesn't wait for three
-  // sequential round trips on this page (matchup → lines → calibration).
-  const [linesData, setLinesData] = useState<GameLines | null>(null);
-  const [linesLoading, setLinesLoading] = useState(true);
-  const [linesErr, setLinesErr] = useState<string | null>(null);
-  // calData pre-fetch removed (May 2026) — ModelAccuracyPanel no longer
-  // renders on this page, so the calibration round-trip is wasted work.
-  // The admin tab's instance self-fetches.
-  // Pull active theme so we can pass it to deriveHeaderStats — it
-  // uses readableTeamColor() to ensure team-brand text (BKN, SAS,
-  // MIN navy) stays legible against dark surfaces. Without theme
-  // routed through, dark-team colors render as raw hex against a
-  // dark background and become invisible.
   const { theme } = useTheme();
-
-  useEffect(() => {
-    if (!id) return;
-    setLoading(true);
-    setLinesLoading(true);
-    // Fire all three fetches in parallel rather than waterfalling
-    // (matchup → child mounts → lines, calibration). Each result is
-    // routed into independent state so a slow /lines doesn't gate
-    // the headline matchup paint, and a calibration failure is
-    // silently dropped (it was already best-effort before).
-    void Promise.all([
-      fetchGameMatchup(id)
-        .then((r) => setData(r.data))
-        .catch((e) => setErr((e as Error).message))
-        .finally(() => setLoading(false)),
-      fetchGameLines(id)
-        .then((r) => setLinesData(r.data))
-        .catch((e) => setLinesErr((e as Error).message))
-        .finally(() => setLinesLoading(false)),
-    ]);
-  }, [id]);
-
-  const [lastRefreshedAt, setLastRefreshedAt] = useState<number | null>(null);
-  const [refreshFlash, setRefreshFlash] = useState<string | null>(null);
-
-  // onRefresh() previously powered the GameMatchupPage Regenerate
-  // button. Removed in May 2026 — auto-revalidation via the client-
-  // side cache + scheduler-driven server-side refreshes covers every
-  // legitimate "should auto-update" case. Kept setters in scope for
-  // future re-introduction without re-threading state.
-  void setLastRefreshedAt;
-  void setRefreshFlash;
+  const matchup = useBoardFeed(useCallback(() => fetchGameMatchup(id), [id]));
+  const lines = useBoardFeed(useCallback(() => fetchGameLines(id), [id]));
+  const data = matchup.value?.data;
+  const loading = matchup.status === "loading";
+  const reason = matchup.status === "unavailable" && matchup.reason instanceof Error
+    ? matchup.reason.message : "";
+  const missing = reason === "No pregame projection was recorded for this matchup."
+    || reason === "Game not found.";
 
   const headerStats = data ? deriveHeaderStats(data, theme) : null;
 
@@ -680,13 +529,6 @@ export function GameMatchupPage() {
         jsonLd={eventJsonLd}
         jsonLdId={id ? `game-${id}` : undefined}
       />
-      {/* Back to /upcoming, NOT to / (landing page).
-          Audit (May 2026) found this used to=`/` which dumped
-          authed users on the marketing landing whenever they
-          backed out of a matchup. The landing page is intended
-          for signed-out visitors only — once a user is inside
-          the app shell, all in-app navigation should stay there.
-          /upcoming is the canonical "games list" route. */}
       <div
         style={{
           display: "flex",
@@ -720,23 +562,19 @@ export function GameMatchupPage() {
 
       {loading && !data && (
         <>
+          {matchup.delayed && <p role="status">Still loading the matchup analysis. You can return to the schedule while it finishes.</p>}
           <LoadingHero />
           <MatchupDetailSkeleton />
         </>
       )}
-      {err && (
-        <div className="lfg-error-banner" role="alert">
-          {err}
-        </div>
+      {matchup.status === "unavailable" && (
+        missing ? <p role="status">{reason}</p>
+          : <FeedFailure label="the matchup" retry={matchup.retry} />
       )}
 
       {data && (
         <>
-          <MatchupHero
-            data={data}
-            lastRefreshedAt={lastRefreshedAt}
-            refreshFlash={refreshFlash}
-          />
+          <MatchupHero data={data} />
           {headerStats && <StatsRow stats={headerStats} data={data} />}
 
           {/* Self-calibration / model-accuracy panel removed (May 2026) —
@@ -744,13 +582,13 @@ export function GameMatchupPage() {
               ModelAccuracyPanel definition below; AdminPage imports it. */}
 
           <SectionTitle label="Compare to Sportsbook Lines" />
-          <SportsbookCompare
-            data={data}
-            headerStats={headerStats}
-            injectedLines={linesData}
-            injectedLinesLoading={linesLoading}
-            injectedLinesErr={linesErr}
-          />
+          {lines.status === "unavailable" ? (
+            <FeedFailure label="current lines" retry={lines.retry} />
+          ) : lines.status === "loading" ? (
+            <p role="status">{lines.delayed ? "Line providers are taking longer than usual. You can read the analysis below." : "Checking available lines…"}</p>
+          ) : (
+            <SportsbookCompare data={data} headerStats={headerStats} lines={lines.value.data} />
+          )}
 
           <SectionTitle label="Analysis" />
           <section style={panelStyle()}>
@@ -929,17 +767,7 @@ function Segmented<T extends string>({
 }
 
 // ---- Hero (teams + date + score or tip + favored) -----------------------
-// May 2026: `loading` and `onRefresh` props removed alongside the
-// Regenerate button. Auto-refresh handled by client-side cache.
-function MatchupHero({
-  data,
-  lastRefreshedAt,
-  refreshFlash,
-}: {
-  data: MatchupFullResponse["data"];
-  lastRefreshedAt: number | null;
-  refreshFlash: string | null;
-}) {
+function MatchupHero({ data }: { data: MatchupFullResponse["data"] }) {
   const g = data.game;
   const dateLabel = g
     ? new Date(g.date).toLocaleString("en-US", {
@@ -987,32 +815,6 @@ function MatchupHero({
         }}
       >
         <span>{dateLabel}</span>
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          {/* May 2026: removed user-facing Regenerate button. Reasoning:
-              post-tipoff a manual regenerate could blank captured book
-              lines on player props (live Underdog fetch is intentionally
-              skipped after tip — see sportsbookLines.ts:1303). The
-              client-side cache (api.ts) already does stale-while-
-              revalidate at 5-min TTL for /matchup endpoints, and the
-              server-side scheduler refreshes pre-tip games on a
-              periodic tick + on injury-report changes (games.ts:324).
-              That covers every legitimate "should auto-update" case.
-              The "Updated X ago" indicator stays so users know freshness. */}
-          {refreshFlash && (
-            <span
-              className="lfg-pill lfg-pill--success"
-              role="status"
-              aria-live="polite"
-            >
-              ✓ {refreshFlash}
-            </span>
-          )}
-          {lastRefreshedAt && !refreshFlash && (
-            <span style={{ color: "var(--text-muted)", fontSize: 11 }}>
-              Updated {timeAgoShort(lastRefreshedAt)}
-            </span>
-          )}
-        </div>
       </div>
 
       <div
@@ -1561,7 +1363,8 @@ export function ModelAccuracyPanel({ injectedCal }: { injectedCal?: CalibrationS
   }, [injectedCal]);
 
   if (!cal) return null;
-  if (cal.reconciledCount === 0) {
+  const sampleSize = cal.rollingSampleSize ?? Math.min(cal.reconciledCount, 20);
+  if (sampleSize === 0) {
     // Cold start — no reconciled games yet. Show a soft hint so the user
     // knows the system is "learning" but can't show stats yet.
     return (
@@ -1582,8 +1385,7 @@ export function ModelAccuracyPanel({ injectedCal }: { injectedCal?: CalibrationS
       >
         <span style={{ fontWeight: 700, color: "var(--text-primary)" }}>Self-calibration:</span>
         <span>
-          No reconciled games yet — the model will start adjusting after the
-          first ~10 games complete.
+          Collecting pregame forecasts. No scored forecasts yet.
         </span>
       </div>
     );
@@ -1614,13 +1416,13 @@ export function ModelAccuracyPanel({ injectedCal }: { injectedCal?: CalibrationS
             fontWeight: 700,
             letterSpacing: 1.5,
             textTransform: "uppercase",
-            color: "var(--success)",
+            color: "var(--text-primary)",
           }}
         >
-          ● Self-calibration active
+          {cal.reconciledCount < 10 ? "Collecting pregame forecasts" : "Pregame forecast results"}
         </span>
         <span style={{ color: "var(--text-muted)", fontSize: 11 }}>
-          based on last {cal.reconciledCount} reconciled games
+          Raw model · last {sampleSize} {sampleSize === 1 ? "game" : "games"}
         </span>
       </div>
       <div
@@ -1633,33 +1435,27 @@ export function ModelAccuracyPanel({ injectedCal }: { injectedCal?: CalibrationS
       >
         <AccuracyCell
           label="Picks correct"
-          info="Percentage of moneyline picks the model got right over recent reconciled games. Coin flip baseline is 50% — anything meaningfully above that is genuine signal."
+          info="Share of games where the raw model picked the winner. A small sample cannot establish predictive skill."
           value={`${winPct}%`}
-          sub={cal.rollingWinPct >= 0.55 ? "above coin flip" : "near coin flip"}
+          sub="Game winners"
         />
         <AccuracyCell
           label="Total MAE"
-          info="Mean Absolute Error on the projected total (combined points scored). On average the model's predicted total is this many points off from actual. Lower is better — under 8 is sharp, over 12 is loose."
+          info="Mean Absolute Error on the projected total (combined points scored). On average the model's predicted total is this many points off from actual. Lower is better."
           value={`${cal.rollingTotalMae.toFixed(1)} pts`}
-          sub={cal.rollingTotalMae < 8 ? "tight" : cal.rollingTotalMae < 12 ? "ok" : "loose"}
+          sub="Combined points"
         />
         <AccuracyCell
           label="Margin MAE"
-          info="Mean Absolute Error on the projected home margin. On average the predicted winning margin is this far off from the actual final margin. Lower is better — under 7 is sharp, over 10 is loose."
+          info="Mean Absolute Error on the projected home margin. On average the predicted winning margin is this far off from the actual final margin. Lower is better."
           value={`${cal.rollingMarginMae.toFixed(1)} pts`}
-          sub={cal.rollingMarginMae < 7 ? "tight" : cal.rollingMarginMae < 10 ? "ok" : "loose"}
+          sub="Home margin"
         />
         <AccuracyCell
           label="Brier"
-          info="Brier score on the moneyline win probability. Measures how well-calibrated the probabilities are — 0 is perfect, 0.25 is a coin-flip baseline. Lower is better."
+          info="Mean squared error of home win probabilities. Predicting 50% for every game scores 0.25. Lower is better."
           value={cal.rollingBrier.toFixed(3)}
-          sub={
-            cal.rollingBrier < 0.2
-              ? "well-calibrated"
-              : cal.rollingBrier < 0.25
-              ? "ok"
-              : "miscalibrated"
-          }
+          sub="Probability error"
         />
       </div>
       {isCalibrationActive && (
@@ -2535,26 +2331,12 @@ function pickBestValueClient(
 function SportsbookCompare({
   data,
   headerStats,
-  injectedLines,
-  injectedLinesLoading,
-  injectedLinesErr,
+  lines,
 }: {
   data: MatchupFullResponse["data"];
   headerStats: HeaderStats | null;
-  // Pre-fetched lines from the parent (parallelized with /matchup so we
-  // don't waterfall). When undefined, the component fetches its own
-  // lines on mount as before.
-  injectedLines?: GameLines | null;
-  injectedLinesLoading?: boolean;
-  injectedLinesErr?: string | null;
+  lines: GameLines | null;
 }) {
-  // May 2026: technical line-source error sentinels (Underdog blocked,
-  // OddsAPI quota exhausted, SportsGameOdds key missing, etc.) USED
-  // to render here gated on isAdmin. May 2026: removed entirely from
-  // this view — operators inspect line-source health intentionally
-  // via /admin's "Line Source Health" panel instead. Keeping the
-  // technical chatter off the matchup page even for admins; the prop
-  // research view should be calm even when a provider is degraded.
   // Prefer the structured player projections from the API; fall back to
   // text-parsing the summary only if the field is missing (cached pre-
   // schema-update analyses). The structured form carries the rationale
@@ -2588,67 +2370,6 @@ function SportsbookCompare({
   }, [structuredProjections]);
   const homeAbbr = data.game?.homeTeam.abbreviation ?? "HOME";
   const awayAbbr = data.game?.awayTeam.abbreviation ?? "AWAY";
-  const gameId = data.game?.id;
-
-  // Live sportsbook lines. When the parent supplies them (the matchup
-  // page kicks off /matchup, /lines and /calibration in parallel via
-  // Promise.all), we skip the self-fetch — otherwise we fall back to
-  // fetching on mount so this component still works when rendered in
-  // contexts that don't pre-fetch.
-  const linesInjected = injectedLines !== undefined;
-  const [lines, setLines] = useState<GameLines | null>(injectedLines ?? null);
-  const [linesLoading, setLinesLoading] = useState(
-    linesInjected ? injectedLinesLoading ?? false : true,
-  );
-  // linesErr was previously rendered as an admin-only error banner
-  // here. May 2026: error banners moved to AdminPage's Line Source
-  // Health panel. We still track the state so the catch handlers
-  // below can write to it without TS errors, but nothing renders it
-  // from this component anymore.
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const [_linesErr, setLinesErr] = useState<string | null>(
-    injectedLinesErr ?? null,
-  );
-
-  // Track whether the local `lines` state has been "owned" by the
-  // child (e.g. via the in-component refresh button). Once the user
-  // has refreshed locally we stop letting the parent's still-stale
-  // `injectedLines` clobber the fresh value. Cold mount: parent
-  // injection wins until the child takes over.
-  const localOwnedRef = useRef(false);
-
-  useEffect(() => {
-    if (linesInjected) {
-      // Hydrate from the parent until the child takes ownership of
-      // the lines state via its own refresh button.
-      if (!localOwnedRef.current) {
-        setLines(injectedLines ?? null);
-        setLinesLoading(injectedLinesLoading ?? false);
-        setLinesErr(injectedLinesErr ?? null);
-      }
-      return;
-    }
-    if (!gameId) return;
-    setLinesLoading(true);
-    fetchGameLines(gameId)
-      .then((r) => setLines(r.data))
-      .catch((e) => setLinesErr((e as Error).message))
-      .finally(() => setLinesLoading(false));
-  }, [gameId, linesInjected, injectedLines, injectedLinesLoading, injectedLinesErr]);
-
-  const [linesRefreshedAt, setLinesRefreshedAt] = useState<number | null>(null);
-  const [linesFlash, setLinesFlash] = useState<string | null>(null);
-
-  // refreshLines() previously powered the SportsbookCompare manual
-  // refresh button. Removed in May 2026 — the client-side stale-while-
-  // revalidate cache (api.ts) auto-revalidates this endpoint on a 60s
-  // TTL, and post-tipoff the backend serves the locked pregame snapshot
-  // so a manual refresh wouldn't change anything anyway. Kept the
-  // setters in scope so the future re-introduction (if needed) doesn't
-  // require re-threading state.
-  void setLinesRefreshedAt;
-  void setLinesFlash;
-
   // Manual fallback inputs (only used for spread/total when the live source
   // didn't return a line). Player props no longer support manual entry —
   // we only show players where a live book line exists with significant lean.
@@ -2921,39 +2642,16 @@ function SportsbookCompare({
           (DraftKings, FanDuel, BetMGM). The book with the best edge vs the
           model is highlighted.
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          {/* May 2026: removed Refresh button. Lines auto-revalidate via
-              the client-side stale-while-revalidate cache (api.ts) — 60s
-              TTL on /games endpoints, 300s on /lines. Post-tipoff the
-              backend serves the locked pregame snapshot so refreshing
-              live wouldn't change the displayed lines anyway. */}
-          {linesFlash && (
-            <span className="lfg-pill lfg-pill--success" role="status" aria-live="polite">
-              ✓ {linesFlash}
-            </span>
-          )}
-          {linesRefreshedAt && !linesFlash && (
-            <span style={{ color: "var(--text-muted)", fontSize: 11, whiteSpace: "nowrap" }}>
-              Updated {timeAgoShort(linesRefreshedAt)}
-            </span>
-          )}
-        </div>
       </div>
-
-      {/* Line-source error banners (Underdog blocked, SGO no key,
-          OddsAPI quota, etc.) used to render here gated on isAdmin.
-          May 2026: moved entirely to AdminPage's "Line Source Health"
-          panel. Even as an admin, technical infrastructure chatter
-          shouldn't clutter prop research. The matchup view now shows
-          the props that DID load (or empty state) without surfacing
-          which upstream provider tripped a circuit breaker. Operators
-          inspect line-source health intentionally via /admin. */}
+      {Boolean(lines?.errors?.length) && (
+        <p role="status">Some line providers are unavailable. Coverage may be incomplete.</p>
+      )}
 
       {/* Spread + Total side-by-side */}
       <div
         style={{
           display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))",
+          gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 240px), 1fr))",
           gap: 16,
           marginBottom: 16,
         }}
@@ -3100,15 +2798,14 @@ function SportsbookCompare({
           `evaluated` above; this block only handles empty states and
           rendering. */}
       {(() => {
-        if (evaluated.length === 0 && players.length > 0 && !linesLoading) {
+        if (evaluated.length === 0 && players.length > 0) {
           return (
             <div>
               <div style={{ ...labelStyle, marginBottom: 8 }}>Player Props</div>
               <div style={{ color: "var(--text-muted)", fontSize: 13 }}>
-                No player props with a significant edge right now. The model
-                is within threshold of every available line across points,
-                rebounds, assists, threes, and PRA — no value opportunities.
-                (Players: {players.map((p) => p.name).join(", ")})
+                {propLinesByPlayer.size === 0
+                  ? "Player prop lines are unavailable for this game."
+                  : "No qualifying comparisons for the available projections and lines."}
               </div>
             </div>
           );
@@ -3119,8 +2816,7 @@ function SportsbookCompare({
             <div>
               <div style={{ ...labelStyle, marginBottom: 8 }}>Player Props</div>
               <div style={{ color: "var(--text-muted)", fontSize: 13 }}>
-                No player projections found. Click <strong>Regenerate summary</strong> to
-                generate one.
+                Player projections are unavailable for this matchup.
               </div>
             </div>
           );

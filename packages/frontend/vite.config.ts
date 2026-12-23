@@ -1,9 +1,14 @@
-import { defineConfig } from "vite";
+import { defineConfig, type Connect } from "vite";
+import scoreboard from "./api/scoreboard.js";
+
+function setupScores(server: { middlewares: Connect.Server }) {
+  server.middlewares.use("/scores/nba", scoreboard);
+}
 import react from "@vitejs/plugin-react";
 import path from "path";
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), {name: "nba-scoreboard", configureServer: setupScores, configurePreviewServer: setupScores}],
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),

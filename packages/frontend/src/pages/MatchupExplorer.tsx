@@ -1,18 +1,22 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { fetchPlayers, fetchMatchup, fetchShotChart, Player, MatchupData, ShotBin, RawShot } from "../api";
+import { useBoardFeed } from "../hooks/useBoardFeed";
+import { FeedFailure } from "../components/FeedFailure";
 import { ShotChart } from "../components/ShotChart";
 import { DocumentHead } from "../components/DocumentHead";
 import { PlayerAvatar, nbaHeadshotUrl } from "../components/PlayerAvatar";
 import { teamColor } from "../lib/teamColors";
 import { track } from "../lib/analytics";
 
+const fetchRoster = () => fetchPlayers(1, undefined, 1000);
+
 export function MatchupExplorer() {
   // Mount-only — tracks "user opened the matchup explorer".
   useEffect(() => {
     track("matchup_explored");
   }, []);
-  const [players, setPlayers] = useState<Player[]>([]);
-  const [loadingPlayers, setLoadingPlayers] = useState(true);
+  const roster = useBoardFeed(fetchRoster);
+  const players = roster.value?.data ?? [];
   const [offPlayerId, setOffPlayerId] = useState("");
   const [defPlayerId, setDefPlayerId] = useState("");
   const [offSearch, setOffSearch] = useState("");
@@ -40,18 +44,9 @@ export function MatchupExplorer() {
   const [matchupThreesAttempted, setMatchupThreesAttempted] = useState<number>(0);
   const [matchupThreesMade, setMatchupThreesMade] = useState<number>(0);
   const [matchupPoints, setMatchupPoints] = useState<number>(0);
+  const [shotStatus, setShotStatus] = useState<"loading" | "ready" | "unavailable">("loading");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-
-  // Load every active player up-front. Current NBA rosters total ~450, which
-  // is cheap to ship in one payload and lets us do client-side filtering.
-  useEffect(() => {
-    setLoadingPlayers(true);
-    fetchPlayers(1, undefined, 500)
-      .then((res) => setPlayers(res.data))
-      .catch((e) => setError((e as Error).message))
-      .finally(() => setLoadingPlayers(false));
-  }, []);
 
   const filteredOff = useMemo(() => filterPlayers(players, offSearch), [players, offSearch]);
   const filteredDef = useMemo(() => filterPlayers(players, defSearch), [players, defSearch]);
@@ -82,18 +77,11 @@ export function MatchupExplorer() {
     const myRequestId = ++requestIdRef.current;
     setLoading(true);
     setError("");
-    try {
-      const [matchupRes, shotRes] = await Promise.all([
-        fetchMatchup(offId, defId),
-        // Filter shot chart to ONLY shots taken when guarded by this
-        // specific defender — backend reads Shot.defenderId from
-        // boxscorematchupsv3 ingest. Empty result if they've never
-        // crossed; the chart component handles zero bins gracefully.
-        fetchShotChart(offId, "hex", defId),
-      ]);
-      // Discard if a newer request has been kicked off.
+    setMatchup(null);
+    setShotStatus("loading");
+    // The matchup is useful even if shot locations arrive late or fail.
+    void fetchShotChart(offId, "hex", defId).then((shotRes) => {
       if (requestIdRef.current !== myRequestId) return;
-      setMatchup(matchupRes.data);
       if (shotRes.data.mode === "hex") {
         setOffShots(shotRes.data.bins);
         setMatchupRawShots(shotRes.data.rawShots ?? null);
@@ -105,7 +93,16 @@ export function MatchupExplorer() {
         setMatchupThreesAttempted(shotRes.data.matchupThreesAttempted ?? 0);
         setMatchupThreesMade(shotRes.data.matchupThreesMade ?? 0);
         setMatchupPoints(shotRes.data.matchupPoints ?? 0);
+        setShotStatus("ready");
+      } else {
+        setShotStatus("unavailable");
       }
+    }).catch(() => {
+      if (requestIdRef.current === myRequestId) setShotStatus("unavailable");
+    });
+    try {
+      const matchupRes = await fetchMatchup(offId, defId);
+      if (requestIdRef.current === myRequestId) setMatchup(matchupRes.data);
     } catch (e) {
       if (requestIdRef.current !== myRequestId) return;
       setError(e instanceof Error ? e.message : "Failed to fetch matchup data");
@@ -123,7 +120,13 @@ export function MatchupExplorer() {
   //      (avoids redundant refetch right after handleSwap fires
   //      runCompare directly)
   useEffect(() => {
-    if (!offPlayerId || !defPlayerId) return;
+    if (!offPlayerId || !defPlayerId) {
+      requestIdRef.current++;
+      lastComparedRef.current = null;
+      setLoading(false);
+      setMatchup(null);
+      return;
+    }
     const last = lastComparedRef.current;
     if (last && last.off === offPlayerId && last.def === defPlayerId) return;
     void runCompare(offPlayerId, defPlayerId);
@@ -252,22 +255,15 @@ export function MatchupExplorer() {
             paddingTop: "1.25rem",
           }}
         >
-          {loadingPlayers && (
+          {roster.status === "unavailable" && <FeedFailure label="the roster" retry={roster.retry} />}
+          {roster.status === "loading" && (
             <p style={{ color: "var(--text-muted)", margin: "0 0 0.75rem" }} aria-live="polite">
               Loading players…
             </p>
           )}
 
-          {!loadingPlayers && players.length < 100 && (
-            <div className="lfg-warn-banner" role="status" style={{ marginBottom: "1rem" }}>
-              <div>
-                Only {players.length} players found. Pull current NBA rosters with:{" "}
-                <code style={{ fontFamily: "var(--font-mono, ui-monospace, monospace)" }}>
-                  POST /api/ingest/nba-rosters
-                </code>{" "}
-                (all 30 teams, ~450 players, prunes retired).
-              </div>
-            </div>
+          {roster.status === "ready" && players.length < 100 && (
+            <p role="status">The player list may be incomplete.</p>
           )}
 
           {/* Pickers row — two equal columns with a visual VS divider in
@@ -371,10 +367,8 @@ export function MatchupExplorer() {
             </div>
           )}
 
-          {error && (
-            <div className="lfg-error-banner" role="alert" style={{ marginTop: "1rem" }}>
-              {error}
-            </div>
+          {error && offPlayerId && defPlayerId && (
+            <FeedFailure label="the comparison" retry={() => void runCompare(offPlayerId, defPlayerId)} />
           )}
         </div>
 
@@ -653,6 +647,12 @@ export function MatchupExplorer() {
                       : "Offensive Player Shot Chart"
                   }
                 />
+                {shotStatus === "loading" ? (
+                  <p role="status">Loading shot locations…</p>
+                ) : shotStatus === "unavailable" ? (
+                  <p role="status">Shot locations are unavailable for this matchup.</p>
+                ) : (
+                  <>
                 <p
                   style={{
                     fontSize: 12,
@@ -735,6 +735,8 @@ export function MatchupExplorer() {
                     <ShotChart bins={offShots} />
                   )}
                 </div>
+                  </>
+                )}
               </div>
             </div>
           </div>

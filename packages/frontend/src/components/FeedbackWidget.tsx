@@ -9,6 +9,7 @@
 //   - Matches the rest of the design system out of the box
 
 import { useEffect, useRef, useState } from "react";
+import { apiTimeout } from "../api";
 import { track } from "../lib/analytics";
 
 type Category = "love" | "bug" | "idea" | "confusion" | "other";
@@ -85,6 +86,7 @@ export function FeedbackWidget() {
         `${import.meta.env.VITE_API_URL ?? ""}/api/feedback`,
         {
           method: "POST",
+          signal: apiTimeout(12_000),
           headers: {
             "Content-Type": "application/json",
           },
@@ -97,9 +99,10 @@ export function FeedbackWidget() {
           }),
         },
       );
+      if (res.status >= 500) throw new Error("Feedback is temporarily unavailable. Please try again later.");
       if (!res.ok) {
         const body = (await res.json().catch(() => ({}))) as { error?: string };
-        setErr(body.error ?? `HTTP ${res.status}`);
+        setErr(typeof body.error === "string" ? body.error : "Please check your feedback and try again.");
         setSubmitting(false);
         return;
       }

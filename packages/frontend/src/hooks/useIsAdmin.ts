@@ -1,6 +1,6 @@
 // Client-side admin check for the free, account-less site: "admin"
 // means the operator has pasted the shared ADMIN_TOKEN into the Admin
-// page (persisted in localStorage, sent as x-admin-token by api.ts).
+// page (persisted in localStorage, sent only by operator views).
 //
 // IMPORTANT: this is for UI cosmetics + UX (hiding the Admin/Feedback
 // nav links). It is NOT a security boundary — the backend verifies the

@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useBoardFeed } from "../hooks/useBoardFeed";
+import { FeedFailure } from "../components/FeedFailure";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { EloHistoryResponse, EloHistoryRow, fetchEloHistory } from "../api";
+import { EloHistoryRow, fetchEloHistory } from "../api";
 import { readableTeamColor } from "../lib/teamColors";
 import { useTheme } from "../hooks/useTheme";
 import { TeamLogo } from "../components/TeamLogo";
@@ -9,8 +11,6 @@ import { track } from "../lib/analytics";
 
 export function EloTeamPage() {
   const { teamId } = useParams<{ teamId: string }>();
-  const [data, setData] = useState<EloHistoryResponse["data"] | null>(null);
-  const [err, setErr] = useState<string | null>(null);
   const [seasonFilter, setSeasonFilter] = useState<string>("");
   const [highlightGameId, setHighlightGameId] = useState<string | null>(null);
   const rowRefs = useRef<Record<string, HTMLTableRowElement | null>>({});
@@ -21,12 +21,10 @@ export function EloTeamPage() {
     if (teamId) track("elo_team_viewed", { teamId });
   }, [teamId]);
 
-  useEffect(() => {
-    if (!teamId) return;
-    fetchEloHistory(teamId, seasonFilter || undefined)
-      .then((r) => setData(r.data))
-      .catch((e) => setErr((e as Error).message));
-  }, [teamId, seasonFilter]);
+  const feed = useBoardFeed(useCallback(
+    () => fetchEloHistory(teamId!, seasonFilter || undefined), [teamId, seasonFilter],
+  ));
+  const data = feed.value?.data;
 
   const seasons = useMemo(() => {
     if (!data) return [];
@@ -47,11 +45,11 @@ export function EloTeamPage() {
     );
   }
 
-  if (err)
+  if (feed.status === "unavailable")
     return (
       <>
         <DocumentHead title="Team ELO" canonical={`/elo/${teamId ?? ""}`} />
-        <div className="lfg-error-banner" role="alert">{err}</div>
+        <FeedFailure label="the rating history" retry={feed.retry} />
       </>
     );
   if (!data)
