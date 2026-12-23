@@ -1,3 +1,4 @@
+import { classifyZone, isFreeThrow, pointsForShot } from "./shotAggregation";
 /**
  * Matchup Aggregator Service
  *
@@ -40,26 +41,12 @@ interface MatchupResult {
   shotTypeDistribution: Record<string, number>;
 }
 
-function getPointValue(shotType: string): number {
-  if (shotType.includes("3") || shotType.toLowerCase().includes("three")) return 3;
-  if (shotType.toLowerCase().includes("free")) return 1;
-  return 2;
-}
-
-function simplifyZone(shotZone: string | null | undefined, x: number, y: number): string {
-  if (shotZone) return shotZone;
-  const dist = Math.sqrt(x * x + y * y);
-  if (dist <= 40) return "Restricted Area";
-  if (dist <= 237 && Math.abs(x) < 80 && y < 190) return "Paint";
-  if (dist <= 237) return "Mid-Range";
-  return "Three-Point";
-}
-
 export function aggregateMatchup(
   offPlayerId: string,
   defPlayerId: string,
   shots: ContestedShotInput[],
 ): MatchupResult {
+  shots = shots.filter(s => !isFreeThrow(s.shotType));
   let totalMakes = 0;
   let totalPoints = 0;
   const zoneMap = new Map<string, { attempts: number; makes: number; points: number }>();
@@ -68,16 +55,16 @@ export function aggregateMatchup(
   for (const shot of shots) {
     if (shot.made) {
       totalMakes++;
-      totalPoints += getPointValue(shot.shotType);
+      totalPoints += pointsForShot(shot.shotType, shot.made);
     }
 
     // Zone breakdown
-    const zone = simplifyZone(shot.shotZone, shot.x, shot.y);
+    const zone = shot.shotZone || classifyZone(shot.x, shot.y);
     const entry = zoneMap.get(zone) ?? { attempts: 0, makes: 0, points: 0 };
     entry.attempts++;
     if (shot.made) {
       entry.makes++;
-      entry.points += getPointValue(shot.shotType);
+      entry.points += pointsForShot(shot.shotType, shot.made);
     }
     zoneMap.set(zone, entry);
 

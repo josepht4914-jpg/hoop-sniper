@@ -172,3 +172,25 @@ describe("summarizeReconciledRows", () => {
     expect(s.newestReconciledAt).toBe("2026-04-15T00:00:00.000Z");
   });
 });
+
+describe("separate grading and forecast error denominators", () => {
+  it("keeps pushes in continuous errors even in a push-only sample", () => {
+    const push = row({ predictedMid: 23, actualValue: 20, bookLine: 20, hitOver: null });
+    const pick = row({ predictedMid: 18, actualValue: 19, bookLine: 20, hitOver: false });
+    expect(summarizeReconciledRows([push]).byStat[0]).toMatchObject({
+      picksWithLine: 0, bias: 3, mae: 3,
+    });
+    expect(summarizeReconciledRows([push, pick]).byStat[0]).toMatchObject({
+      picksWithLine: 1, hitRate: 1, bias: 1, mae: 2,
+    });
+  });
+
+  it("does not turn neutral or tied calls into wagers", () => {
+    const summary = summarizeReconciledRows([
+      row({ leaning: "neutral", predictedMid: 20, actualValue: 22, bookLine: 19.5 }),
+      row({ predictedMid: 20, actualValue: 22, bookLine: 20 }),
+      row({ leaning: "over", predictedMid: 20, actualValue: 22, bookLine: 20 }),
+    ]);
+    expect(summary.byStat[0]).toMatchObject({ picksWithLine: 0, mae: 2, bias: -2 });
+  });
+});

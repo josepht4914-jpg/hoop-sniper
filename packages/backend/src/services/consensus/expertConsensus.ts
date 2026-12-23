@@ -102,14 +102,11 @@ async function fetchWithTimeout(
   init: RequestInit = {},
   timeoutMs = FETCH_TIMEOUT_MS,
 ): Promise<Response | null> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  // Keep the deadline active through body consumption, even after headers arrive.
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    return await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
   } catch {
     return null;
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -717,6 +714,7 @@ const STRUCTURED_SOURCES: StructuredSource[] = [
     tier: "high",
     async fetchPicks(opts) {
       return fetchBettingProsProps({
+        gameDate: opts.gameDate,
         homeAbbr: opts.homeAbbr,
         awayAbbr: opts.awayAbbr,
       });
@@ -753,9 +751,8 @@ for (const s of STRUCTURED_SOURCES) {
 //   projection.value           : BettingPros' projected stat value
 //   projection.diff            : edge over the consensus line
 //
-// We filter to ONLY the picks where one of the two teams matches
-// tonight's game (via team abbreviation) so each call returns exactly
-// the props relevant to that game.
+// Match both teams, the scheduled UTC tip and the source event ID.
+// A team alone is ambiguous during the scheduler's 30-hour window.
 //
 // Resilience:
 //   - HTTP failure or empty body returns []. Logged via the existing
@@ -790,6 +787,7 @@ interface BettingProsRawProp {
 }
 
 async function fetchBettingProsProps(opts: {
+  gameDate: Date;
   homeAbbr: string;
   awayAbbr: string;
 }): Promise<Array<{ pick: ExtractedPick; sourceUrl: string | null }>> {
@@ -807,62 +805,29 @@ async function fetchBettingProsProps(opts: {
   } catch {
     return [];
   }
-  // Pull out each prop record. Records are deeply nested but each
-  // begins with `"market_id":<num>,"event_id":` and ends at the end
-  // of the surrounding object. Rather than parse the whole document,
-  // we use a regex to find each record's start, then walk braces
-  // forward to find the matching close brace. Robust to any
-  // surrounding HTML/JS.
-  const startPattern = /"market_id":\d+,"event_id":\d+,"participant":/g;
+  // Parse each structured slate in isolation. A missing or closed event
+  // cannot authorize a pick for that team's following game.
   const records: BettingProsRawProp[] = [];
-  let match: RegExpExecArray | null;
-  while ((match = startPattern.exec(html)) !== null) {
-    const recordStart = match.index;
-    // Walk forward balancing braces to find the matching close.
-    let depth = 0;
-    let inString = false;
-    let escapeNext = false;
-    let recordEnd = -1;
-    // The match starts at `"market_id"` — back up to the opening `{`.
-    // Records are introduced by `,{...}` or `[{...}]`.
-    let openBrace = recordStart;
-    while (openBrace > recordStart - 50 && html[openBrace] !== "{") openBrace--;
-    if (html[openBrace] !== "{") continue;
-    for (let i = openBrace; i < html.length && i < openBrace + 8000; i++) {
-      const ch = html[i];
-      if (escapeNext) {
-        escapeNext = false;
-        continue;
-      }
-      if (ch === "\\") {
-        escapeNext = true;
-        continue;
-      }
-      if (ch === '"') {
-        inString = !inString;
-        continue;
-      }
-      if (inString) continue;
-      if (ch === "{") depth++;
-      else if (ch === "}") {
-        depth--;
-        if (depth === 0) {
-          recordEnd = i + 1;
-          break;
-        }
-      }
-    }
-    if (recordEnd < 0) continue;
+  for (const match of html.matchAll(/<script\b[^>]*\bisland-props\b[^>]*>([\s\S]*?)<\/script>/gi)) {
     try {
-      const obj = JSON.parse(
-        html.slice(openBrace, recordEnd),
-      ) as BettingProsRawProp;
-      records.push(obj);
+      const slate = JSON.parse(match[1]);
+      if (slate?.sport !== "NBA" || !Array.isArray(slate.events) || !Array.isArray(slate.pbcsData?.props)) continue;
+      const ids = new Set<number>();
+      for (const event of slate.events) {
+        if (event?.sport !== "NBA" || !Number.isSafeInteger(event.id) ||
+            event.home !== opts.homeAbbr || event.visitor !== opts.awayAbbr ||
+            !["scheduled", "created", "pre"].includes(event.status) ||
+            !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(event.scheduled)) continue;
+        const tip = Date.parse(event.scheduled.replace(" ", "T") + "Z");
+        if (tip > Date.now() && Math.abs(tip - opts.gameDate.getTime()) < 60_000) ids.add(event.id);
+      }
+      for (const prop of slate.pbcsData.props) {
+        if (prop?.sport === "NBA" && ids.has(prop.event_id)) records.push(prop);
+      }
     } catch {
-      // Malformed record, skip.
+      // Another island may still contain a valid slate.
     }
   }
-  // Filter to picks involving our home or away team and convert.
   const picks: Array<{ pick: ExtractedPick; sourceUrl: string | null }> = [];
   for (const r of records) {
     const stat = BETTINGPROS_MARKET_TO_STAT[String(r.market_id)];
@@ -873,7 +838,7 @@ async function fetchBettingProsProps(opts: {
     const side = r.projection?.recommended_side ?? null;
     if (side !== "over" && side !== "under") continue;
     const line = side === "over" ? r.over?.line : r.under?.line;
-    if (typeof line !== "number") continue;
+    if (typeof line !== "number" || !Number.isFinite(line)) continue;
     const projectedValue = r.projection?.value ?? null;
     const diff = r.projection?.diff ?? null;
     const fullName =
@@ -886,7 +851,7 @@ async function fetchBettingProsProps(opts: {
         side,
         line,
         rationale:
-          projectedValue != null && diff != null
+          typeof projectedValue === "number" && typeof diff === "number"
             ? `BettingPros projects ${projectedValue.toFixed(1)} (edge ${diff >= 0 ? "+" : ""}${diff.toFixed(1)} vs line)`
             : "BettingPros expert consensus",
         confidence: 0.7, // structured + ~100 expert aggregate → reasonably reliable
@@ -1012,11 +977,13 @@ const CLAUDE_BACKEND = process.env.HOOPSNIPER_CLAUDE_BACKEND ?? "auto";
 // logs). Reset on process restart.
 let apiBillingExhausted = false;
 
-async function extractPicksViaApi(text: string, systemPrompt: string): Promise<string | null> {
+async function extractPicksViaApi(text: string, systemPrompt: string, deadline: number): Promise<string | null> {
+  if (Date.now() >= deadline) return null;
   if (apiBillingExhausted) return null;
   try {
     const result = await claudeMessage(text, {
       system: systemPrompt,
+      deadline,
       maxTokens: 800,
       temperature: 0.1,
       model: "claude-haiku-4-5-20251001", // cheap, fast, deterministic enough
@@ -1041,20 +1008,17 @@ async function extractPicksViaApi(text: string, systemPrompt: string): Promise<s
 // Used as the FIRST-choice provider when GEMINI_API_KEY is set, since
 // it sidesteps both the Anthropic billing wall and the brittleness of
 // the Claude Code CLI on Windows.
-// Track Gemini rate-limit / auth state across the run, mirroring the
-// API-side `apiBillingExhausted` short-circuit. On the first 429 (rate
-// limit) or 401/403 (auth), we stop trying Gemini for the rest of the
-// process so the rest of the run goes straight to the next provider
-// instead of paying network latency on doomed requests.
-let geminiUnavailable = false;
+// A temporary provider error should not disable extraction until redeploy.
+let geminiRetryAt = 0;
 async function extractPicksViaGemini(
   text: string,
-  systemPrompt: string,
-): Promise<string | null> {
-  if (geminiUnavailable) return null;
+  systemPrompt: string, deadline: number): Promise<string | null> {
+  if (Date.now() >= deadline) return null;
+  if (Date.now() < geminiRetryAt) return null;
   try {
     const result = await geminiMessage(text, {
       system: systemPrompt,
+      deadline,
       maxTokens: 800,
       temperature: 0.1,
     });
@@ -1073,9 +1037,9 @@ async function extractPicksViaGemini(
       msg.includes("401") ||
       msg.includes("403")
     ) {
-      geminiUnavailable = true;
+      geminiRetryAt = Date.now() + 5 * 60_000;
       // eslint-disable-next-line no-console
-      console.warn("Gemini rate-limited or auth failed — skipping for the rest of this run");
+      console.warn("Gemini rate-limited or auth failed — retrying after a five-minute cooldown");
     }
     return null;
   }
@@ -1091,7 +1055,8 @@ async function extractPicksViaGemini(
 // 90s timeout: Claude Code spinup is ~5–10s; extraction on a typical
 // Reddit comment is ~2–5s; first call cold-caches the system prompt
 // (~7K tokens) which adds another 5s.
-async function extractPicksViaCli(text: string, systemPrompt: string): Promise<string | null> {
+async function extractPicksViaCli(text: string, systemPrompt: string, deadline: number): Promise<string | null> {
+  if (Date.now() >= deadline) return null;
   // Write the system prompt to a unique tempdir per invocation. The
   // tempdir is cleaned up in the finally block; the file inside it
   // dies with the dir.
@@ -1162,7 +1127,7 @@ async function extractPicksViaCli(text: string, systemPrompt: string): Promise<s
       }
       cleanup();
       resolve(null);
-    }, 90_000);
+    }, Math.max(1, Math.min(90_000, deadline - Date.now())));
     proc.stdout.on("data", (c: Buffer) => {
       stdout += c.toString("utf8");
     });
@@ -1230,6 +1195,7 @@ async function extractPicksViaCli(text: string, systemPrompt: string): Promise<s
 async function extractPicks(
   text: string,
   systemPrompt: string,
+  deadline: number,
 ): Promise<ExtractedPick[] | null> {
   let raw: string | null = null;
   // Provider chain: Gemini (free tier) → Anthropic API → Claude Code
@@ -1242,28 +1208,28 @@ async function extractPicks(
   // debugging or for users who want to consume only their Claude Pro
   // subscription budget.
   if (CLAUDE_BACKEND === "cli") {
-    raw = await extractPicksViaCli(text, systemPrompt);
+    raw = await extractPicksViaCli(text, systemPrompt, deadline);
     // FALLBACK on CLI failure — when the env is pinned to "cli" but
     // the subprocess fails (exit 1, timeout, NETWORK_NAME_DELETED on
     // Windows), still try API/Gemini before giving up. Without this
     // fallback, a single transient CLI failure produces 0 picks for
     // the entire scrape — exactly the bug we hit where the scheduler
     // stopped feeding fresh expert picks.
-    if (!raw && hasClaudeApiKey()) raw = await extractPicksViaApi(text, systemPrompt);
-    if (!raw && hasGeminiApiKey()) raw = await extractPicksViaGemini(text, systemPrompt);
+    if (!raw && hasClaudeApiKey()) raw = await extractPicksViaApi(text, systemPrompt, deadline);
+    if (!raw && hasGeminiApiKey()) raw = await extractPicksViaGemini(text, systemPrompt, deadline);
   } else if (CLAUDE_BACKEND === "api") {
     if (!hasClaudeApiKey()) return null;
-    raw = await extractPicksViaApi(text, systemPrompt);
-    if (!raw) raw = await extractPicksViaCli(text, systemPrompt);
+    raw = await extractPicksViaApi(text, systemPrompt, deadline);
+    if (!raw) raw = await extractPicksViaCli(text, systemPrompt, deadline);
   } else if (CLAUDE_BACKEND === "gemini") {
     if (!hasGeminiApiKey()) return null;
-    raw = await extractPicksViaGemini(text, systemPrompt);
-    if (!raw && hasClaudeApiKey()) raw = await extractPicksViaApi(text, systemPrompt);
+    raw = await extractPicksViaGemini(text, systemPrompt, deadline);
+    if (!raw && hasClaudeApiKey()) raw = await extractPicksViaApi(text, systemPrompt, deadline);
   } else {
     // auto: Gemini → API → CLI.
-    if (hasGeminiApiKey()) raw = await extractPicksViaGemini(text, systemPrompt);
-    if (!raw && hasClaudeApiKey()) raw = await extractPicksViaApi(text, systemPrompt);
-    if (!raw) raw = await extractPicksViaCli(text, systemPrompt);
+    if (hasGeminiApiKey()) raw = await extractPicksViaGemini(text, systemPrompt, deadline);
+    if (!raw && hasClaudeApiKey()) raw = await extractPicksViaApi(text, systemPrompt, deadline);
+    if (!raw) raw = await extractPicksViaCli(text, systemPrompt, deadline);
   }
   if (!raw) return null;
 
@@ -1274,9 +1240,9 @@ async function extractPicks(
   try {
     parsed = JSON.parse(body);
   } catch {
-    return [];
+    return null;
   }
-  if (!Array.isArray(parsed)) return [];
+  if (!Array.isArray(parsed)) return null;
   const out: ExtractedPick[] = [];
   for (const p of parsed) {
     if (!p || typeof p !== "object") continue;
@@ -1605,15 +1571,13 @@ export async function fetchExpertConsensus(
     errors: [],
     perSource: {},
   };
-  // We need EITHER the API key OR the local CLI logged in. The
-  // extractor handles the path selection internally; we just verify at
-  // least one of them looks reachable here so we can fail fast with a
-  // helpful error instead of running through 50 Reddit comments only
-  // to dump them all.
-  if (!hasClaudeApiKey() && CLAUDE_BACKEND !== "cli" && CLAUDE_BACKEND !== "auto") {
-    result.errors.push("No Claude auth configured (set ANTHROPIC_API_KEY or HOOPSNIPER_CLAUDE_BACKEND=cli)");
-    return result;
-  }
+  // Structured feeds need no AI. A Gemini-only installation should
+  // also be able to extract prose without an Anthropic key.
+  const proseEnabled = CLAUDE_BACKEND === "cli" ||
+    (CLAUDE_BACKEND === "gemini" ? hasGeminiApiKey() :
+     CLAUDE_BACKEND === "api" ? hasClaudeApiKey() :
+     hasGeminiApiKey() || hasClaudeApiKey() || process.env.NODE_ENV !== "production");
+  if (!proseEnabled) result.errors.push("Prose extraction unavailable. Using structured sources only.");
   const game = await prisma.game.findUnique({
     where: { id: gameId },
     include: { homeTeam: true, awayTeam: true },
@@ -1622,37 +1586,27 @@ export async function fetchExpertConsensus(
     result.errors.push(`game ${gameId} not found`);
     return result;
   }
+  if (game.date.getTime() <= Date.now() || game.homeScore != null || game.awayScore != null) return result;
   // Pull both rosters so we can resolve names from articles.
   const players = await prisma.player.findMany({
     where: { teamId: { in: [game.homeTeamId, game.awayTeamId] } },
     select: { id: true, firstName: true, lastName: true },
   });
   const nameToPlayerId = new Map<string, string>();
-  // First pass: full name + last-name. We add abbreviated forms in a
-  // second pass so we can detect ambiguity (e.g., on a roster with
-  // both "Josh Smith" and "Jalen Smith", we should NOT map "j smith"
-  // to either — it would be a coin-flip resolution).
+  // Only resolve aliases identifying exactly one roster member.
+  const ambiguous = new Set<string>();
   for (const p of players) {
-    nameToPlayerId.set(canonName(`${p.firstName} ${p.lastName}`), p.id);
-    nameToPlayerId.set(canonName(p.lastName), p.id);
-  }
-  // Second pass: build "F. LastName" → set-of-playerIds, then add an
-  // entry only when it's unique. This recovers picks scraped as
-  // "L. James", "A. Sengun", "J. Tatum" etc. — articles use first-
-  // initial form constantly and the previous resolver was missing all
-  // of them (~74% of scraped picks had null playerId before this fix).
-  const abbrevToPlayerIds = new Map<string, Set<string>>();
-  for (const p of players) {
-    const initial = (p.firstName ?? "").trim()[0] ?? "";
-    if (!initial) continue;
-    const abbrev = canonName(`${initial} ${p.lastName}`);
-    if (!abbrevToPlayerIds.has(abbrev)) abbrevToPlayerIds.set(abbrev, new Set());
-    abbrevToPlayerIds.get(abbrev)!.add(p.id);
-  }
-  for (const [abbrev, ids] of abbrevToPlayerIds) {
-    if (ids.size === 1) nameToPlayerId.set(abbrev, [...ids][0]);
-    // Skip ambiguous abbreviations — better to lose a pick than
-    // attribute it to the wrong player.
+    const first = p.firstName.trim();
+    for (const alias of [first + " " + p.lastName, first.charAt(0) + " " + p.lastName, p.lastName]) {
+      const key = canonName(alias);
+      if (!key || ambiguous.has(key)) continue;
+      if (nameToPlayerId.has(key) && nameToPlayerId.get(key) !== p.id) {
+        nameToPlayerId.delete(key);
+        ambiguous.add(key);
+      } else {
+        nameToPlayerId.set(key, p.id);
+      }
+    }
   }
   const playerNames = players.map((p) => `${p.firstName} ${p.lastName}`);
 
@@ -1661,7 +1615,7 @@ export async function fetchExpertConsensus(
   // /api/admin/scraper-health can show which scrapers are silently
   // returning nothing.
   const perSourceSlices = await Promise.all(
-    SOURCES.map(async (s): Promise<{ source: string; slices: ArticleSlice[]; errorMsg: string | null }> => {
+    (proseEnabled ? SOURCES : []).map(async (s): Promise<{ source: string; slices: ArticleSlice[]; errorMsg: string | null }> => {
       try {
         const sliceList = await s.fetch({
           gameDate: game.date,
@@ -1709,14 +1663,20 @@ export async function fetchExpertConsensus(
   // are skipped — their picks are in expert_picks from the earlier
   // tick and re-extracting identical text just re-produces them.
   const allPicks: Array<{ pick: ExtractedPick; source: string; sourceUrl: string | null }> = [];
+  const processedKeys = new Set<string>();
+  const extractionDeadline = Math.min(game.date.getTime(), Date.now() + 60_000);
   for (const sl of slices) {
+    if (Date.now() >= extractionDeadline) break;
     const seenKey = sliceSeenKey(gameId, sl.text);
-    if (isSliceSeen(seenKey)) continue;
-    const picks = await extractPicks(sl.text, systemPrompt);
+    if (isSliceSeen(seenKey) || processedKeys.has(seenKey)) continue;
+    const picks = await extractPicks(sl.text, systemPrompt, extractionDeadline);
     // null = every provider failed — leave the slice unmarked so the
     // next tick retries it once the provider recovers.
-    if (picks == null) continue;
-    markSliceSeen(seenKey);
+    if (picks == null) {
+      if (result.perSource[sl.source]) result.perSource[sl.source].errorMsg = "Extraction failed. Will retry.";
+      continue;
+    }
+    processedKeys.add(seenKey);
     for (const p of picks) {
       allPicks.push({ pick: p, source: sl.source, sourceUrl: sl.sourceUrl });
     }
@@ -1767,7 +1727,9 @@ export async function fetchExpertConsensus(
   // Match to roster + upsert. Dedupe per source: if a single Reddit
   // commenter mentioned the same pick twice, only keep the first
   // (our unique key is gameId/playerId/stat/source).
+  let writeFailed = false;
   for (const { pick, source, sourceUrl } of allPicks) {
+    if (game.date.getTime() <= Date.now()) break;
     const playerId = nameToPlayerId.get(canonName(pick.playerName)) ?? null;
     if (playerId) result.picksMatched++;
     const playerNameRaw = pick.playerName.slice(0, 120);
@@ -1834,11 +1796,15 @@ export async function fetchExpertConsensus(
       const stat = result.perSource[source];
       if (stat) stat.picksWritten++;
     } catch (e) {
+      writeFailed = true;
       result.errors.push(
         `upsert ${pick.playerName} ${pick.stat}: ${(e as Error).message}`,
       );
     }
   }
+
+  // Never suppress retries for a slice whose picks failed to persist.
+  if (!writeFailed) for (const key of processedKeys) markSliceSeen(key);
 
   // Emit per-source health entries to the ring buffer so the admin
   // endpoint can show recent activity. One ring entry per (source,
@@ -1870,8 +1836,9 @@ export interface ExpertAgreement {
   // Sum of confidences on the agreeing side (cap at agreeCount). Useful
   // for tie-breaking when two players have the same agreeCount.
   agreeConfidence: number;
-  // Most-common rationale snippet on the agreeing side, for display.
+  // Highest-confidence rationale on the agreeing side.
   topRationale: string | null;
+  byLine?: Map<number, Record<"over" | "under", ExpertAgreement>>;
 }
 
 export type ExpertAgreementMap = Map<string, Map<ExpertPickStat, ExpertAgreement>>;
@@ -1881,110 +1848,56 @@ export async function loadExpertAgreement(
   gameId: string,
 ): Promise<ExpertAgreementMap> {
   const out: ExpertAgreementMap = new Map();
+  const now = new Date();
   const rows = await prisma.expertPick.findMany({
-    where: { gameId, playerId: { not: null }, side: { not: null } },
+    where: { gameId, playerId: { not: null }, side: { in: ["over", "under"] }, line: { gt: 0 } },
+    select: {
+      playerId: true, stat: true, line: true, side: true, source: true, rationale: true,
+      extractionConfidence: true, fetchedAt: true, game: { select: { date: true } },
+    },
+    orderBy: [{ fetchedAt: "desc" }, { id: "asc" }],
   });
-  // Group by (playerId, stat).
-  type RowsByKey = Map<string, typeof rows>;
-  const byKey: RowsByKey = new Map();
-  for (const r of rows) {
-    if (!r.playerId) continue;
-    const key = `${r.playerId}::${r.stat}`;
-    const arr = byKey.get(key) ?? [];
-    arr.push(r);
-    byKey.set(key, arr);
+  const seen = new Set<string>();
+  const topConfidence = new Map<ExpertAgreement, number>();
+  function empty(): ExpertAgreement {
+    return { agreeCount: 0, disagreeCount: 0, agreeConfidence: 0, topRationale: null };
   }
-  for (const [key, group] of byKey) {
-    const [playerId, stat] = key.split("::");
-    // Within a (playerId, stat), an expert source can only contribute
-    // one row (uniq constraint), but if the same source took different
-    // sides over time we'd see one row representing "the latest take."
-    // Count the distinct sources on each side.
-    const overSources = new Set<string>();
-    const underSources = new Set<string>();
-    let overConf = 0;
-    let underConf = 0;
-    let topRationale: { text: string; conf: number; side: "over" | "under" } | null = null;
-    for (const r of group) {
-      if (r.side === "over") {
-        overSources.add(r.source);
-        overConf += r.extractionConfidence ?? 0.5;
-        if (r.rationale && (!topRationale || (r.extractionConfidence ?? 0) > topRationale.conf)) {
-          topRationale = {
-            text: r.rationale,
-            conf: r.extractionConfidence ?? 0.5,
-            side: "over",
-          };
-        }
-      } else if (r.side === "under") {
-        underSources.add(r.source);
-        underConf += r.extractionConfidence ?? 0.5;
-        if (r.rationale && (!topRationale || (r.extractionConfidence ?? 0) > topRationale.conf)) {
-          topRationale = {
-            text: r.rationale,
-            conf: r.extractionConfidence ?? 0.5,
-            side: "under",
-          };
-        }
-      }
+  for (const r of rows) {
+    if (!r.playerId || !(r.line != null && r.line > 0 && Number.isFinite(r.line)) ||
+        (r.side !== "over" && r.side !== "under") ||
+        !(r.fetchedAt < r.game.date && r.fetchedAt <= now)) continue;
+    const key = JSON.stringify([r.playerId, r.stat, r.source]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const stat = r.stat as ExpertPickStat;
+    const byStat = out.get(r.playerId) ?? new Map<ExpertPickStat, ExpertAgreement>();
+    out.set(r.playerId, byStat);
+    const byLine = byStat.get(stat)?.byLine ?? new Map<number, Record<"over" | "under", ExpertAgreement>>();
+    byStat.set(stat, { ...empty(), byLine });
+    const pair = byLine.get(r.line) ?? { over: empty(), under: empty() };
+    byLine.set(r.line, pair);
+    const agrees = pair[r.side];
+    const confidence = r.extractionConfidence != null && Number.isFinite(r.extractionConfidence)
+      ? Math.max(0, Math.min(1, r.extractionConfidence)) : 0.5;
+    agrees.agreeCount++;
+    agrees.agreeConfidence += confidence;
+    pair[r.side === "over" ? "under" : "over"].disagreeCount++;
+    if (r.rationale && confidence > (topConfidence.get(agrees) ?? -1)) {
+      agrees.topRationale = r.rationale;
+      topConfidence.set(agrees, confidence);
     }
-    // We don't know the model's side here — caller decides which "side"
-    // is "agree". Store both directions; caller picks based on its
-    // model leaning.
-    const agreement: ExpertAgreement = {
-      // Caller fills these in based on its leaning. We pre-populate
-      // with OVER as agree by convention; loadExpertAgreement returns
-      // the raw counts and the caller picks the right side.
-      agreeCount: overSources.size,
-      disagreeCount: underSources.size,
-      agreeConfidence: overConf,
-      topRationale: topRationale?.text ?? null,
-    };
-    // Stash both directions in a custom shape: agree/disagree are per
-    // OVER assumption; the caller flips them when the model leans
-    // under. Encoded by an extra `_underData` field that the consumer
-    // can detect — easier than introducing a new container type for
-    // this internal-only helper.
-    (agreement as unknown as { _underData: { agreeCount: number; disagreeCount: number; agreeConfidence: number } })._underData = {
-      agreeCount: underSources.size,
-      disagreeCount: overSources.size,
-      agreeConfidence: underConf,
-    };
-    let inner = out.get(playerId);
-    if (!inner) {
-      inner = new Map();
-      out.set(playerId, inner);
-    }
-    inner.set(stat as ExpertPickStat, agreement);
   }
   return out;
 }
 
-// Resolve the agreement counts FROM the model's leaning. Flips the
-// over/under interpretation when the model leans under so callers can
-// just ask "how many experts agree with us?" without doing the flip
-// themselves.
+// A call on a different threshold cannot establish agreement with this pick.
 export function agreementForLeaning(
   agg: ExpertAgreement | undefined,
   modelLeaning: "over" | "under" | "neutral",
+  bookLine?: number | null,
 ): ExpertAgreement | null {
-  if (!agg) return null;
-  if (modelLeaning === "neutral") return null;
-  if (modelLeaning === "over") {
-    return {
-      agreeCount: agg.agreeCount,
-      disagreeCount: agg.disagreeCount,
-      agreeConfidence: agg.agreeConfidence,
-      topRationale: agg.topRationale,
-    };
-  }
-  // Flip under-side data.
-  const under = (agg as unknown as { _underData?: { agreeCount: number; disagreeCount: number; agreeConfidence: number } })._underData;
-  if (!under) return null;
-  return {
-    agreeCount: under.agreeCount,
-    disagreeCount: under.disagreeCount,
-    agreeConfidence: under.agreeConfidence,
-    topRationale: agg.topRationale,
-  };
+  if (!agg || modelLeaning === "neutral") return null;
+  if (!agg.byLine) return modelLeaning === "over" ? agg : null;
+  if (bookLine == null) return null;
+  return agg.byLine.get(bookLine)?.[modelLeaning] ?? null;
 }

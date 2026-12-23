@@ -5,6 +5,17 @@
 // duplicating the H2H tally.
 
 import type { PrismaClient } from "@prisma/client";
+import { isEloFinal } from "./analytics/eloEngine";
+
+// Match the playoff adjustment horizon. Anchor each series on its own
+// fixture so historical slates never depend on today's date.
+export const SERIES_WINDOW_MS = 45 * 86_400_000;
+function seriesBounds(rows: Array<{ date?: Date }>) {
+  const now = Date.now();
+  const times = rows.map(r => r.date?.getTime() ?? now);
+  return { gte: new Date(Math.min(...times) - SERIES_WINDOW_MS), lte: new Date(Math.max(...times)) };
+}
+
 
 // NBA's externalId encodes game type. `00X` prefix:
 //   002 = regular season
@@ -13,12 +24,12 @@ import type { PrismaClient } from "@prisma/client";
 // playoff teams should NOT count toward series wins — without that
 // filter, a regular-season blowout from earlier in the same calendar
 // window prematurely closes a live playoff series.
-function isPlayoffGame(extId: string): boolean {
+export function isPlayoffGame(extId: string): boolean {
   return /(?:^|_)004\d/.test(extId);
 }
 
 // Drop "if necessary" playoff games whose series has already ended.
-// Logic: tally last-30-day playoff H2H wins per team-pair; if either
+// Logic: tally prior playoff H2H wins per team-pair; if either
 // team in an unplayed playoff game has 4+ wins, drop it. Played games
 // (with scores) and regular-season games always pass through.
 //
@@ -27,20 +38,21 @@ function isPlayoffGame(extId: string): boolean {
 export async function filterClosedPlayoffSeries<
   T extends {
     id: string;
+    date?: Date;
     homeScore: number | null;
     awayScore: number | null;
     homeTeamId: string;
     awayTeamId: string;
     externalId: string;
   },
->(prisma: PrismaClient, rows: T[]): Promise<T[]> {
+>(prisma: PrismaClient, rows: T[], asOf = new Date()): Promise<T[]> {
   const unplayed = rows.filter((g) => g.homeScore == null || g.awayScore == null);
   const playoffUnplayed = unplayed.filter((g) => isPlayoffGame(g.externalId));
   if (playoffUnplayed.length === 0) return rows;
   const pairKey = (a: string, b: string): string => (a < b ? `${a}|${b}` : `${b}|${a}`);
   const pairs = new Set<string>();
   for (const g of playoffUnplayed) pairs.add(pairKey(g.homeTeamId, g.awayTeamId));
-  const since = new Date(Date.now() - 30 * 86_400_000);
+  const bounds = seriesBounds(playoffUnplayed);
   const teamIds = new Set<string>();
   for (const g of playoffUnplayed) {
     teamIds.add(g.homeTeamId);
@@ -48,7 +60,7 @@ export async function filterClosedPlayoffSeries<
   }
   const recent = await prisma.game.findMany({
     where: {
-      date: { gte: since },
+      date: { gte: bounds.gte, lt: new Date(Math.min(+bounds.lte, +asOf, Date.now())) },
       homeScore: { not: null },
       awayScore: { not: null },
       homeTeamId: { in: Array.from(teamIds) },
@@ -56,30 +68,33 @@ export async function filterClosedPlayoffSeries<
     },
     select: {
       externalId: true,
+      date: true,
       homeTeamId: true,
       awayTeamId: true,
       homeScore: true,
       awayScore: true,
     },
   });
-  const winsByPairAndTeam = new Map<string, Map<string, number>>();
-  for (const g of recent) {
-    if (!isPlayoffGame(g.externalId)) continue;
-    const k = pairKey(g.homeTeamId, g.awayTeamId);
-    if (!pairs.has(k)) continue;
-    const winner = (g.homeScore ?? 0) > (g.awayScore ?? 0) ? g.homeTeamId : g.awayTeamId;
-    const inner = winsByPairAndTeam.get(k) ?? new Map<string, number>();
-    inner.set(winner, (inner.get(winner) ?? 0) + 1);
-    winsByPairAndTeam.set(k, inner);
+  const byPair = new Map<string, typeof recent>();
+  for (const game of recent) {
+    if (!isPlayoffGame(game.externalId) || !isEloFinal(game)) continue;
+    const key = pairKey(game.homeTeamId, game.awayTeamId);
+    if (!pairs.has(key)) continue;
+    const games = byPair.get(key) ?? [];
+    games.push(game);
+    byPair.set(key, games);
   }
   return rows.filter((g) => {
     if (g.homeScore != null && g.awayScore != null) return true;
     if (!isPlayoffGame(g.externalId)) return true;
-    const k = pairKey(g.homeTeamId, g.awayTeamId);
-    const wins = winsByPairAndTeam.get(k);
-    if (!wins) return true;
-    for (const w of wins.values()) {
-      if (w >= 4) return false;
+    const tip = g.date?.getTime() ?? Date.now();
+    const wins = new Map<string, number>();
+    for (const prior of byPair.get(pairKey(g.homeTeamId, g.awayTeamId)) ?? []) {
+      if (+prior.date >= tip || +prior.date < tip - SERIES_WINDOW_MS) continue;
+      const winner = prior.homeScore! > prior.awayScore! ? prior.homeTeamId : prior.awayTeamId;
+      const count = (wins.get(winner) ?? 0) + 1;
+      if (count >= 4) return false;
+      wins.set(winner, count);
     }
     return true;
   });
@@ -112,6 +127,7 @@ export interface SeriesContext {
 export async function computeSeriesContexts<
   T extends {
     id: string;
+    date?: Date;
     homeTeamId: string;
     awayTeamId: string;
     externalId: string;
@@ -121,19 +137,17 @@ export async function computeSeriesContexts<
   const playoffRows = rows.filter((r) => isPlayoffGame(r.externalId));
   if (playoffRows.length === 0) return out;
 
-  // Look up at most 30 days of recent + scheduled H2H games for each
-  // playoff team-pair on the slate. 30 days easily covers a 7-game
-  // first or second-round series; finals can stretch ~14 days.
+  // Include earlier placeholders when determining each scheduled game number.
   const pairKey = (a: string, b: string): string => (a < b ? `${a}|${b}` : `${b}|${a}`);
   const teamIds = new Set<string>();
   for (const r of playoffRows) {
     teamIds.add(r.homeTeamId);
     teamIds.add(r.awayTeamId);
   }
-  const since = new Date(Date.now() - 30 * 86_400_000);
+  const bounds = seriesBounds(playoffRows);
   const allGames = await prisma.game.findMany({
     where: {
-      date: { gte: since },
+      date: bounds,
       homeTeamId: { in: Array.from(teamIds) },
       awayTeamId: { in: Array.from(teamIds) },
     },
@@ -148,7 +162,7 @@ export async function computeSeriesContexts<
       homeTeam: { select: { abbreviation: true } },
       awayTeam: { select: { abbreviation: true } },
     },
-    orderBy: { date: "asc" },
+    orderBy: [{date:"asc"}, {id:"asc"}],
   });
 
   // Group by team-pair, playoff games only.
@@ -163,7 +177,8 @@ export async function computeSeriesContexts<
 
   for (const r of playoffRows) {
     const k = pairKey(r.homeTeamId, r.awayTeamId);
-    const seriesGames = byPair.get(k);
+    const target = r.date?.getTime() ?? Date.now();
+    const seriesGames = byPair.get(k)?.filter(g => +g.date >= target - SERIES_WINDOW_MS && +g.date <= target);
     if (!seriesGames || seriesGames.length === 0) continue;
 
     const idx = seriesGames.findIndex((g) => g.id === r.id);
@@ -178,8 +193,8 @@ export async function computeSeriesContexts<
     let awayWins = 0;
     for (let i = 0; i < idx; i++) {
       const sg = seriesGames[i];
-      if (sg.homeScore == null || sg.awayScore == null) continue;
-      const winnerId = sg.homeScore > sg.awayScore ? sg.homeTeamId : sg.awayTeamId;
+      if (sg.date >= seriesGames[idx].date || +sg.date >= Date.now() || !isEloFinal(sg)) continue;
+      const winnerId = sg.homeScore! > sg.awayScore! ? sg.homeTeamId : sg.awayTeamId;
       if (winnerId === r.homeTeamId) homeWins++;
       else if (winnerId === r.awayTeamId) awayWins++;
     }

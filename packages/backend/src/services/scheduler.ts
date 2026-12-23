@@ -7,10 +7,12 @@
 
 import { PrismaClient } from "@prisma/client";
 import { withRetry } from "../db";
+import { DatabaseAvailability } from "./observability/databaseAvailability";
 import { ingestNbaInjuries } from "./ingest/nbaInjuries";
 import { ingestNbaSchedule } from "./ingest/nbaStats";
 import { backfillMissingPlayByPlay } from "./ingest/nbaPlayByPlay";
-import { runEloBackfill } from "./analytics/eloEngine";
+import { isEloFinal, runEloBackfill } from "./analytics/eloEngine";
+import { createScheduledEloReplay } from "./analytics/scheduledElo";
 import { reconcilePredictions } from "./analytics/calibration";
 import { reconcilePlayerPropPredictions } from "./analytics/playerPropCalibration";
 import { ingestNbaAdvancedStats } from "./ingest/nbaAdvancedStats";
@@ -97,6 +99,7 @@ function scoreFastLockHeld(flags: {
 export function startScheduler(
   prisma: PrismaClient,
   logger?: { info: (...a: unknown[]) => void; error: (...a: unknown[]) => void },
+  database = new DatabaseAvailability(prisma),
 ): SchedulerState {
   const flags = {
     injuryInFlight: false,
@@ -110,9 +113,11 @@ export function startScheduler(
   const cancels: Cancel[] = [];
 
   const injuryMs = num(process.env.INJURY_POLL_INTERVAL_MS, 180_000);
-  // Default: hourly. Each run is one JSON fetch from NBA CDN + one O(games)
-  // ELO pass, so the load is trivial and 1h means new finals appear within
-  // ~60 min of the final horn at worst.
+  // The startup recovery and hourly ingest can fire together. Share only an
+  // in-flight probe so an outage doesn't launch a full chain of failed jobs.
+  const checkDatabase = () => database.probe();
+
+  const replayElo = createScheduledEloReplay(prisma);
   const eloMs = num(process.env.ELO_REFRESH_INTERVAL_MS, 3_600_000);
 
   if (injuryMs > 0) {
@@ -124,19 +129,12 @@ export function startScheduler(
     const IDLE_SKIP = Math.max(1, Math.floor(1_800_000 / injuryMs));
     const h = setInterval(async () => {
       if (flags.injuryInFlight) return;
-      // This await sits OUTSIDE the try below — a persistent DB error
-      // here would surface as an unhandled rejection from the interval
-      // callback and can take the whole process down. Fail closed to
-      // the idle cadence instead: the ingest still runs every
-      // IDLE_SKIP ticks and its own errors are caught below.
-      const gameSoon = await anyGameWithinHours(prisma, 3).catch(() => false);
-      if (!gameSoon) {
-        idleCounter++;
-        if (idleCounter < IDLE_SKIP) return;
-      }
-      idleCounter = 0;
       flags.injuryInFlight = true;
       try {
+        if (!await database.allowRead()) return;
+        const gameSoon = await anyGameWithinHours(prisma, 3);
+        if (!gameSoon && ++idleCounter < IDLE_SKIP) return;
+        idleCounter = 0;
         const r = await ingestNbaInjuries();
         logger?.info({ scheduler: "injuries", ...r });
       } catch (err) {
@@ -171,7 +169,21 @@ export function startScheduler(
   //
   // This runs ONCE per worker lifetime, on top of (not replacing) the
   // hourly cron. Belt + suspenders.
-  void (async () => {
+  let retryRecovery: NodeJS.Timeout | undefined;
+  let stopped = false;
+  cancels.push(() => {
+    stopped = true;
+    clearTimeout(retryRecovery);
+  });
+  const recover = async () => {
+    try {
+      await checkDatabase();
+    } catch {
+      // Preserve the wider startup sweep if the worker booted during an outage.
+      if (!stopped) retryRecovery = setTimeout(recover, 5 * 60_000);
+      return;
+    }
+    if (stopped) return;
     try {
       logger?.info?.({ scheduler: "startupRecovery", action: "begin" });
       const t0 = Date.now();
@@ -192,7 +204,8 @@ export function startScheduler(
     } catch (err) {
       logger?.error?.({ scheduler: "startupRecovery", err: (err as Error).message });
     }
-  })();
+  };
+  void recover();
 
   if (eloMs > 0) {
     // Re-ingest NBA schedule (picks up new finals), refresh play-by-play,
@@ -230,6 +243,7 @@ export function startScheduler(
       flags.eloInFlightGen++;
       const myGen = flags.eloInFlightGen;
       try {
+        await checkDatabase();
         // May 2026 audit: each phase now has its own try/catch so a
         // single transient failure (NBA CDN blip, DB cold-start, BBR
         // scrape error) doesn't cascade into skipping every later
@@ -245,7 +259,7 @@ export function startScheduler(
           maxGames: 25,
           logger: logger as { info?: (...a: unknown[]) => void; warn?: (...a: unknown[]) => void } | undefined,
         }).catch((err) => ({ error: (err as Error).message }));
-        const elo = await runEloBackfill(prisma).catch((err) => ({
+        const elo = await replayElo().catch((err) => ({
           error: (err as Error).message,
         }));
         // Reconcile predictions: any games that finished since the last
@@ -461,27 +475,13 @@ export function startScheduler(
       flags.scoreFastInFlightSince = Date.now();
       flags.scoreFastInFlightGen++;
       const myScoreGen = flags.scoreFastInFlightGen;
-      // Adaptive: are we in "game hours" (any unfinished game within
-      // ±4h of now — covers upcoming, in-progress, and just-ended)?
-      //
-      // Fail-OPEN (May 2026 audit): the prior `.catch(() => false)`
-      // defaulted to "no game window" on any DB error, which silently
-      // skipped ingestion — exactly the case we need to ingest IN.
-      // Now: on persistent error, default to TRUE so we still attempt
-      // the schedule fetch (NBA CDN call doesn't depend on our DB).
-      // Worst case: a few extra idle-period CDN calls, no user impact.
-      const inGameWindow = await withRetry(() => anyGameAroundNow(prisma, 4)).catch(() => true);
-      if (!inGameWindow) {
-        scoreIdleCounter++;
-        if (scoreIdleCounter < SCORE_IDLE_SKIP) {
-          if (flags.scoreFastInFlightGen === myScoreGen) {
-            flags.scoreFastInFlight = false;
-          }
-          return;
-        }
-      }
-      scoreIdleCounter = 0;
       try {
+        // The game-window query already retries transient errors. If it still
+        // fails, skip this tick. Ingest can't persist anything during an outage.
+        if (!await database.allowRead()) return;
+        const inGameWindow = await anyGameAroundNow(prisma, 4);
+        if (!inGameWindow && ++scoreIdleCounter < SCORE_IDLE_SKIP) return;
+        scoreIdleCounter = 0;
         // ingestNbaSchedule does an NBA CDN fetch then prisma upserts.
         // Wrap so a single transient connection blip doesn't kill the
         // whole tick. Windowed (July 2026 audit): this poll only needs
@@ -513,45 +513,31 @@ export function startScheduler(
         // played any of the freshly-ELO'd recent games. Lazy regen
         // happens on next user request OR via the prewarm sweeper.
         // Sweep runs at most once per scoreFastPoll tick (~5 min).
-        const eloBacklog = await withRetry(() =>
-          prisma.game.count({
+        // Older corrections belong to the hourly full replay. Scanning
+        // the entire season here let one intentionally skipped exhibition
+        // game trigger a season-wide read every five minutes.
+        const missing = await withRetry(() =>
+          prisma.game.findMany({
             where: {
               homeScore: { not: null },
               awayScore: { not: null },
+              date: { gte: new Date(Date.now() - 7 * 86_400_000), lt: new Date() },
               eloHistory: { none: {} },
             },
+            orderBy: { date: "asc" },
+            select: { date: true, externalId: true, homeScore: true, awayScore: true },
           }),
         );
-        if (eloBacklog > 0) {
-          logger?.info?.({ scheduler: "scoreFastPoll", eloBacklog, action: "running incremental ELO catch-up" });
-          // Truly incremental (July 2026 audit): reset:false seeds from
-          // the stored EloRating rows and skips games already present
-          // in EloHistory, so this sweep only applies the backlog
-          // instead of wiping + recomputing the whole season on every
-          // 5-min tick. sinceDate bounds the scan to the oldest
-          // unprocessed final (falling back to a 7-day window if that
-          // lookup blips — never unbounded, since a reset:false pass
-          // over multiple seasons would re-apply between-season
-          // regression to already-regressed ratings). The hourly
-          // refreshElo cron still does the authoritative full rebuild,
-          // which corrects any drift this fast path accrues.
-          const oldestBacklog = await withRetry(() =>
-            prisma.game.findFirst({
-              where: {
-                homeScore: { not: null },
-                awayScore: { not: null },
-                eloHistory: { none: {} },
-              },
-              orderBy: { date: "asc" },
-              select: { date: true },
-            }),
-          ).catch(() => null);
+        const backlog = missing.filter(isEloFinal);
+        if (backlog.length) {
+          logger?.info?.({ scheduler: "scoreFastPoll", eloBacklog: backlog.length, action: "running incremental ELO catch-up" });
           const eloResult = await runEloBackfill(prisma, {
             reset: false,
-            sinceDate: oldestBacklog?.date ?? new Date(Date.now() - 7 * 86_400_000),
-          }).catch((err) => ({
-            error: (err as Error).message,
-          }));
+            sinceDate: backlog[0].date,
+          });
+          // No committed change means no stale predictions. In particular,
+          // leave forecasts intact if a late game needs chronological replay.
+          if (!eloResult.gamesProcessed) return;
           // Find recent finished games (last 7 days) and the teams
           // they involve. Any upcoming game featuring those teams
           // whose MA was generated BEFORE the most recent relevant
@@ -562,7 +548,7 @@ export function startScheduler(
             where: {
               homeScore: { not: null },
               awayScore: { not: null },
-              date: { gte: new Date(Date.now() - 7 * 86_400_000) },
+              date: { gte: new Date(Date.now() - 7 * 86_400_000), lt: new Date() },
             },
             select: { date: true, homeTeamId: true, awayTeamId: true },
           });
@@ -588,7 +574,10 @@ export function startScheduler(
                   { awayTeamId: { in: teamIds } },
                 ],
               },
-              select: { id: true, homeTeamId: true, awayTeamId: true },
+              select: {
+                id: true, homeTeamId: true, awayTeamId: true,
+                matchupAnalyses: { select: { generatedAt: true } },
+              },
             });
             for (const ug of upcoming) {
               const homeRecent = mostRecentByTeam.get(ug.homeTeamId);
@@ -598,13 +587,15 @@ export function startScheduler(
                   ? new Date(Math.max(homeRecent.getTime(), awayRecent.getTime()))
                   : homeRecent ?? awayRecent ?? null;
               if (!mostRecentRelevant) continue;
-              const ma = await prisma.matchupAnalysis.findFirst({
-                where: { gameId: ug.id },
-                select: { generatedAt: true },
-              });
-              if (ma && ma.generatedAt < mostRecentRelevant) {
-                await prisma.matchupAnalysis.deleteMany({ where: { gameId: ug.id } });
-                invalidated++;
+              if (ug.matchupAnalyses.some(ma => ma.generatedAt < mostRecentRelevant)) {
+                const deleted = await prisma.matchupAnalysis.deleteMany({
+                  where: {
+                    gameId: ug.id,
+                    generatedAt: { lt: mostRecentRelevant },
+                    game: { date: { gt: new Date() }, homeScore: null, awayScore: null },
+                  },
+                });
+                invalidated += deleted.count;
               }
             }
           }
@@ -658,6 +649,7 @@ export function startScheduler(
     const STATS_PROJ_STARTUP_DELAY_MS = 30 * 1000;
     const runStatsProj = async (): Promise<void> => {
       try {
+        await checkDatabase();
         const r = await ingestStatsProjections(prisma);
         // eslint-disable-next-line no-console
         console.log(

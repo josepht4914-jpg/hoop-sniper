@@ -35,6 +35,7 @@
 // over-projection bias on the 2025-26 playoff sample (May 2026 audit).
 
 import prisma from "../../db";
+import { readStatsTable, toFloat } from "./nbaStatsFeed";
 
 const STATS_URL = "https://stats.nba.com/stats/leaguedashteamstats";
 
@@ -51,14 +52,6 @@ const STATS_HEADERS: Record<string, string> = {
   "x-nba-stats-token": "true",
   Connection: "keep-alive",
 };
-
-interface StatsResponse {
-  resultSets: Array<{
-    name: string;
-    headers: string[];
-    rowSet: Array<Array<string | number | null>>;
-  }>;
-}
 
 export interface AdvancedStatsResult {
   scope: string;
@@ -150,14 +143,14 @@ async function fetchAndStoreScope(
     errors.push(`${scope}: NBA Stats ${res.status}`);
     return { scope, teamsUpdated: 0, errors };
   }
-  let json: StatsResponse;
+  let json: unknown;
   try {
-    json = (await res.json()) as StatsResponse;
+    json = await res.json();
   } catch (err) {
     errors.push(`${scope}: parse error ${(err as Error).message}`);
     return { scope, teamsUpdated: 0, errors };
   }
-  const dash = json.resultSets?.find((s) => s.name === "LeagueDashTeamStats");
+  const dash = readStatsTable(json, "LeagueDashTeamStats");
   if (!dash) {
     errors.push(`${scope}: no LeagueDashTeamStats result set`);
     return { scope, teamsUpdated: 0, errors };
@@ -178,7 +171,7 @@ async function fetchAndStoreScope(
     orebPct: idx("OREB_PCT"),
     drebPct: idx("DREB_PCT"),
   };
-  if (i.teamId < 0 || i.offRating < 0 || i.defRating < 0 || i.pace < 0) {
+  if ([i.teamId, i.gp, i.offRating, i.defRating, i.netRating, i.pace].some((index) => index < 0)) {
     errors.push(`${scope}: missing required columns in response`);
     return { scope, teamsUpdated: 0, errors };
   }
@@ -190,6 +183,7 @@ async function fetchAndStoreScope(
   const rawTeamIds = dash.rowSet
     .map((r) => String(r[i.teamId] ?? ""))
     .filter(Boolean);
+  if (!rawTeamIds.length) return { scope, teamsUpdated: 0, errors };
   const externalIds = rawTeamIds.map((id) => `nba_${id}`);
   const ourTeams = await prisma.team.findMany({
     where: { externalId: { in: externalIds } },
@@ -202,12 +196,24 @@ async function fetchAndStoreScope(
     const rawId = String(row[i.teamId] ?? "");
     const teamId = teamIdByExternal.get(`nba_${rawId}`);
     if (!teamId) continue;
+    const gamesPlayed = toFloat(row[i.gp]);
+    const offRating = toFloat(row[i.offRating]);
+    const defRating = toFloat(row[i.defRating]);
+    const netRating = toFloat(row[i.netRating]);
+    const pace = toFloat(row[i.pace]);
+    // Unplayed teams can have empty ratings. Keep the previous snapshot until
+    // every required measurement is available, including signed net ratings.
+    if (
+      gamesPlayed === null || !Number.isInteger(gamesPlayed) || gamesPlayed <= 0 ||
+      offRating === null || offRating <= 0 || defRating === null || defRating <= 0 ||
+      netRating === null || pace === null || pace <= 0
+    ) continue;
     const data = {
-      gamesPlayed: Number(row[i.gp]) || 0,
-      offRating: Number(row[i.offRating]),
-      defRating: Number(row[i.defRating]),
-      netRating: Number(row[i.netRating]),
-      pace: Number(row[i.pace]),
+      gamesPlayed,
+      offRating,
+      defRating,
+      netRating,
+      pace,
       tsPct: i.tsPct >= 0 ? toFloat(row[i.tsPct]) : null,
       efgPct: i.efgPct >= 0 ? toFloat(row[i.efgPct]) : null,
       astPct: i.astPct >= 0 ? toFloat(row[i.astPct]) : null,
@@ -215,10 +221,8 @@ async function fetchAndStoreScope(
       orebPct: i.orebPct >= 0 ? toFloat(row[i.orebPct]) : null,
       drebPct: i.drebPct >= 0 ? toFloat(row[i.drebPct]) : null,
     };
-    // Skip rows where the core ratings are NaN (early-season teams with 0 GP
-    // sometimes return null/empty values).
-    if (!Number.isFinite(data.offRating) || !Number.isFinite(data.defRating)) continue;
     await prisma.teamAdvancedStats.upsert({
+      select: { id: true },
       where: { teamId_season_scope: { teamId, season, scope } },
       create: { teamId, season, scope, ...data, fetchedAt: new Date() },
       update: { ...data, fetchedAt: new Date() },
@@ -226,12 +230,6 @@ async function fetchAndStoreScope(
     updated++;
   }
   return { scope, teamsUpdated: updated, errors };
-}
-
-function toFloat(v: string | number | null): number | null {
-  if (v == null) return null;
-  const n = Number(v);
-  return Number.isFinite(n) ? n : null;
 }
 
 // e.g. "2025-26" for any date in the 2025-26 season. NBA seasons start in
@@ -251,16 +249,13 @@ async function fetchWithTimeout(
   fetchImpl: typeof fetch,
   timeoutMs: number,
 ): Promise<Response | null> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  // Keep the deadline active through body consumption, even after headers arrive.
   try {
     return await fetchImpl(url, {
       headers: STATS_HEADERS,
-      signal: controller.signal,
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch {
     return null;
-  } finally {
-    clearTimeout(timer);
   }
 }

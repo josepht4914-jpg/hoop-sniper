@@ -1,3 +1,4 @@
+import { priorFinals } from "./scoreEligibility";
 // Tracks how much of a shooter's recent baseline window was already
 // exposed to a given condition, so projection-time factors can avoid
 // double-counting whatever's already baked into the recent average.
@@ -89,7 +90,8 @@ export async function loadRecentBaselineContext(
   const logs = await prisma.playerGameLog.findMany({
     where: {
       playerId,
-      game: { homeScore: { not: null }, date: { lt: asOf } },
+      minutes: { gt: 0 },
+      game: priorFinals(new Date(Math.min(+asOf, Date.now()))),
     },
     select: {
       gameId: true,
@@ -119,8 +121,12 @@ export async function loadRecentBaselineContext(
   });
   const shooterTeamId = player?.teamId ?? null;
 
-  const games: RecentBaselineGame[] = logs.map((l) => {
-    const isHome = shooterTeamId !== null && shooterTeamId === l.game.homeTeamId;
+  // Without player-at-game roster history, omit unmatched games from
+  // contextual adjustments. Never assume a traded player was on the road.
+  const games: RecentBaselineGame[] = logs.filter(l => shooterTeamId && (
+    shooterTeamId === l.game.homeTeamId || shooterTeamId === l.game.awayTeamId
+  )).map((l) => {
+    const isHome = shooterTeamId === l.game.homeTeamId;
     return {
       gameId: l.gameId,
       date: l.game.date,
@@ -129,13 +135,15 @@ export async function loadRecentBaselineContext(
       shooterTeamId,
     };
   });
+  if (!games.length) return { ...EMPTY_CONTEXT, playerId };
   const gameIds = games.map((g) => g.gameId);
+  const opponentByGame = new Map(games.map(g => [g.gameId, g.opponentTeamId]));
 
   // Pull every PlayerGameLog row for these games — we'll filter to the
   // shooter's team to identify teammates who played.
   const teammateLogs = await prisma.playerGameLog.findMany({
-    where: { gameId: { in: gameIds } },
-    select: { playerId: true, gameId: true, player: { select: { teamId: true } } },
+    where: { gameId: { in: gameIds }, minutes: { gt: 0 } },
+    select: { playerId: true, gameId: true, minutes: true, player: { select: { teamId: true } } },
   });
   const teammatePresence = new Map<string, Set<string>>();
   const opponentPresence = new Map<string, Set<string>>();
@@ -147,9 +155,10 @@ export async function loadRecentBaselineContext(
   // teammatePresence; other-team players → opponentPresence (used for
   // the OpponentPresenceEffect double-dip gate).
   for (const log of teammateLogs) {
+    if (!(log.minutes > 0)) continue;
     if (log.player.teamId === shooterTeamId) {
       teammatePresence.get(log.gameId)?.add(log.playerId);
-    } else if (log.player.teamId) {
+    } else if (log.minutes >= 15 && log.player.teamId === opponentByGame.get(log.gameId)) {
       opponentPresence.get(log.gameId)?.add(log.playerId);
     }
   }
@@ -276,7 +285,7 @@ export function teammateRecentlyPresent(
   lookback = 3,
   threshold = 0.5,
 ): boolean {
-  if (ctx.games.length === 0) return true; // no data → don't fire spurious factor
+  if (ctx.games.length === 0 || lookback <= 0) return true; // no data → don't fire spurious factor
   const window = ctx.games.slice(0, Math.min(lookback, ctx.games.length));
   let inCount = 0;
   for (const g of window) {

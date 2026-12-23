@@ -25,14 +25,16 @@ it("starts ESPN only after a delay and keeps it until the primary retry succeeds
   const pending = new Promise<Response>(done => { resolve = done; });
   let attempts = 0;
   let fallbackCalls = 0;
+  let resolveRetry!: (response: Response) => void;
+  const pendingRetry = new Promise<Response>(done => { resolveRetry = done; });
   globalThis.fetch = mock(async (url: string) => {
-    if (url.includes("/games/upcoming")) return ++attempts === 1 ? pending : Response.json({ data: [] });
+    if (url.includes("/games/upcoming")) return ++attempts === 1 ? pending : pendingRetry;
     ++fallbackCalls;
     return Response.json({ events: [] });
   }) as unknown as typeof globalThis.fetch;
   const view = render(<MemoryRouter><UpcomingGamesPage /></MemoryRouter>);
   expect(fallbackCalls).toBe(0);
-  await act(async () => { await Bun.sleep(1260); });
+  await act(async () => { await Bun.sleep(700); });
   expect(fallbackCalls).toBe(1);
   expect(view.queryByRole("alert")).toBeNull();
   expect(view.getByText("ESPN scoreboard")).toBeDefined();
@@ -41,6 +43,9 @@ it("starts ESPN only after a delay and keeps it until the primary retry succeeds
   expect(fallbackCalls).toBe(1);
   await act(async () => { fireEvent.click(view.getByText("Try again")); });
   expect(attempts).toBe(2);
+  expect(view.getByText("ESPN scoreboard")).toBeDefined();
+  expect(fallbackCalls).toBe(1);
+  await act(async () => { resolveRetry(Response.json({ data: [] })); });
   expect(view.queryByText("ESPN scoreboard")).toBeNull();
   expect(view.getByText("No games listed.")).toBeDefined();
 });
@@ -52,7 +57,7 @@ it("replaces the temporary scoreboard if the primary request returns without a r
   globalThis.fetch = mock(async (url: string) => url.includes("/games/upcoming")
     ? pending : Response.json({ events: [] })) as unknown as typeof globalThis.fetch;
   const view = render(<MemoryRouter><UpcomingGamesPage /></MemoryRouter>);
-  await act(async () => { await Bun.sleep(1260); });
+  await act(async () => { await Bun.sleep(700); });
   expect(view.getByText("ESPN scoreboard")).toBeDefined();
   await act(async () => { resolve(Response.json({ data: [] })); });
   expect(view.queryByRole("alert")).toBeNull();

@@ -196,6 +196,7 @@ async function ingestOneGameMatchups(opts: {
       };
       try {
         await prisma.playerDefenderMatchup.upsert({
+          select: { id: true },
           where: {
             gameId_defenderId_shooterId: {
               gameId: gameDbId,

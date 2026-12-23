@@ -1559,11 +1559,19 @@ h4 { font-size: 1rem; }
 .fb-trigger:active {
   transform: translateY(0);
 }
-@media (max-width: 520px) {
+/* A fixed button over the bottom of the screen hides score and split
+   values on phones. Reserve its own space beside the theme control. */
+@media (max-width: 980px) {
+  .lfg-nav {
+    padding-right: calc(clamp(1rem, 3vw, 2rem) + 44px + .55rem);
+  }
   .fb-trigger-label {
     display: none;
   }
   .fb-trigger {
+    top: .85rem;
+    bottom: auto;
+    right: clamp(1rem, 3vw, 2rem);
     width: 44px;
     height: 44px;
     padding: 0;
@@ -1600,11 +1608,14 @@ h4 { font-size: 1rem; }
 .fb-panel {
   width: 100%;
   max-width: 540px;
+  max-height: calc(100vh - 2rem);
+  max-height: calc(100dvh - 2rem);
+  overscroll-behavior: contain;
   background: var(--app-surface);
   border: 1px solid var(--app-border-strong);
   border-radius: var(--app-radius-xl);
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
-  overflow: hidden;
+  overflow-y: auto;
   animation: fb-slide-up 0.25s cubic-bezier(0.2, 0.9, 0.3, 1.1);
 }
 @keyframes fb-slide-up {
@@ -2302,6 +2313,50 @@ h4 { font-size: 1rem; }
   gap: 1rem;
 }
 
+.lfg-prop-heading {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+@media (max-width: 520px) {
+  .lfg-prop-heading {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .lfg-prop-heading > :last-child {
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
+}
+
+/* Grade details fit on one line only when the player column has room. */
+.lfg-grade-row {
+  grid-template-columns: minmax(0, 1fr) 56px 60px 60px 110px 70px 180px;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 940px) {
+  .lfg-grade-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .lfg-grade-row > :last-child {
+    grid-column: 1 / -1;
+    justify-self: center;
+  }
+}
+
+/* Keep the profile name and game-window controls from sharing a zero-width track. */
+.lfg-player-hero-grid {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+.lfg-player-window {
+  align-items: flex-end;
+}
+@media (max-width: 850px) {
+  .lfg-player-hero-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .lfg-player-window {
+    align-items: flex-start;
+  }
+}
+
 /* Player split (player vs defender breakdown on the player page). */
 .lfg-player-split {
   display: grid;
@@ -2336,4 +2391,28 @@ h4 { font-size: 1rem; }
   --landing-text-muted: #475569;
   --landing-text-dim: #94a3b8;
   --lfg-text-secondary: var(--app-text-2);
+}
+
+/* Keep the scoreboard readable and its provenance visible even offline. */
+.scoreboard-backup {
+  display: flex;
+  flex-direction: column;
+  gap: .8rem;
+  margin-block: .5rem;
+}
+.scoreboard-backup-title { font-size: 1.1rem; margin: 0; }
+.scoreboard-backup-status { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
+.scoreboard-backup > p { margin: 0; }
+
+@media (min-width: 521px) {
+  .scoreboard-backup .dash-game-row {
+    grid-template-columns: minmax(96px, max-content) minmax(0, 1fr) auto minmax(0, 1fr) 18px;
+    padding: .75rem .9rem;
+  }
+}
+@media (min-width: 1000px) {
+  .scoreboard-backup .dash-game-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+  }
 }

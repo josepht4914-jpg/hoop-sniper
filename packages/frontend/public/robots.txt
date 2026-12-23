@@ -5,4 +5,4 @@ Allow: /
 # want it surfaced in search anyway.
 Disallow: /admin
 
-Sitemap: https://propedge.app/sitemap.xml
+Sitemap: https://hoopsniper.vercel.app/sitemap.xml

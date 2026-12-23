@@ -5,13 +5,13 @@ describe("computeOnOff", () => {
 
   const snapshots: LineupSnapshotInput[] = [
     // playerA is on home side, home scores 10, away scores 5
-    { homePlayers: "playerA,playerB,playerC,playerD,playerE", awayPlayers: "playerF,playerG,playerH,playerI,playerJ", homePoints: 10, awayPoints: 5 },
+    { gameId: "g1", homePlayers: "playerA,playerB,playerC,playerD,playerE", awayPlayers: "playerF,playerG,playerH,playerI,playerJ", homePoints: 10, awayPoints: 5 },
     // playerA is on home side, home scores 3, away scores 8
-    { homePlayers: "playerA,playerB,playerC,playerD,playerE", awayPlayers: "playerF,playerG,playerH,playerI,playerJ", homePoints: 3, awayPoints: 8 },
+    { gameId: "g1", homePlayers: "playerA,playerB,playerC,playerD,playerE", awayPlayers: "playerF,playerG,playerH,playerI,playerJ", homePoints: 3, awayPoints: 8 },
     // playerA is OFF court (benched), home scores 6, away scores 4
-    { homePlayers: "playerB,playerC,playerD,playerE,playerX", awayPlayers: "playerF,playerG,playerH,playerI,playerJ", homePoints: 6, awayPoints: 4 },
+    { gameId: "g1", homePlayers: "playerB,playerC,playerD,playerE,playerX", awayPlayers: "playerF,playerG,playerH,playerI,playerJ", homePoints: 6, awayPoints: 4 },
     // playerA is on away side, home scores 4, away scores 9
-    { homePlayers: "playerF,playerG,playerH,playerI,playerJ", awayPlayers: "playerA,playerB,playerC,playerD,playerE", homePoints: 4, awayPoints: 9 },
+    { gameId: "g2", homePlayers: "playerF,playerG,playerH,playerI,playerJ", awayPlayers: "playerA,playerB,playerC,playerD,playerE", homePoints: 4, awayPoints: 9 },
   ];
 
   it("should compute on/off with correct stint counts", () => {
@@ -50,7 +50,8 @@ describe("computeOnOff", () => {
     const result = computeOnOff("unknownPlayer", snapshots);
     expect(result.on.stints).toBe(0);
     expect(result.on.teamPoints).toBe(0);
-    expect(result.off.stints).toBe(4);
+    // No appearance means no game-specific team assignment.
+    expect(result.off.stints).toBe(0);
   });
 
   it("should handle empty snapshots", () => {

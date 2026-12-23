@@ -23,12 +23,23 @@ const pick = {
   playerId: "sample", gameId: "sample", gameLabel: "DAL @ BOS",
   teamAbbr: "DAL", stat: "points", playerName: "Example Player",
   strengthTier: "moderate", edge: 1.5, bookLine: 21.5, modelMid: 23,
-  side: "over", expertAgree: 1, expertDisagree: 0,
+  side: "over", expertAgree: 1, expertDisagree: 0, modelLow: 19, modelHigh: 27,
+  bookSource: "Test", score: 1.3, sharpAgreement: false,
+};
+const spread = {
+  gameId: "away", gameDate: game.date, bookSource: "QA", gameLabel: "DAL @ BOS",
+  market: "spread", bookLine: -5, modelValue: 1, edge: -4, score: 1.6, rationale: "Test", side: "away",
 };
 const errors = [];
 try {
   for (const width of [320, 390, 768, 1024, 1440]) {
-    const page = await browser.newPage({ baseURL, viewport: { width, height: 900 }, timeZoneId: "America/Chicago" });
+    const touch = width <= 768;
+    const page = await browser.newPage({
+      baseURL, viewport: { width, height: ({320:568,390:844,768:1024,1024:768})[width] ?? 900 },
+      timezoneId: "America/Chicago", hasTouch: touch, isMobile: touch,
+    });
+    const activate = locator => touch ? locator.tap() : locator.click();
+    assert.equal(await page.evaluate(() => navigator.maxTouchPoints > 0), touch);
     page.on("pageerror", error => errors.push(error));
     page.setDefaultTimeout(5000);
     let games = { status: 503, json: { error: "private diagnostic details" } };
@@ -60,13 +71,21 @@ try {
     assert.match(await page.locator("output").innerText(), /0 of 10/);
     await page.getByRole("slider").press("Home");
     assert.match(await page.locator("output").innerText(), /10 of 10/);
-    await page.getByText("Open game board").click();
-    await page.getByText("Example Player").waitFor();
+    const opened = performance.now();
+    await activate(page.getByText("Open game board"));
+    try {
+      await page.getByText("Example Player").waitFor();
+    } catch (error) {
+      console.error({width, url:page.url(), propCalls, errors, content:await page.locator("body").innerText()});
+      throw error;
+    }
+    const playerMs = Math.round(performance.now() - opened);
+    assert.equal(await page.locator(".dash-pick-edge").innerText(), "+1.5");
     await page.getByRole("alert").waitFor();
     assert.doesNotMatch(await page.locator("main").innerText(), /No games|private diagnostic/);
     await checkLayout("partial");
     games = { json: { data: [game] } };
-    await page.getByText("Try again").click();
+    await activate(page.getByText("Try again"));
     await page.locator(".dash-game-final").waitFor();
     assert.equal(propCalls, 1);
     assert.match(await page.locator(".dash-game-time").innerText(), /Dec 27/);
@@ -75,11 +94,11 @@ try {
     if (width <= 768) {
       const links = page.locator("#lfg-nav-links");
       assert.equal(await links.isVisible(), false);
-      await page.getByLabel("Open navigation").click();
+      await activate(page.getByLabel("Open navigation"));
       assert.equal(await links.isVisible(), true);
-      await page.getByLabel("Close navigation").click();
+      await activate(page.getByLabel("Close navigation"));
     }
-    await page.getByText("View all games").click();
+    await activate(page.getByText("View all games"));
     await page.locator(".lfg-game-card").waitFor();
     await checkLayout("schedule");
     await page.evaluate(() => {
@@ -92,17 +111,71 @@ try {
     games = { json: { data: null } };
     props = { status: 500, json: { error: true } };
     await page.goto("/dashboard");
-    await page.getByRole("alert").nth(1).waitFor();
+    await page.getByRole("alert").filter({hasText:"player props"}).waitFor();
     assert.doesNotMatch(await page.locator("main").innerText(), /No games|No player props|Example Player|FINAL/);
     games = { json: { data: [] } };
     props = { json: { data: [], gameBets: [] } };
-    await page.getByText("Try again").first().click();
-    await page.getByText("Try again").click();
+    await activate(page.getByRole("alert").filter({hasText:"Hoop Sniper schedule"}).getByText("Try again"));
+    await activate(page.getByRole("alert").filter({hasText:"player props"}).getByText("Try again"));
     await page.getByRole("heading", { name: "No games listed" }).waitFor();
     await page.getByRole("heading", { name: "No player props listed" }).waitFor();
     await checkLayout("empty");
+    // HTTP 200 alone cannot prove that the rows are safe for the board.
+    // Neither a malformed row nor a failed refresh may become a cached empty slate.
+    await page.evaluate(() => sessionStorage.clear());
+    games = { json: { data: [{}] } };
+    props = { json: { data: [{...pick, bookLine: null}], gameBets: [] } };
+    await page.reload();
+    const scheduleError = page.getByRole("alert").filter({ hasText:"Hoop Sniper schedule" });
+    const propError = page.getByRole("alert").filter({ hasText:"player props" });
+    await scheduleError.waitFor();
+    await propError.waitFor();
+    assert.doesNotMatch(await page.locator("body").innerText(), /Something broke|No games listed|No player props listed/);
+    games = { json: { data: [{...game, homeScore:101, awayScore:101}, {...game, id:"zero", homeScore:0, awayScore:0}] } };
+    await activate(scheduleError.getByText("Try again"));
+    await page.locator(".dash-game-row").first().waitFor();
+    assert.equal(await page.locator(".dash-game-final").count(), 0);
+    assert.equal(await propError.isVisible(), true, "schedule recovery should not erase a prop error");
+    await activate(page.getByText("View all games"));
+    await page.locator(".lfg-game-card").first().waitFor();
+    assert.doesNotMatch(await page.locator("main").innerText(), /won by 0|FINAL/);
+
+    // Exercise both signs from the selected team's perspective, including a
+    // real pick'em line, an under, and an old spread-derived moneyline row.
+    props = { json: { data: [], gameBets: [
+      spread,
+      {...spread, gameId:"home", side:"home", bookLine:0, modelValue:3, edge:3},
+      {...spread, gameId:"favorite", bookLine:4, modelValue:-7, edge:-3},
+      {...spread, gameId:"total", market:"total", side:"under", bookLine:224, modelValue:220, edge:-4},
+      {...spread, gameId:"derived", market:"moneyline", bookLine:0.40, modelValue:0.49, edge:-0.09,
+        rationale:"Model win probability vs spread-implied 40%"},
+    ], totalQualifyingGames: 5 } };
+    await page.goto("/best-bets");
+    const line = id => page.locator('main a[href="/games/' + id + '"]');
+    await line("away").waitFor();
+    for (const [id, title, comparison] of [
+      ["away", "DAL +5.0 SPREAD", "DAL margin -1.0 vs implied -5.0 · edge +4.0"],
+      ["home", "BOS +0.0 SPREAD", "BOS margin +3.0 vs implied 0.0 · edge +3.0"],
+      ["favorite", "DAL -4.0 SPREAD", "DAL margin +7.0 vs implied +4.0 · edge +3.0"],
+      ["total", "UNDER 224.0 TOTAL", "model 220.0 vs 224.0 · edge +4.0"],
+    ]) {
+      const content = (await line(id).textContent()).replace(/\s+/g, " ");
+      assert.ok(content.includes(title) && content.includes(comparison), content);
+    }
+    assert.equal(await line("derived").count(), 0);
+    assert.doesNotMatch(await page.locator("main").innerText(), /moneyline|NaN|undefined|Showing 4 of 5/i);
+    await checkLayout("game-lines");
+    await page.evaluate(() => sessionStorage.clear());
+    props = { json: {data: [], gameBets: [{...spread, bookLine:null}]} };
+    await page.reload();
+    const badLine = page.getByRole("alert").filter({hasText:"picks"});
+    await badLine.waitFor();
+    props = { json: {data: [], gameBets: [spread]} };
+    await activate(badLine.getByText("Try again"));
+    await line("away").waitFor();
     await page.close();
-    console.log("Game board checks passed at " + width + "px");
+    console.log('Game board, malformed rows, ties, spread signs and recovery passed at ' + width + 'px ' +
+      (touch ? 'touch' : 'desktop') + ' (open to player ' + playerMs + 'ms)');
   }
   assert.deepEqual(errors, []);
 } finally {

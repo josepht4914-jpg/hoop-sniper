@@ -14,13 +14,13 @@
 //      bias offsets from all RECONCILED predictions (i.e. games that have
 //      already played out).
 //
-// Data-leakage guarantee: corrections are derived ONLY from games whose
-// `reconciledAt` is set, meaning the actual result existed before this
-// computation. We never use today's actual result to predict today's game.
-// The prediction for game G is locked the instant it's first generated —
-// we don't overwrite it once we know what really happened.
+// Only pre-tip snapshots with a known capture policy can be graded.
+// Previous versions allowed updates through the end of the game and
+// did not timestamp refreshes. Keep them for audit, outside this sample.
 
 import type { PrismaClient } from "@prisma/client";
+
+const SNAPSHOT_VERSION = "v7-pregame:";
 
 export interface Corrections {
   // Global offset — average residual across all reconciled games.
@@ -107,6 +107,7 @@ export interface Corrections {
   homeWinProbAdjust: number;
   homeCourtSamples: number;
   paceSamples: number; // reconciled rows with pace context (diagnostics)
+  b2bShare?: number; // fraction among games with known status
   b2bSamples: number; // reconciled rows with at least one team B2B (diagnostics)
   offRatingSamples: number;
   starOutSamples: number;
@@ -117,6 +118,8 @@ export interface Corrections {
   // Tag persisted on each prediction so we can audit which correction profile
   // was active.
   version: string;
+  // Slopes were fit around these training means. Older snapshots used zero.
+  contextMeans?: Partial<Record<keyof PredictionContext, number>>;
 }
 
 export const NEUTRAL_CORRECTIONS: Corrections = {
@@ -160,7 +163,7 @@ export const NEUTRAL_CORRECTIONS: Corrections = {
   defRatingSamples: 0,
   h2hSamples: 0,
   formDiffSamples: 0,
-  version: "v5:cold-start",
+  version: `${SNAPSHOT_VERSION}cold-start`,
 };
 
 // Minimum reconciled games before we trust the corrections. Below this we
@@ -281,9 +284,27 @@ const CTX_SHRINK_K = 30;
 // That's a known compromise; flagged for the user.
 const MIN_CTX_SAMPLES = 30;
 
-export async function getCurrentCorrections(prisma: PrismaClient): Promise<Corrections> {
+// A true status on either side settles this indicator. Both sides must
+// be explicitly false to classify the game as a rested matchup.
+function backToBack(home?: boolean | null, away?: boolean | null): boolean | null {
+  return home === true || away === true ? true : home === false && away === false ? false : null;
+}
+
+export function backToBackContrast(c: Corrections, context: PredictionContext): number {
+  const indicator = backToBack(context.homeBackToBack, context.awayBackToBack);
+  return indicator == null ? 0 : Number(indicator) - (c.b2bShare ?? 0);
+}
+
+export async function getCurrentCorrections(
+  prisma: PrismaClient,
+  asOf: Date = new Date(),
+): Promise<Corrections> {
+  const cutoff = new Date(Math.min(Date.now(), asOf.getTime()));
   const reconciled = await prisma.matchupPrediction.findMany({
-    where: { reconciledAt: { not: null } },
+    where: {
+      correctionVersion: { startsWith: SNAPSHOT_VERSION },
+      reconciledAt: { lt: cutoff },
+    },
     select: {
       predictedTotal: true,
       predictedHomeMargin: true,
@@ -464,10 +485,8 @@ export async function getCurrentCorrections(prisma: PrismaClient): Promise<Corre
   let nonB2bSum = 0;
   let nonB2bCount = 0;
   for (const r of valid) {
-    const homeB2B = r.ctxHomeBackToBack;
-    const awayB2B = r.ctxAwayBackToBack;
-    if (homeB2B == null && awayB2B == null) continue;
-    const hasB2B = (homeB2B === true) || (awayB2B === true);
+    const hasB2B = backToBack(r.ctxHomeBackToBack, r.ctxAwayBackToBack);
+    if (hasB2B == null) continue;
     const residual = r.predictedTotal - (r.actualTotal ?? 0) - rawTotalOffset;
     if (hasB2B) {
       b2bSum += residual;
@@ -503,7 +522,7 @@ export async function getCurrentCorrections(prisma: PrismaClient): Promise<Corre
     // Margin residual after the marginScale multiplier was applied.
     // We're learning the additional context-dependent error on top
     // of the global multiplicative correction.
-    const scaledPredMargin = r.predictedHomeMargin * rawMarginScale;
+    const scaledPredMargin = r.predictedHomeMargin * marginScale;
     const residual = scaledPredMargin - (r.actualHomeMargin ?? 0);
     marginSxx += x * x;
     marginSxy += x * residual;
@@ -518,11 +537,9 @@ export async function getCurrentCorrections(prisma: PrismaClient): Promise<Corre
   let b2bMarginSum = 0;
   let nonB2bMarginSum = 0;
   for (const r of valid) {
-    const homeB2B = r.ctxHomeBackToBack;
-    const awayB2B = r.ctxAwayBackToBack;
-    if (homeB2B == null && awayB2B == null) continue;
-    const hasB2B = homeB2B === true || awayB2B === true;
-    const residual = r.predictedHomeMargin * rawMarginScale - (r.actualHomeMargin ?? 0);
+    const hasB2B = backToBack(r.ctxHomeBackToBack, r.ctxAwayBackToBack);
+    if (hasB2B == null) continue;
+    const residual = r.predictedHomeMargin * marginScale - (r.actualHomeMargin ?? 0);
     if (hasB2B) b2bMarginSum += residual;
     else nonB2bMarginSum += residual;
   }
@@ -560,8 +577,8 @@ export async function getCurrentCorrections(prisma: PrismaClient): Promise<Corre
   let b2bBrierSum = 0;
   let nonB2bBrierSum = 0;
   for (const r of valid) {
-    const hasB2B = r.ctxHomeBackToBack === true || r.ctxAwayBackToBack === true;
-    if (r.ctxHomeBackToBack == null && r.ctxAwayBackToBack == null) continue;
+    const hasB2B = backToBack(r.ctxHomeBackToBack, r.ctxAwayBackToBack);
+    if (hasB2B == null) continue;
     const o = r.actualHomeWon ? 1 : 0;
     const brier = (r.predictedHomeWinProb - o) ** 2;
     if (hasB2B) b2bBrierSum += brier;
@@ -609,7 +626,7 @@ export async function getCurrentCorrections(prisma: PrismaClient): Promise<Corre
       const x = extract(r);
       const totalResidual = r.predictedTotal - (r.actualTotal ?? 0) - rawTotalOffset;
       const marginResidual =
-        r.predictedHomeMargin * rawMarginScale - (r.actualHomeMargin ?? 0);
+        r.predictedHomeMargin * marginScale - (r.actualHomeMargin ?? 0);
       const o = r.actualHomeWon ? 1 : 0;
       const brierResidual = (r.predictedHomeWinProb - o) ** 2 - 0.25;
       forTotal.push({ x, residual: totalResidual });
@@ -688,7 +705,7 @@ export async function getCurrentCorrections(prisma: PrismaClient): Promise<Corre
   });
 
   // Home-court calibration. Compute the average residual on:
-  //   margin: actual_home_margin - predicted_home_margin
+  //   margin: actual_home_margin - scaled_home_margin
   //   winProb: I(actual_home_won) - predicted_home_win_prob
   // averaged across ALL reconciled rows. If predictions systematically
   // under-credit home (e.g., model predicts +2 margin but actual averages
@@ -716,7 +733,7 @@ export async function getCurrentCorrections(prisma: PrismaClient): Promise<Corre
     if (r.actualHomeMargin == null) continue;
     if (r.actualHomeWon == null) continue;
     if (r.predictedHomeWinProb == null) continue;
-    marginResidualSum += (r.actualHomeMargin ?? 0) - r.predictedHomeMargin;
+    marginResidualSum += r.actualHomeMargin - r.predictedHomeMargin * marginScale;
     winProbResidualSum += (r.actualHomeWon ? 1 : 0) - r.predictedHomeWinProb;
     homeCountedSamples++;
   }
@@ -742,7 +759,7 @@ export async function getCurrentCorrections(prisma: PrismaClient): Promise<Corre
   }
 
   const version =
-    `v6-ols:N=${valid.length}|tOff=${totalOffset.toFixed(2)}|mScale=${marginScale.toFixed(2)}` +
+    `${SNAPSHOT_VERSION}ols:N=${valid.length}|tOff=${totalOffset.toFixed(2)}|mScale=${marginScale.toFixed(2)}` +
     `|olsRaw=${rawMarginScale.toFixed(2)}|olsAlpha=${interceptAdj.toFixed(2)}|seBeta=${seBeta.toFixed(2)}` +
     `|wpBlend=${winProbBlend.toFixed(2)}` +
     `|pace[T${paceTotalSlope.toFixed(2)}/M${paceMarginSlope.toFixed(2)}]` +
@@ -790,12 +807,18 @@ export async function getCurrentCorrections(prisma: PrismaClient): Promise<Corre
     homeCourtSamples: homeCountedSamples,
     paceSamples: paceCount,
     b2bSamples: b2bCount,
+    b2bShare: b2bCount / Math.max(1, b2bCount + nonB2bCount),
     offRatingSamples: offData.samples,
     starOutSamples: starData.samples,
     restDiffSamples: restData.samples,
     defRatingSamples: defData.samples,
     h2hSamples: h2hData.samples,
     formDiffSamples: formData.samples,
+    contextMeans: {
+      paceVsLeague: paceMean, offRatingAvg: offData.mean, starOutImpact: starData.mean,
+      restDiff: restData.mean, defRatingAvg: defData.mean, h2hTotalDelta: h2hData.mean,
+      formDiff: formData.mean,
+    },
     version,
   };
 }
@@ -884,42 +907,52 @@ export function applyCorrections(
   let marginAdjust = 0;
   let blend = c.winProbBlend;
   if (context) {
-    if (typeof context.paceVsLeague === "number") {
-      totalAdjustment += c.paceTotalSlope * context.paceVsLeague;
-      marginAdjust += c.paceMarginSlope * context.paceVsLeague;
-      blend += c.paceWinProbSlope * context.paceVsLeague;
+    // The global intercept already contains the average context contribution.
+    // Evaluate each fitted slope on the same centered scale used by OLS.
+    if (typeof context.paceVsLeague === "number" && Number.isFinite(context.paceVsLeague)) {
+      const x = context.paceVsLeague - (c.contextMeans?.paceVsLeague ?? 0);
+      totalAdjustment += c.paceTotalSlope * x;
+      marginAdjust += c.paceMarginSlope * x;
+      blend += c.paceWinProbSlope * x;
     }
-    if (context.homeBackToBack === true || context.awayBackToBack === true) {
-      totalAdjustment += c.b2bTotalEffect;
-      marginAdjust += c.b2bMarginEffect;
-      blend += c.b2bWinProbEffect;
+    // Each fitted binary effect is a difference between two groups,
+    // not a shift from the global intercept to the positive group.
+    const b2b = backToBackContrast(c, context);
+    totalAdjustment += c.b2bTotalEffect * b2b;
+    marginAdjust += c.b2bMarginEffect * b2b;
+    blend += c.b2bWinProbEffect * b2b;
+    if (typeof context.offRatingAvg === "number" && Number.isFinite(context.offRatingAvg)) {
+      const x = context.offRatingAvg - (c.contextMeans?.offRatingAvg ?? 0);
+      totalAdjustment += c.offRatingTotalSlope * x;
+      marginAdjust += c.offRatingMarginSlope * x;
+      blend += c.offRatingWinProbSlope * x;
     }
-    if (typeof context.offRatingAvg === "number") {
-      totalAdjustment += c.offRatingTotalSlope * context.offRatingAvg;
-      marginAdjust += c.offRatingMarginSlope * context.offRatingAvg;
-      blend += c.offRatingWinProbSlope * context.offRatingAvg;
+    if (typeof context.starOutImpact === "number" && Number.isFinite(context.starOutImpact)) {
+      const x = context.starOutImpact - (c.contextMeans?.starOutImpact ?? 0);
+      totalAdjustment += c.starOutTotalSlope * x;
+      marginAdjust += c.starOutMarginSlope * x;
+      blend += c.starOutWinProbSlope * x;
     }
-    if (typeof context.starOutImpact === "number") {
-      totalAdjustment += c.starOutTotalSlope * context.starOutImpact;
-      marginAdjust += c.starOutMarginSlope * context.starOutImpact;
-      blend += c.starOutWinProbSlope * context.starOutImpact;
+    if (typeof context.restDiff === "number" && Number.isFinite(context.restDiff)) {
+      const x = context.restDiff - (c.contextMeans?.restDiff ?? 0);
+      totalAdjustment += c.restDiffTotalSlope * x;
+      marginAdjust += c.restDiffMarginSlope * x;
+      blend += c.restDiffWinProbSlope * x;
     }
-    if (typeof context.restDiff === "number") {
-      totalAdjustment += c.restDiffTotalSlope * context.restDiff;
-      marginAdjust += c.restDiffMarginSlope * context.restDiff;
-      blend += c.restDiffWinProbSlope * context.restDiff;
+    if (typeof context.defRatingAvg === "number" && Number.isFinite(context.defRatingAvg)) {
+      const x = context.defRatingAvg - (c.contextMeans?.defRatingAvg ?? 0);
+      totalAdjustment += c.defRatingTotalSlope * x;
+      marginAdjust += c.defRatingMarginSlope * x;
+      blend += c.defRatingWinProbSlope * x;
     }
-    if (typeof context.defRatingAvg === "number") {
-      totalAdjustment += c.defRatingTotalSlope * context.defRatingAvg;
-      marginAdjust += c.defRatingMarginSlope * context.defRatingAvg;
-      blend += c.defRatingWinProbSlope * context.defRatingAvg;
+    if (typeof context.h2hTotalDelta === "number" && Number.isFinite(context.h2hTotalDelta)) {
+      const x = context.h2hTotalDelta - (c.contextMeans?.h2hTotalDelta ?? 0);
+      totalAdjustment += c.h2hTotalSlope * x;
+      marginAdjust += c.h2hMarginSlope * x;
+      blend += c.h2hWinProbSlope * x;
     }
-    if (typeof context.h2hTotalDelta === "number") {
-      totalAdjustment += c.h2hTotalSlope * context.h2hTotalDelta;
-      marginAdjust += c.h2hMarginSlope * context.h2hTotalDelta;
-      blend += c.h2hWinProbSlope * context.h2hTotalDelta;
-    }
-    if (typeof context.formDiff === "number") {
+    if (typeof context.formDiff === "number" && Number.isFinite(context.formDiff)) {
+      const x = context.formDiff - (c.contextMeans?.formDiff ?? 0);
       // formDiffTotalSlope DROPPED (May 2026 audit, Fix 3). Form fires
       // through 3 channels with the same sign:
       //   (1) ELO ratings drift up after wins — directly absorbs form
@@ -937,8 +970,8 @@ export function applyCorrections(
       // direct form-difference channel that ELO drift takes too
       // long to fully absorb (margin is a single-game read where
       // ELO's ~20-game half-life misses sharp recent shifts).
-      marginAdjust += c.formDiffMarginSlope * context.formDiff;
-      blend += c.formDiffWinProbSlope * context.formDiff;
+      marginAdjust += c.formDiffMarginSlope * x;
+      blend += c.formDiffWinProbSlope * x;
     }
   }
   // Cap the totals so a wild combination of contextual coefficients
@@ -979,22 +1012,15 @@ export function applyCorrections(
 // the admin tab can grade real ATS bets against the number we actually had
 // when the model gave its initial recommendation.
 export interface CapturedLine {
-  homeSpread: number; // home perspective: negative = home is the favorite
-  spreadBook: string;
+  homeSpread?: number; // home perspective: negative = home is the favorite
+  spreadBook?: string;
   total?: number;
   totalBook?: string;
 }
 
-// Persist a prediction. Lock-in only kicks in AFTER reconciliation: once the
-// game has finished and we've stamped actuals, the prediction is frozen so
-// post-result data can't leak into the calibration sample. Before that, the
-// game is still in the future (or live) and re-running analyzeMatchup with
-// updated inputs (injuries, ELO, formula tweaks) should refresh the saved
-// row — otherwise we'd display values that don't match the current model.
-//
-// The sportsbook line, in contrast, is locked on FIRST capture even across
-// pre-game refreshes: the user wants to grade against the number they would
-// have actually bet at, not whatever the line drifted to before tip-off.
+// Refresh the model snapshot until tipoff. Keep the first book line
+// separately timestamped. A delayed reconciliation must never allow
+// post-tip information to overwrite a forecast.
 export async function recordPrediction(
   prisma: PrismaClient,
   gameId: string,
@@ -1002,11 +1028,19 @@ export async function recordPrediction(
   capturedLine?: CapturedLine | null,
   context?: PredictionContext | null,
 ): Promise<void> {
-  const existing = await prisma.matchupPrediction.findUnique({
-    where: { gameId },
-    select: { id: true, reconciledAt: true, bookSpreadHome: true },
-  });
-  if (existing && existing.reconciledAt != null) return;
+  const [game, existing] = await Promise.all([
+    prisma.game.findUnique({
+      where: { id: gameId },
+      select: { date: true, homeScore: true, awayScore: true },
+    }),
+    prisma.matchupPrediction.findUnique({
+      where: { gameId },
+      select: { id: true, reconciledAt: true, bookSpreadHome: true, bookTotal: true },
+    }),
+  ]);
+  const predictedAt = new Date();
+  if (!game || game.date <= predictedAt || game.homeScore != null ||
+      game.awayScore != null || existing?.reconciledAt != null) return;
   const data: {
     predictedTotal: number;
     predictedHomeMargin: number;
@@ -1054,24 +1088,28 @@ export async function recordPrediction(
   }
   // Only attach the line snapshot if (a) we have one, AND (b) it hasn't been
   // captured yet for this game. Subsequent runs preserve the original number.
+  // Both markets share one timestamp. A later spread must not overwrite
+  // a previously captured total, or vice versa.
+  const validSpread = Number.isFinite(capturedLine?.homeSpread) && !!capturedLine?.spreadBook;
+  const validTotal = Number.isFinite(capturedLine?.total) && (capturedLine?.total ?? 0) > 0 && !!capturedLine?.totalBook;
   const lineFields =
-    capturedLine && (!existing || existing.bookSpreadHome == null)
+    capturedLine && (validSpread || validTotal) && existing?.bookSpreadHome == null && existing?.bookTotal == null
       ? {
-          bookSpreadHome: capturedLine.homeSpread,
-          bookSpreadBook: capturedLine.spreadBook,
-          bookTotal: capturedLine.total ?? null,
-          bookTotalBook: capturedLine.totalBook ?? null,
-          bookCapturedAt: new Date(),
+          bookSpreadHome: validSpread ? capturedLine.homeSpread : null,
+          bookSpreadBook: validSpread ? capturedLine.spreadBook : null,
+          bookTotal: validTotal ? capturedLine.total : null,
+          bookTotalBook: validTotal ? capturedLine.totalBook : null,
+          bookCapturedAt: predictedAt,
         }
       : {};
   if (existing) {
-    await prisma.matchupPrediction.update({
-      where: { id: existing.id },
-      data: { ...data, ...lineFields },
+    await prisma.matchupPrediction.updateMany({
+      where: { id: existing.id, reconciledAt: null, predictedAt: { lte: predictedAt } },
+      data: { predictedAt, ...data, ...lineFields },
     });
     return;
   }
-  await prisma.matchupPrediction.create({ data: { gameId, ...data, ...lineFields } });
+  await prisma.matchupPrediction.create({ data: { gameId, predictedAt, ...data, ...lineFields } });
 }
 
 // Reconciliation pass: for every prediction that doesn't have an actual
@@ -1086,7 +1124,7 @@ export interface ReconcileResult {
 export async function reconcilePredictions(prisma: PrismaClient): Promise<ReconcileResult> {
   const pending = await prisma.matchupPrediction.findMany({
     where: { reconciledAt: null },
-    select: { id: true, gameId: true },
+    select: { id: true, gameId: true, predictedAt: true },
   });
   let reconciled = 0;
   let skipped = 0;
@@ -1096,11 +1134,12 @@ export async function reconcilePredictions(prisma: PrismaClient): Promise<Reconc
       where: { id: p.gameId },
       select: { homeScore: true, awayScore: true, date: true },
     });
-    if (!game) {
+    if (!game || p.predictedAt >= game.date) {
       skipped++;
       continue;
     }
-    if (game.homeScore == null || game.awayScore == null) {
+    if (game.date > new Date() || game.homeScore == null || game.awayScore == null ||
+        game.homeScore <= 0 || game.awayScore <= 0 || game.homeScore === game.awayScore) {
       stillPending++;
       continue;
     }
@@ -1125,6 +1164,7 @@ export async function reconcilePredictions(prisma: PrismaClient): Promise<Reconc
 // and the current correction profile in human-readable form.
 export interface CalibrationSummary {
   reconciledCount: number;
+  rollingSampleSize: number;
   rollingTotalMae: number;
   rollingMarginMae: number;
   rollingBrier: number;
@@ -1175,14 +1215,6 @@ export interface CalibrationSummary {
   }>;
 }
 
-// Same reset-date cutoff as playerPropCalibration.ts. After major
-// model overhaul (May 4 2026), the displayed game-total / spread /
-// win-prob accuracy counters reset so they reflect ONLY post-reset
-// predictions. Pre-reset rows stay in the table for audit history.
-// See playerPropCalibration.ts — same bump from 5/4 → 5/5 so
-// predictions made before the overhaul finished don't appear.
-const CALIBRATION_RESET_DATE = new Date("2026-05-05T00:00:00Z");
-
 export async function getCalibrationSummary(
   prisma: PrismaClient,
 ): Promise<CalibrationSummary> {
@@ -1190,7 +1222,7 @@ export async function getCalibrationSummary(
   const recent = await prisma.matchupPrediction.findMany({
     where: {
       reconciledAt: { not: null },
-      predictedAt: { gte: CALIBRATION_RESET_DATE },
+      correctionVersion: { startsWith: SNAPSHOT_VERSION },
     },
     orderBy: { reconciledAt: "desc" },
     take: 20,
@@ -1211,18 +1243,16 @@ export async function getCalibrationSummary(
     if (modelPickedHome === r.actualHomeWon) correctPicks++;
   }
   const n = valid.length || 1;
-  // Count only post-reset reconciled rows for the displayed counter.
-  // The internal corrections may use up to 100 rows for slope-fitting
-  // (including pre-reset history) but the user-facing "reconciled count"
-  // should reflect the fresh-start window.
-  const postResetCount = await prisma.matchupPrediction.count({
+  // The rolling window and total lifetime count describe different samples.
+  const snapshotCount = await prisma.matchupPrediction.count({
     where: {
       reconciledAt: { not: null },
-      predictedAt: { gte: CALIBRATION_RESET_DATE },
+      correctionVersion: { startsWith: SNAPSHOT_VERSION },
     },
   });
   return {
-    reconciledCount: postResetCount,
+    reconciledCount: snapshotCount,
+    rollingSampleSize: valid.length,
     rollingTotalMae: totalAbsErr / n,
     rollingMarginMae: marginAbsErr / n,
     rollingBrier: brierSum / n,

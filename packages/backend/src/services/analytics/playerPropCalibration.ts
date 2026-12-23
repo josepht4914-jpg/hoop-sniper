@@ -72,18 +72,19 @@ export async function recordPlayerPropPredictions(
   // request time — they just won't be persisted as training data.
   const game = await prisma.game.findUnique({
     where: { id: gameId },
-    select: { date: true },
+    select: { date: true, homeScore: true, awayScore: true },
   });
-  if (game) {
-    const LEAK_BUFFER_MS = 30 * 60 * 1000;
-    const tipoffMinusBuffer = game.date.getTime() - LEAK_BUFFER_MS;
-    if (Date.now() >= tipoffMinusBuffer) {
-      // eslint-disable-next-line no-console
-      console.log(
-        `[recordPlayerPropPredictions] gameId=${gameId} tipped at ${game.date.toISOString()} — skipping ${predictions.length} writes (leakage guard)`,
-      );
-      return { created: 0, skipped: predictions.length };
-    }
+  if (!game || game.homeScore != null || game.awayScore != null) {
+    return { created: 0, skipped: predictions.length };
+  }
+  const LEAK_BUFFER_MS = 30 * 60 * 1000;
+  const tipoffMinusBuffer = game.date.getTime() - LEAK_BUFFER_MS;
+  if (Date.now() >= tipoffMinusBuffer) {
+    // eslint-disable-next-line no-console
+    console.log(
+      `[recordPlayerPropPredictions] gameId=${gameId} tipped at ${game.date.toISOString()} — skipping ${predictions.length} writes (leakage guard)`,
+    );
+    return { created: 0, skipped: predictions.length };
   }
   // Read existing keys in one query so we can skip already-frozen rows
   // without per-row try/catch overhead. We can't cheaply check
@@ -111,15 +112,16 @@ export async function recordPlayerPropPredictions(
   // already excludes them via `deriveFactorCorrections`, skipping
   // the write entirely is cleaner: no phantom rows in the UI either.
   const distinctPlayerIds = [...new Set(predictions.map((p) => p.playerId))];
-  const recentInjuryCutoff = new Date(Date.now() - 24 * 3600 * 1000);
+  const asOf = new Date();
+  const recentInjuryCutoff = new Date(+asOf - 24 * 3600 * 1000);
   const outNow = await prisma.injuryReport.findMany({
     where: {
       playerId: { in: distinctPlayerIds },
       status: "out",
-      reportedAt: { gte: recentInjuryCutoff },
+      reportedAt: { gte: recentInjuryCutoff, lte: asOf },
     },
     select: { playerId: true, reportedAt: true },
-    orderBy: { reportedAt: "desc" },
+    orderBy: [{ reportedAt: "desc" }, { createdAt: "desc" }, { id: "desc" }],
   });
   // Build a set of definitively-OUT players: their LATEST report
   // must be `out` (not just any out report — they may have cleared
@@ -140,10 +142,10 @@ export async function recordPlayerPropPredictions(
     const freshestAny = await prisma.injuryReport.findMany({
       where: {
         playerId: { in: [...latestOutPerPlayer.keys()] },
-        reportedAt: { gte: recentInjuryCutoff },
+        reportedAt: { gte: recentInjuryCutoff, lte: asOf },
       },
       select: { playerId: true, status: true, reportedAt: true },
-      orderBy: { reportedAt: "desc" },
+      orderBy: [{ reportedAt: "desc" }, { createdAt: "desc" }, { id: "desc" }],
     });
     const freshestStatusPerPlayer = new Map<string, string>();
     for (const r of freshestAny) {
@@ -292,6 +294,7 @@ export async function recordPlayerPropPredictions(
     });
   }
   if (rows.length > 0) {
+    if (Date.now() >= tipoffMinusBuffer) return { created: 0, skipped: predictions.length };
     try {
       // Single round-trip for the whole snapshot (~70 rows/analyze —
       // this used to be ~70 awaited one-by-one creates). skipDuplicates
@@ -359,30 +362,23 @@ export async function reconcilePlayerPropPredictions(
     where: { reconciledAt: null },
     select: { id: true, gameId: true, playerId: true, stat: true, bookLine: true },
   });
-  // Pass 2: stale catch-up — already-reconciled rows where log was
-  // refreshed AFTER the prior reconcile. We can't express that as a
-  // single Prisma filter (cross-table comparison), so we fetch
-  // candidates broadly (last 14 days, non-DNP) then filter in memory
-  // by comparing to log.fetchedAt below. 14 days is ample — once
-  // game logs settle they don't update. This is bounded work.
-  const recentlyReconciled = await prisma.playerPropPrediction.findMany({
-    where: {
-      reconciledAt: {
-        gte: new Date(Date.now() - 14 * 86_400_000),
-        not: null,
-      },
-      dnp: false,
-    },
-    select: {
-      id: true,
-      gameId: true,
-      playerId: true,
-      stat: true,
-      bookLine: true,
-      reconciledAt: true,
-      actualValue: true,
-    },
-  });
+  // Let Postgres compare timestamps before transferring a fortnight
+  // of graded props and their logs to the worker on every hourly tick.
+  // Missing logs still use the original DNP / pending handling below.
+  const recentlyReconciled = await prisma.$queryRaw<Array<{
+    id: string; gameId: string; playerId: string; stat: string;
+    bookLine: number | null; reconciledAt: Date; actualValue: number | null;
+    dnp: boolean | null; hitOver: boolean | null;
+  }>>`
+    SELECT p.id, p.game_id AS "gameId", p.player_id AS "playerId", p.stat,
+           p.book_line AS "bookLine", p.reconciled_at AS "reconciledAt", p.actual_value AS "actualValue",
+           p.dnp, p.hit_over AS "hitOver"
+    FROM player_prop_predictions p
+    LEFT JOIN player_game_logs l ON l.game_id = p.game_id AND l.player_id = p.player_id
+    WHERE p.reconciled_at >= ${new Date(Date.now() - 14 * 86_400_000)}
+      AND ((p.dnp IS NOT TRUE AND (l.id IS NULL OR l.fetched_at > p.reconciled_at))
+           OR (p.dnp IS TRUE AND l.minutes > 0))
+  `;
   // Merge: pass-1 rows are always processed; pass-2 rows are only
   // processed if the log evidence shows they're stale. We track which
   // are which because pass-2 has a `reconciledAt` we need to compare.
@@ -394,6 +390,8 @@ export async function reconcilePlayerPropPredictions(
     bookLine: number | null;
     reconciledAt?: Date | null;
     actualValue?: number | null;
+    hitOver?: boolean | null;
+    dnp?: boolean | null;
   }> = [
     ...unreconciled.map((r) => ({ ...r, reconciledAt: null, actualValue: null })),
     ...recentlyReconciled,
@@ -433,7 +431,8 @@ export async function reconcilePlayerPropPredictions(
       skipped += rows.length;
       continue;
     }
-    if (game.homeScore == null || game.awayScore == null) {
+    if (!(+game.date < now) || game.homeScore == null || game.awayScore == null ||
+        game.homeScore <= 0 || game.awayScore <= 0 || game.homeScore === game.awayScore) {
       stillPending += rows.length;
       continue;
     }
@@ -471,7 +470,7 @@ export async function reconcilePlayerPropPredictions(
       // after the original reconcile timestamp. Otherwise we'd
       // re-write rows that are already correct.
       if (!isFreshReconcile && log && row.reconciledAt) {
-        if (log.fetchedAt <= row.reconciledAt) {
+        if (log.fetchedAt <= row.reconciledAt && !(row.dnp && log.minutes > 0)) {
           // Log hasn't moved since we graded — nothing to update.
           continue;
         }
@@ -485,17 +484,19 @@ export async function reconcilePlayerPropPredictions(
         stillPending++;
         continue;
       }
-      if (!log || log.minutes < 1) {
+      if (!log || !(log.minutes > 0)) {
         // True DNP — game is final, other players appeared, this one
         // didn't. Reconcile with dnp=true; bias calc will skip these.
         await prisma.playerPropPrediction.update({
           where: { id: row.id },
+          select: { id: true },
           data: { dnp: true, actualValue: 0, hitOver: null, reconciledAt: new Date() },
         });
         reconciled++;
         continue;
       }
       const actual = actualForStat(row.stat as StatKind, log);
+      if (!Number.isFinite(actual)) { skipped++; continue; }
       const hitOver =
         row.bookLine == null || actual === row.bookLine
           ? null
@@ -509,17 +510,19 @@ export async function reconcilePlayerPropPredictions(
         row.actualValue === actual &&
         // hitOver could be null (push) — only treat as no-op when
         // actualValue matches; flipping the push state is rare.
-        actual !== row.bookLine
+        !row.dnp && row.hitOver === hitOver
       ) {
         continue;
       }
       await prisma.playerPropPrediction.update({
         where: { id: row.id },
+        select: { id: true },
         data: { actualValue: actual, dnp: false, hitOver, reconciledAt: new Date() },
       });
       reconciled++;
     }
   }
+  if (reconciled) invalidateCorrections();
   return { reconciled, pending: stillPending, skipped };
 }
 
@@ -542,8 +545,8 @@ function actualForStat(
 
 export interface StatAccuracy {
   stat: StatKind;
-  // Reconciled, non-DNP, non-push picks. Excludes dnp because the bet
-  // would have been voided, and excludes pushes (actual === bookLine).
+  // Graded directional picks only. Pushes and neutral calls still
+  // count toward the continuous prediction error metrics.
   picksWithLine: number;
   hitRate: number; // 0..1
   // Bias = mean(predicted - actual). Positive means projections run
@@ -594,6 +597,8 @@ export interface PlayerPropAccuracySummary {
 export interface ReconciledPropRow {
   stat: string;
   predictedMid: number;
+  // Optional for callers with older snapshots that lack a stored lean.
+  leaning?: string | null;
   baseline: number;
   bookLine: number | null;
   factors: unknown;
@@ -603,6 +608,18 @@ export interface ReconciledPropRow {
   reconciledAt: Date | null;
   playerId?: string | null;
   archetype?: string | null;
+}
+
+// The direction is part of the locked forecast. A small nonzero distance
+// from the line can still be an explicit abstention. Only older snapshots
+// without any direction use the midpoint as a fallback.
+export function recordedPropLean(
+  recorded: unknown, mid: number, line: number,
+): PlayerPropPredictionInput["leaning"] {
+  if (!Number.isFinite(mid) || !Number.isFinite(line) || mid === line) return "neutral";
+  if (recorded === "over" || recorded === "under") return recorded;
+  if (recorded != null) return "neutral";
+  return mid > line ? "over" : mid < line ? "under" : "neutral";
 }
 
 export async function getPlayerPropAccuracySummary(
@@ -624,6 +641,7 @@ export async function getPlayerPropAccuracySummary(
     select: {
       stat: true,
       predictedMid: true,
+      leaning: true,
       baseline: true,
       bookLine: true,
       factors: true,
@@ -658,10 +676,10 @@ export async function getPlayerPropAccuracySummary(
 export function summarizeReconciledRows(rows: ReconciledPropRow[]): PlayerPropAccuracySummary {
   const byStatAgg = new Map<
     StatKind,
-    { picks: number; hits: number; biasSum: number; absSum: number; dnp: number; noLine: number }
+    { observations: number; picks: number; hits: number; biasSum: number; absSum: number; dnp: number; noLine: number }
   >();
   for (const stat of ["points", "rebounds", "assists", "threes", "pra"] as const) {
-    byStatAgg.set(stat, { picks: 0, hits: 0, biasSum: 0, absSum: 0, dnp: 0, noLine: 0 });
+    byStatAgg.set(stat, { observations: 0, picks: 0, hits: 0, biasSum: 0, absSum: 0, dnp: 0, noLine: 0 });
   }
 
   // Factor aggregator: each factor label collects its fires + how
@@ -697,20 +715,21 @@ export function summarizeReconciledRows(rows: ReconciledPropRow[]): PlayerPropAc
     }
     if (r.actualValue == null) continue;
     totalReconciled++;
+    agg.observations++;
     const err = r.predictedMid - r.actualValue;
     agg.biasSum += err;
     agg.absSum += Math.abs(err);
     if (r.bookLine == null) {
       agg.noLine++;
       totalNoLine++;
-    } else if (r.hitOver != null) {
-      agg.picks++;
-      // hitOver=true means actual went OVER the line. The pick was
-      // graded correctly when the predicted lean matched. We don't
-      // store the lean here; we infer it from predictedMid vs
-      // bookLine. Pushes (hitOver === null) skipped.
-      const predictedOver = r.predictedMid > r.bookLine;
-      if (predictedOver === r.hitOver) agg.hits++;
+    } else if (r.hitOver != null && r.actualValue !== r.bookLine) {
+      // Grade the call frozen at prediction time. Inferring a side from
+      // every mid would count abstentions as picks (ties as "under").
+      const lean = recordedPropLean(r.leaning, r.predictedMid, r.bookLine);
+      if (lean === "over" || lean === "under") {
+        agg.picks++;
+        if ((lean === "over") === r.hitOver) agg.hits++;
+      }
     }
 
     // Walk factors. factors is JSON array of {label, delta}.
@@ -747,10 +766,8 @@ export function summarizeReconciledRows(rows: ReconciledPropRow[]): PlayerPropAc
 
   const byStat: StatAccuracy[] = [];
   for (const [stat, agg] of byStatAgg) {
-    if (agg.picks === 0 && agg.dnp === 0 && agg.noLine === 0) continue;
-    const total = agg.picks > 0 ? agg.picks + agg.dnp : agg.dnp + agg.noLine;
-    void total;
-    const denomForBias = Math.max(1, agg.picks + agg.noLine);
+    if (agg.observations === 0 && agg.dnp === 0) continue;
+    const denomForBias = Math.max(1, agg.observations);
     byStat.push({
       stat,
       picksWithLine: agg.picks,
@@ -927,7 +944,10 @@ const FALLBACK_KEY = (label: string): string => `*::${label}`;
 // object, distinguished by key prefix (see PLAYER_KEY/ARCHETYPE_KEY/
 // STAT_AWARE_KEY/FALLBACK_KEY). Each tier uses its own SHRINK_K so
 // the most-specific tier converges fastest within smaller samples.
-export function deriveFactorCorrections(rows: ReconciledPropRow[]): FactorCorrections {
+export function deriveFactorCorrections(
+  rows: ReconciledPropRow[],
+  asOfMs = Date.now(),
+): FactorCorrections {
   // Per-bucket tracking. `correctSigns` counts fires where the
   // factor's predicted delta and the actual baseline-deviation pointed
   // the SAME direction — used as a directional-correlation gate to
@@ -949,7 +969,6 @@ export function deriveFactorCorrections(rows: ReconciledPropRow[]): FactorCorrec
   // (used in the shrinkage / hitRate / mean math).
   const CAL_HALF_LIFE_DAYS = 21;
   const CAL_LN2 = Math.log(2);
-  const nowMs = Date.now();
   type Bucket = {
     fires: number;            // raw count — used for MIN_FIRES gate + display
     weightedFires: number;    // weighted count — used as effective sample size
@@ -963,7 +982,10 @@ export function deriveFactorCorrections(rows: ReconciledPropRow[]): FactorCorrec
   const labelOnly = new Map<string, Bucket>();
   let nullReconciledLogged = false;
   for (const r of rows) {
-    if (r.dnp || r.actualValue == null) continue;
+    // PRA is a derived sum. Training the pooled fallback on PRA as well
+    // as its components repeats the same observations with a different
+    // target. Only component factors receive calibration at inference.
+    if (r.stat === "pra" || r.dnp || r.actualValue == null) continue;
     if (!Array.isArray(r.factors)) continue;
     const actualDelta = r.actualValue - r.baseline;
     // Per-row recency weight. Use reconciledAt as the staleness anchor.
@@ -983,7 +1005,9 @@ export function deriveFactorCorrections(rows: ReconciledPropRow[]): FactorCorrec
       }
       continue;
     }
-    const days = Math.max(0, (nowMs - r.reconciledAt.getTime()) / 86_400_000);
+    const age = asOfMs - r.reconciledAt.getTime();
+    if (!Number.isFinite(age) || age < 0) continue;
+    const days = age / 86_400_000;
     const wRow = Math.exp((-days * CAL_LN2) / CAL_HALF_LIFE_DAYS);
     for (const f of r.factors) {
       if (
@@ -1191,10 +1215,15 @@ export function resolveCorrection(
 // Module-scope cache. Calibration data only changes when the
 // reconciliation cron runs (hourly) — refetching on every projection
 // would mean a DB query per (player, stat) on every analyze call.
-// One-minute TTL is short enough that operator-triggered manual
-// refreshes show up quickly, long enough to amortize across a slate.
-let cachedCorrections: { corrections: FactorCorrections; fetchedAt: number } | null = null;
-const CORRECTIONS_TTL_MS = 60 * 1000;
+// Invalidate on reconciliation. A short TTL also picks up changes
+// written by another process. Coalesce concurrent prewarm workers.
+let correctionCache = new WeakMap<PrismaClient, { corrections: FactorCorrections; fetchedAt: number }>();
+let pendingTraining = new WeakMap<PrismaClient, Promise<FactorCorrections>>();
+const CORRECTIONS_TTL_MS = 10 * 60 * 1000;
+function invalidateCorrections(): void {
+  correctionCache = new WeakMap();
+  pendingTraining = new WeakMap();
+}
 
 // DISPLAY-ONLY reset cutoff. Used by getPlayerPropAccuracySummary so
 // the displayed W/L counter reflects only post-overhaul predictions.
@@ -1207,19 +1236,49 @@ const CORRECTIONS_TTL_MS = 60 * 1000;
 // the previous cutoff and appearing in the score.
 const DISPLAY_RESET_DATE = new Date("2026-05-05T00:00:00Z");
 
-export async function getFactorCorrections(prisma: PrismaClient): Promise<FactorCorrections> {
+export async function getFactorCorrections(
+  prisma: PrismaClient,
+  tipoff?: Date,
+): Promise<FactorCorrections> {
   const now = Date.now();
-  if (cachedCorrections && now - cachedCorrections.fetchedAt < CORRECTIONS_TTL_MS) {
+  const cutoff = Math.min(now, tipoff?.getTime() ?? now);
+  // A historical matchup must neither read nor populate today's cache.
+  const live = cutoff === now;
+  const cachedCorrections = correctionCache.get(prisma);
+  if (live && cachedCorrections && now >= cachedCorrections.fetchedAt &&
+      now - cachedCorrections.fetchedAt < CORRECTIONS_TTL_MS) {
     return cachedCorrections.corrections;
   }
+  if (!live) return trainCorrections(prisma, cutoff);
+  const pendingCorrections = pendingTraining.get(prisma);
+  if (pendingCorrections) return pendingCorrections;
+  const task = trainCorrections(prisma, cutoff);
+  pendingTraining.set(prisma, task);
+  try {
+    const corrections = await task;
+    if (pendingTraining.get(prisma) === task) correctionCache.set(prisma, { corrections, fetchedAt: now });
+    return corrections;
+  } finally {
+    if (pendingTraining.get(prisma) === task) pendingTraining.delete(prisma);
+  }
+}
+
+async function trainCorrections(prisma: PrismaClient, cutoff: number): Promise<FactorCorrections> {
   // Look back the same window the accuracy summary uses (60 days)
   // so the corrections track recent model behavior, not ancient
   // pre-tuning eras. Calibration uses ALL reconciled rows in the
   // window — no display-cutoff filtering — so factor scales benefit
   // from the full 679+ row sample for stability.
-  const since = new Date(now - 60 * 86_400_000);
+  const since = new Date(cutoff - 60 * 86_400_000);
   const rows = await prisma.playerPropPrediction.findMany({
-    where: { reconciledAt: { not: null, gte: since } },
+    where: {
+      reconciledAt: { not: null, gte: since, lt: new Date(cutoff) },
+      // These records never contribute to deriveFactorCorrections.
+      // Avoid transferring large, redundant PRA factor arrays.
+      stat: { not: "pra" },
+      actualValue: { not: null },
+      OR: [{ dnp: false }, { dnp: null }],
+    },
     select: {
       stat: true,
       predictedMid: true,
@@ -1258,15 +1317,16 @@ export async function getFactorCorrections(prisma: PrismaClient): Promise<Factor
   const LEAK_BUFFER_MS = 30 * 60 * 1000;
   const cleanRows = rows.filter(
     (r) =>
+      r.stat !== "pra" &&
+      r.reconciledAt && r.reconciledAt.getTime() < cutoff &&
       r.predictedAt &&
       r.game.date &&
       r.predictedAt.getTime() < r.game.date.getTime() - LEAK_BUFFER_MS,
   );
-  const corrections = deriveFactorCorrections(cleanRows);
-  cachedCorrections = { corrections, fetchedAt: now };
+  const corrections = deriveFactorCorrections(cleanRows, cutoff);
   // eslint-disable-next-line no-console
   console.log(
-    `[getFactorCorrections] trained on ${cleanRows.length} clean rows (filtered ${rows.length - cleanRows.length} leaked)`,
+    `[getFactorCorrections] trained on ${cleanRows.length} clean rows (excluded ${rows.length - cleanRows.length} ineligible)`,
   );
   return corrections;
 }
@@ -1274,7 +1334,7 @@ export async function getFactorCorrections(prisma: PrismaClient): Promise<Factor
 // Test helper — exposed so jest can clear cache between tests.
 // Not part of the public API.
 export function _resetFactorCorrectionsCache(): void {
-  cachedCorrections = null;
+  invalidateCorrections();
 }
 
 // Apply a correction to a single factor delta. If no correction

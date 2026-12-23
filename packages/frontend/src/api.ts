@@ -1,3 +1,5 @@
+import { checkedBoard, checkedLines, scheduleGame, isRow } from "./lib/boardPayload";
+
 // API base URL.
 //
 // Production: `VITE_API_URL` is baked into the bundle by Vite at build
@@ -89,6 +91,15 @@ function ttlForPath(path: string): number {
   return 0; // not cacheable
 }
 
+// The primary API uses Central calendar days. Partition the browser HTTP
+// cache, session storage and in-flight requests at the same boundary.
+const slateDate = new Intl.DateTimeFormat("sv-SE", {
+  timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit",
+});
+export function centralSlateDay(now: Date): string {
+  return slateDate.format(now);
+}
+
 function cacheKeyFor(path: string): string {
   return `GET ${path}`;
 }
@@ -149,6 +160,10 @@ export function requestBudget(path: string, method = "GET"): number {
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const method = (init?.method ?? "GET").toUpperCase();
+  const isBoard = path.startsWith("/games/upcoming?") || path === "/games/best-bets";
+  const resource = isBoard
+    ? path + (path.includes("?") ? "&" : "?") + "slateDay=" + centralSlateDay(new Date())
+    : path;
   // Keep simple public GETs free of JSON / admin headers. Both trigger
   // cross-origin OPTIONS. The operator pages send their own credentials.
   const doFetch = (): Promise<Response> => {
@@ -159,7 +174,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     // Apply timeouts only to network requests. A cached hit shouldn't
     // allocate a timer. Analysis and external provider calls can take
     // longer than a database read, especially on the first visit.
-    return fetch(`${BASE}${path}`, {
+    return fetch(`${BASE}${resource}`, {
       ...init,
       headers,
       signal: init?.signal ?? apiTimeout(requestBudget(path, method)),
@@ -171,7 +186,63 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   // cold reads and background revalidation.
   const isMatchup = /^\/games\/[^/]+\/matchup(?:\?|$)/.test(path);
   const isLines = /^\/games\/[^/]+\/lines(?:\?|$)/.test(path);
-  const isBoard = path.startsWith("/games/upcoming?") || path === "/games/best-bets";
+  const checkedPayload = (body: unknown): T => {
+    // Validate the same fields on network and cached reads. An HTTP 200
+    // with a bad row should activate the independent NBA view, never crash it.
+    if (path === "/elo" || path.startsWith("/players?")) {
+      const invalid = () => new Error("Invalid data feed");
+      if (!isRow(body) || body.error || !Array.isArray(body.data)) throw invalid();
+      if (path.startsWith("/players?") && body.pagination != null) {
+        if (!isRow(body.pagination)) throw invalid();
+        for (const field of ["totalPages", "page", "limit", "total"]) {
+          const value = body.pagination[field];
+          if (value != null && (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0)) throw invalid();
+        }
+      }
+      for (const item of body.data) {
+        if (!isRow(item)) throw invalid();
+        if (path === "/elo") {
+          if (typeof item.teamId !== "string" || !item.teamId || typeof item.teamName !== "string" ||
+              typeof item.abbreviation !== "string" || !Number.isFinite(item.rating) ||
+              !Number.isFinite(item.trend5) || !Number.isInteger(item.gamesPlayed)) throw invalid();
+        } else if (typeof item.id !== "string" || !item.id || typeof item.firstName !== "string" ||
+                   typeof item.lastName !== "string" ||
+                   (item.externalId != null && typeof item.externalId !== "string") ||
+                   (item.position != null && typeof item.position !== "string") ||
+                   (item.jersey != null && !Number.isSafeInteger(item.jersey)) ||
+                   (item.team != null &&
+                   (!isRow(item.team) || typeof item.team.abbreviation !== "string" ||
+                    typeof item.team.name !== "string"))) throw invalid();
+      }
+    }
+    if (/^\/elo\/[^/]+\/history(?:\?|$)/.test(path)) {
+      if (!isRow(body) || body.error || !isRow(body.data) || !isRow(body.data.team) ||
+          body.data.team.id !== path.split("/")[2] || typeof body.data.team.abbreviation !== "string" ||
+          typeof body.data.team.name !== "string" || !Array.isArray(body.data.history) ||
+          !body.data.history.every(row => isRow(row) && typeof row.gameId === "string" &&
+            typeof row.gameDate === "string" && Number.isFinite(Date.parse(row.gameDate)) &&
+            isRow(row.opponent) && typeof row.opponent.abbreviation === "string" &&
+            Number.isFinite(row.delta) && Number.isFinite(row.expectedWinProb) &&
+            Number.isFinite(row.opponentRating) && Number.isFinite(row.postRating) &&
+            (row.espnLookup == null || typeof row.espnLookup === "string"))) {
+        throw new Error("Invalid rating history");
+      }
+    }
+    if (isBoard) return checkedBoard(body, path.startsWith("/games/upcoming?")) as T;
+    if (isMatchup) {
+      if (!isRow(body) || !isRow(body.data) || !isRow(body.data.game) || body.error ||
+          body.data.game.id !== path.split("/")[2] || typeof body.data.summary !== "string") {
+        throw new Error("Matchup unavailable");
+      }
+      const model = body.data.modelProjection;
+      if (model != null && (!isRow(model) || !Number.isFinite(model.impliedTotal) ||
+          !Number.isFinite(model.impliedMargin) || !Number.isFinite(model.homeWinProb) ||
+          !Number.isFinite(model.favoriteWinProb))) throw new Error("Matchup unavailable");
+      return { ...body, data: { ...body.data, game: scheduleGame(body.data.game) } } as T;
+    }
+    if (isLines) return checkedLines(body, path.split("/")[2]) as T;
+    return body as T;
+  };
   const performFetch = async (): Promise<T> => {
     const res = await doFetch();
 
@@ -193,19 +264,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
         `Request failed: ${res.status}`;
       throw new Error(reason);
     }
-    const body = await res.json();
-    // A 200 error envelope must never be cached as a successful empty board.
-    if ((isBoard || path === "/elo" || path.startsWith("/players?")) &&
-        (body?.error || !Array.isArray(body?.data))) {
-      throw new Error("Invalid data feed");
-    }
-    if (isMatchup && (!body?.data?.game || typeof body.data.summary !== "string")) {
-      throw new Error("Matchup unavailable");
-    }
-    if (isLines && (!body?.data || body.stale || body.error)) {
-      throw new Error("Current lines unavailable");
-    }
-    return body as T;
+    return checkedPayload(await res.json());
   };
 
   // ---- Cache layer (GET only) -----------------------------------------
@@ -218,7 +277,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
   // A refresh updates the same entry as a normal read. Invalidate any
   // prior request's right to populate the cache if it settles afterwards.
-  const params = new URLSearchParams(path.split("?")[1]);
+  const params = new URLSearchParams(resource.split("?")[1]);
   const force = hasRefreshFlag(path);
   if (force) params.delete("refresh");
   const key = cacheKeyFor(path.split("?")[0] + (params.toString() ? "?" + params : ""));
@@ -274,8 +333,14 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   };
 
   if (cached && cached.expiresAt > Date.now()) {
-    // Fresh cache hit — return immediately, no revalidation needed.
-    return cached.value as T;
+    // The session can contain entries from a previous, less strict client.
+    try {
+      return checkedPayload(cached.value);
+    } catch {
+      CACHE_MEM.delete(key);
+      deleteSessionStorage(key);
+      cached = null;
+    }
   }
 
   // A stale schedule, Elo rating or prop list can present yesterday's results
@@ -423,7 +488,7 @@ export interface PlayerRecentGame {
   gameId: string;
   date: string;
   opponent: string;
-  isHome: boolean;
+  isHome: boolean | null; // Unresolved team affiliation after a trade.
   result: "W" | "L" | null;
   teamScore: number | null;
   opponentScore: number | null;

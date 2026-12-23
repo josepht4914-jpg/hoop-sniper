@@ -1,5 +1,5 @@
 import { afterEach, expect, it, mock } from "bun:test";
-import { fetchEloHistory, fetchEstimate, fetchPlayers, fetchUpcomingGames, requestBudget } from "../src/api";
+import { centralSlateDay, fetchEloHistory, fetchEstimate, fetchPlayers, fetchUpcomingGames, requestBudget } from "../src/api";
 
 const originalFetch = globalThis.fetch;
 const previousStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
@@ -42,10 +42,24 @@ it("bounds routine reads while giving model computations extra time", () => {
 
 it("uses lazy Elo lookups, preserving the ESPN URL for older API responses", async () => {
   const espnUrl = "https://www.espn.com/nba/scoreboard";
-  const history = [{ espnUrl, espnLookup: "/elo/espn/123" }, { espnUrl }, { espnUrl, espnLookup: "//elsewhere" }];
-  globalThis.fetch = mock(async () => Response.json({ data: { history } })) as unknown as typeof globalThis.fetch;
+  const team = {id:"demo",name:"Boston",abbreviation:"BOS"};
+  const row = {gameDate:"2026-12-23T01:00:00Z", opponent:{abbreviation:"DAL"}, postRating:1510,
+    delta:10, expectedWinProb:0.52, opponentRating:1490, espnUrl};
+  const history = [{ ...row, gameId:"123", espnLookup: "/elo/espn/123" }, { ...row, gameId:"124" },
+    { ...row, gameId:"125", espnLookup: "//elsewhere" }];
+  globalThis.fetch = mock(async () => Response.json({ data: { team, history } })) as unknown as typeof globalThis.fetch;
   const rows = (await fetchEloHistory("demo")).data.history;
   expect(rows[0].espnUrl.endsWith("/api/elo/espn/123")).toBe(true);
   expect(rows[1].espnUrl).toBe(espnUrl);
   expect(rows[2].espnUrl).toBe(espnUrl);
+});
+
+it("partitions the primary slate at Central midnight through daylight time changes", () => {
+  for (const [start, day] of [
+    ["2026-03-09T05:00:00Z", "2026-03-09"],
+    ["2026-11-02T06:00:00Z", "2026-11-02"],
+  ]) {
+    expect(centralSlateDay(new Date(start))).toBe(day);
+    expect(centralSlateDay(new Date(Date.parse(start)-1))).not.toBe(day);
+  }
 });

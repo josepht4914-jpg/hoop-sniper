@@ -21,7 +21,12 @@ export function notifyAdminTokenChanged(): void {
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
-  return () => listeners.delete(listener);
+  // The browser emits storage in the other tabs when the operator logs out.
+  window.addEventListener("storage", listener);
+  return () => {
+    listeners.delete(listener);
+    window.removeEventListener("storage", listener);
+  };
 }
 
 function getSnapshot(): boolean {

@@ -25,6 +25,7 @@
 
 import type { PrismaClient } from "@prisma/client";
 import { ridgeFit } from "./ridgeRegression";
+import { effectHistory, eligibleEffectGame, playedForSide } from "./effectHistory";
 
 // 365 days = full current + prior season. Same window as teammate
 // effects. Older data risks roster changes diluting the signal.
@@ -112,7 +113,7 @@ export async function recomputeOpponentPresenceEffects(
   // spans teams — better to load all logs once and group in memory.
   const logs = await prisma.playerGameLog.findMany({
     where: {
-      game: { date: { gte: cutoff }, homeScore: { not: null } },
+      game: effectHistory(asOf, cutoff),
       minutes: { gte: MIN_MINUTES },
     },
     select: {
@@ -124,7 +125,9 @@ export async function recomputeOpponentPresenceEffects(
       assists: true,
       threesMade: true,
       player: { select: { teamId: true } },
-      game: { select: { date: true } },
+      game: { select: {
+        date: true, homeScore: true, awayScore: true, homeTeamId: true, awayTeamId: true,
+      } },
     },
   });
   if (logs.length === 0) {
@@ -154,7 +157,7 @@ export async function recomputeOpponentPresenceEffects(
   const logsByGame = new Map<string, typeof logs>();
   const weightByGame = new Map<string, number>();
   for (const l of logs) {
-    if (!l.player.teamId) continue;
+    if (!eligibleEffectGame(l.game, asOf, cutoff) || !playedForSide(l.game, l.player.teamId)) continue;
     const arr = logsByGame.get(l.gameId) ?? [];
     arr.push(l);
     logsByGame.set(l.gameId, arr);
@@ -251,15 +254,14 @@ export async function recomputeOpponentPresenceEffects(
   }> = [];
 
   const MIN_GAMES_FOR_FIT = 25;
-  const MIN_WITH_FOR_EMIT = 4;
 
   for (const [benefId, bd] of benefData) {
     if (bd.rows.length < MIN_GAMES_FOR_FIT) continue;
     // Stable feature index — every opposing player they ever shared a
-    // game with. Filter to those with ≥MIN_WITH_FOR_EMIT shared games
+    // game with. Filter to those with ≥MIN_WITH_GAMES shared games
     // so the design matrix isn't mostly-empty columns.
     const featureIds = [...bd.oppCount.entries()]
-      .filter(([, n]) => n >= MIN_WITH_FOR_EMIT)
+      .filter(([, n]) => n >= MIN_WITH_GAMES)
       .map(([id]) => id);
     if (featureIds.length === 0) continue;
     const featureIndex = new Map<string, number>();
@@ -310,7 +312,7 @@ export async function recomputeOpponentPresenceEffects(
       for (let j = 0; j < P; j++) {
         const oppId = featureIds[j];
         const sampleCount = bd.oppCount.get(oppId) ?? 0;
-        if (sampleCount < MIN_WITH_FOR_EMIT) continue;
+        if (sampleCount < MIN_WITH_GAMES) continue;
         const rawCoef = fit.coefs[j + 1];
         const shrink = sampleCount / (sampleCount + SHRINK_K);
         let shrunkDelta = rawCoef * shrink;
@@ -357,6 +359,7 @@ export async function loadOpponentPresenceEffects(
   const rows = await prisma.opponentPresenceEffect.findMany({
     where: {
       beneficiaryId,
+      samples: { gte: MIN_WITH_GAMES },
       ...(asOf ? { computedAt: { lte: asOf } } : {}),
     },
     select: { opponentId: true, stat: true, shrunkDelta: true, samples: true },

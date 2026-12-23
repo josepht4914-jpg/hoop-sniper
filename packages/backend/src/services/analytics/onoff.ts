@@ -23,12 +23,7 @@
  * - Small sample sizes are flagged in the response.
  */
 
-interface LineupSnapshotInput {
-  homePlayers: string;
-  awayPlayers: string;
-  homePoints: number;
-  awayPoints: number;
-}
+import { LineupSnapshotInput, teamStints } from "./lineupPerspective";
 
 interface OnOffResult {
   playerId: string;
@@ -46,6 +41,7 @@ interface OnOffResult {
     netPoints: number;
     netRatingPer100: number;
   };
+  hasComparison: boolean;
   delta: number; // on.netRatingPer100 - off.netRatingPer100
   sampleSize: number;
 }
@@ -54,32 +50,11 @@ export function computeOnOff(playerId: string, snapshots: LineupSnapshotInput[])
   const on = { stints: 0, teamPoints: 0, opponentPoints: 0 };
   const off = { stints: 0, teamPoints: 0, opponentPoints: 0 };
 
-  for (const snap of snapshots) {
-    const homeIds = snap.homePlayers.split(",");
-    const awayIds = snap.awayPlayers.split(",");
-
-    const isOnHome = homeIds.includes(playerId);
-    const isOnAway = awayIds.includes(playerId);
-    const isOnCourt = isOnHome || isOnAway;
-
-    if (isOnCourt) {
-      on.stints++;
-      // If player is on home side, home scored = team, away scored = opponent
-      if (isOnHome) {
-        on.teamPoints += snap.homePoints;
-        on.opponentPoints += snap.awayPoints;
-      } else {
-        on.teamPoints += snap.awayPoints;
-        on.opponentPoints += snap.homePoints;
-      }
-    } else {
-      off.stints++;
-      // When player is off, we still track from the perspective of the player's team.
-      // Without knowing the player's team, we just track home perspective.
-      // In production, resolve team from Player.teamId. This is a simplification.
-      off.teamPoints += snap.homePoints;
-      off.opponentPoints += snap.awayPoints;
-    }
+  for (const stint of teamStints(snapshots, [playerId])) {
+    const bucket = stint.players.has(playerId) ? on : off;
+    bucket.stints++;
+    bucket.teamPoints += stint.teamPoints;
+    bucket.opponentPoints += stint.opponentPoints;
   }
 
   const netOn = on.teamPoints - on.opponentPoints;
@@ -106,8 +81,9 @@ export function computeOnOff(playerId: string, snapshots: LineupSnapshotInput[])
       netPoints: netOff,
       netRatingPer100: Math.round(ratingOff * 100) / 100,
     },
-    delta: Math.round((ratingOn - ratingOff) * 100) / 100,
-    sampleSize: snapshots.length,
+    hasComparison: on.stints > 0 && off.stints > 0,
+    delta: on.stints && off.stints ? Math.round((ratingOn - ratingOff) * 100) / 100 : 0,
+    sampleSize: on.stints + off.stints,
   };
 }
 

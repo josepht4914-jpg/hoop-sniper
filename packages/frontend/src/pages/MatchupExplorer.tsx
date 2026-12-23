@@ -17,7 +17,7 @@ export function MatchupExplorer() {
   useEffect(() => {
     track("matchup_explored");
   }, []);
-  const roster = useBoardFeed(fetchRoster, 450);
+  const roster = useBoardFeed(fetchRoster, 450, true);
   const [keepComparison, setKeepComparison] = useState(false);
   const players = roster.value?.data ?? [];
   const [offPlayerId, setOffPlayerId] = useState("");

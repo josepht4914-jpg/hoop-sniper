@@ -35,6 +35,7 @@ const STAT_LABEL: Record<StatKey, string> = {
 
 interface CacheEntry {
   analysis: string;
+  provider: string;
   experts: ExpertEntry[];
   relatedExperts: RelatedExpertEntry[];
   expiresAt: number;
@@ -62,15 +63,10 @@ interface RelatedExpertEntry {
 }
 
 const TTL_MS = 12 * 60 * 60 * 1000;
-// When BOTH AI providers fail and the writer falls back to the
-// deterministic template, we don't want that bare-bones prose stuck
-// in the cache for 12 hours — the next slate refresh after Gemini
-// quota resets (or Anthropic credits are added) should regenerate
-// the rich version. Detect template prose by its fixed signature
-// phrase from longFormAnalysis.ts:templateAnalysis() and apply a
-// 5-minute TTL so the cache refreshes promptly once AI is healthy.
-const FALLBACK_TTL_MS = 5 * 60 * 1000;
-const FALLBACK_SIGNATURE = "is the highest-edge play on tonight's slate from the LFG model";
+// Recheck expert picks and line movement frequently. Persisted prose can
+// outlive the memory entry only while its projection and line are current.
+const MEMORY_TTL_MS = 60_000;
+const FALLBACK_TTL_MS = 30_000;
 const cache = new Map<string, CacheEntry>();
 
 function cacheKey(
@@ -79,7 +75,7 @@ function cacheKey(
   stat: string,
   side: string,
 ): string {
-  return `${gameId}::${playerId}::${stat}::${side}`;
+  return JSON.stringify([gameId, playerId, stat, side]);
 }
 
 // Per-pick edge thresholds for the prewarm fan-out. Higher than
@@ -139,6 +135,7 @@ function readFreshCache(
 ): CacheEntry | undefined {
   const entry = cache.get(cacheKey(gameId, playerId, stat, side));
   if (entry && entry.expiresAt > Date.now()) return entry;
+  if (entry) cache.delete(cacheKey(gameId, playerId, stat, side));
   return undefined;
 }
 
@@ -153,7 +150,35 @@ function readFreshCache(
 // `force: true` skips the cache lookup and regenerates from scratch —
 // used when prewarming after a fresh matchupAnalysis upsert so the
 // dropdown text reflects the new projection numbers.
+const inFlight = new Map<string, ReturnType<typeof loadAnalysis>>();
 export async function buildAnalysisEntry(
+  gameId: string,
+  playerId: string,
+  stat: StatKey,
+  side: SideKey,
+  opts: { force?: boolean } = {},
+) {
+  const key = cacheKey(gameId, playerId, stat, side);
+  const pending = inFlight.get(key);
+  if (pending) {
+    if (!opts.force) return pending;
+    // A projection changed while the previous write was in flight. Serialize
+    // the refresh so an older response cannot overwrite the new one.
+    await pending.catch(() => undefined);
+    const refresh = inFlight.get(key);
+    if (refresh && refresh !== pending) return refresh;
+  }
+  if (opts.force) cache.delete(key);
+  const task = loadAnalysis(gameId, playerId, stat, side, opts);
+  inFlight.set(key, task);
+  try {
+    return await task;
+  } finally {
+    if (inFlight.get(key) === task) inFlight.delete(key);
+  }
+}
+
+async function loadAnalysis(
   gameId: string,
   playerId: string,
   stat: StatKey,
@@ -170,16 +195,17 @@ export async function buildAnalysisEntry(
 
   const game = await prisma.game.findUnique({
     where: { id: gameId },
-    include: {
-      homeTeam: true,
-      awayTeam: true,
-      matchupAnalyses: { take: 1, orderBy: { generatedAt: "desc" } },
+    select: {
+      date: true, homeScore: true, awayScore: true,
+      homeTeam: { select: { abbreviation: true } },
+      awayTeam: { select: { abbreviation: true } },
+      matchupAnalyses: { take: 1, select: { generatedAt: true, playerProjections: true } },
     },
   });
   if (!game) return { ok: false, error: "game not found" };
 
   const analysisRow = game.matchupAnalyses[0];
-  if (!analysisRow) {
+  if (!analysisRow || analysisRow.generatedAt >= game.date) {
     return {
       ok: false,
       error: "no analysis for this game (refresh the matchup page first)",
@@ -209,6 +235,9 @@ export async function buildAnalysisEntry(
   const modelLow = Number(proj.low);
   const modelHigh = Number(proj.high);
   const edge = side === "over" ? modelMid - bookLine : bookLine - modelMid;
+  if (![modelMid, modelLow, modelHigh, bookLine].every(Number.isFinite) || edge <= 0) {
+    return { ok: false, error: "This projection no longer supports that side. Refresh the board." };
+  }
   const edgeMagnitude = Math.abs(edge);
   const strengthTier: "strong" | "moderate" | "lean" =
     edgeMagnitude >= 4 ? "strong" : edgeMagnitude >= 2 ? "moderate" : "lean";
@@ -216,111 +245,106 @@ export async function buildAnalysisEntry(
     (proj.factors as Array<{ label: string; delta: number; detail: string }> | undefined) ??
     [];
 
-  // recentGames + last-N: derive from PlayerGameLog directly (simpler
-  // than re-extracting from the projection blob).
-  const logs = await prisma.playerGameLog.findMany({
-    where: {
-      playerId,
-      game: { homeScore: { not: null }, date: { lt: game.date } },
-    },
-    orderBy: { game: { date: "desc" } },
-    take: 10,
-    select: {
-      points: true,
-      rebounds: true,
-      assists: true,
-      threesMade: true,
-      game: {
-        select: {
-          date: true,
-          homeTeam: { select: { abbreviation: true } },
-          awayTeam: { select: { abbreviation: true } },
-        },
-      },
-    },
-  });
-  const valueOf = (l: (typeof logs)[number]): number => {
-    if (stat === "points") return l.points;
-    if (stat === "rebounds") return l.rebounds;
-    if (stat === "assists") return l.assists;
-    if (stat === "threes") return l.threesMade;
-    return l.points + l.rebounds + l.assists; // pra
-  };
-  const recentGames = logs.map((l) => ({
-    value: valueOf(l),
-    label: `vs ${l.game.homeTeam.abbreviation === teamAbbr ? l.game.awayTeam.abbreviation : l.game.homeTeam.abbreviation}`,
-  }));
-  const avg = (n: number): number | null => {
-    if (logs.length < n) return null;
-    const slice = logs.slice(0, n);
-    return slice.reduce((a, b) => a + valueOf(b), 0) / slice.length;
-  };
-
-  const pickPayload: SelectedPick = {
-    gameId,
-    gameDate: game.date,
-    matchup,
-    homeTeamAbbr: game.homeTeam.abbreviation,
-    awayTeamAbbr: game.awayTeam.abbreviation,
-    player: {
-      id: playerId,
-      name: playerName,
-      teamAbbr,
-      headshotUrl,
-    },
-    stat,
-    statLabel: STAT_LABEL[stat],
-    bookLine,
-    bookSource: (proj.bookLine as { book: string } | undefined)?.book ?? "—",
-    modelMid,
-    modelLow,
-    modelHigh,
-    side,
-    edge,
-    edgeMagnitude,
-    strengthTier,
-    factors,
-    last10: avg(10),
-    last5: avg(5),
-    last3: avg(3),
-    recentGames,
-  };
-
-  // PERSISTENT CACHE LAYER — check the PickAnalysis table first.
-  // If a saved analysis exists for this exact (game, player, stat,
-  // side) we return it as-is. This guarantees:
-  //   1. Generation cost (Gemini/Claude API) only happens once per
-  //      pick — never regenerates on subsequent visitors
-  //   2. Users see a stable narrative that doesn't shift between
-  //      page reloads
-  //   3. Token-cost predictability — once a slate's picks are
-  //      analyzed, the spend is fixed
-  //
-  // To force regeneration: delete the row from pick_analyses. The
-  // next request will trigger fresh generation and re-write the row.
-  let analysisText = "";
-  let analysisProvider: string | null = null;
-  let usedCache = false;
-  if (!opts.force) {
-    const stored = await prisma.pickAnalysis
-      .findUnique({
-        where: {
-          gameId_playerId_stat_side: { gameId, playerId, stat, side },
-        },
-      })
-      .catch(() => null);
-    if (stored) {
-      analysisText = stored.analysis;
-      analysisProvider = stored.provider;
-      usedCache = true;
-    }
+  const tip = game.date.getTime();
+  const capture = Date.parse((proj.bookLine as { capturedAt?: string }).capturedAt ?? "");
+  if (capture >= tip) return { ok: false, error: "No pregame line available" };
+  const sourceTime = Math.max(+analysisRow.generatedAt, Number.isFinite(capture) ? capture : 0);
+  const tipped = Date.now() >= tip || game.homeScore != null || game.awayScore != null;
+  const stored = !opts.force || tipped
+    ? await prisma.pickAnalysis.findUnique({
+        where: { gameId_playerId_stat_side: { gameId, playerId, stat, side } },
+        select: { generatedAt: true, provider: true, analysis: true },
+      }).catch(() => null)
+    : null;
+  const usedCache = !!(stored && stored.analysis && (stored.provider === "gemini" || stored.provider === "claude")
+    && +stored.generatedAt >= sourceTime && +stored.generatedAt <= Date.now() && +stored.generatedAt < tip
+    && (tipped || Date.now() - +stored.generatedAt < TTL_MS));
+  let analysisText = usedCache ? stored!.analysis : "";
+  let analysisProvider = usedCache ? stored!.provider! : "fallback";
+  if (!usedCache && tipped) {
+    // A historical snapshot can be displayed, but cannot be explained
+    // with information collected after the fact.
+    analysisText = `Pregame projection for ${playerName}: ${modelMid.toFixed(1)} ${STAT_LABEL[stat]} against a line of ${bookLine}. No pregame write-up was saved.`;
   }
   if (!analysisText) {
+    // Stamp the input snapshot, so a newer projection or book capture
+    // arriving during generation invalidates the result on subsequent reads.
+    const generatedAt = new Date();
+    // recentGames + last-N: derive from PlayerGameLog directly (simpler
+    // than re-extracting from the projection blob).
+    const logs = await prisma.playerGameLog.findMany({
+      where: {
+        playerId,
+        minutes: { gt: 0 },
+        game: { homeScore: { not: null }, awayScore: { not: null }, date: { lt: new Date(Math.min(Date.now(), tip)) } },
+      },
+      orderBy: { game: { date: "desc" } },
+      take: 10,
+      select: {
+        points: true,
+        rebounds: true,
+        assists: true,
+        threesMade: true,
+        game: {
+          select: {
+            date: true,
+            homeTeam: { select: { abbreviation: true } },
+            awayTeam: { select: { abbreviation: true } },
+          },
+        },
+      },
+    });
+    const valueOf = (l: (typeof logs)[number]): number => {
+      if (stat === "points") return l.points;
+      if (stat === "rebounds") return l.rebounds;
+      if (stat === "assists") return l.assists;
+      if (stat === "threes") return l.threesMade;
+      return l.points + l.rebounds + l.assists; // pra
+    };
+    const recentGames = logs.map((l) => ({
+      value: valueOf(l),
+      label: `vs ${l.game.homeTeam.abbreviation === teamAbbr ? l.game.awayTeam.abbreviation : l.game.homeTeam.abbreviation}`,
+    }));
+    const avg = (n: number): number | null => {
+      if (logs.length < n) return null;
+      const slice = logs.slice(0, n);
+      return slice.reduce((a, b) => a + valueOf(b), 0) / slice.length;
+    };
+
+    const pickPayload: SelectedPick = {
+      gameId,
+      gameDate: game.date,
+      matchup,
+      homeTeamAbbr: game.homeTeam.abbreviation,
+      awayTeamAbbr: game.awayTeam.abbreviation,
+      player: {
+        id: playerId,
+        name: playerName,
+        teamAbbr,
+        headshotUrl,
+      },
+      stat,
+      statLabel: STAT_LABEL[stat],
+      bookLine,
+      bookSource: (proj.bookLine as { book: string } | undefined)?.book ?? "—",
+      modelMid,
+      modelLow,
+      modelHigh,
+      side,
+      edge,
+      edgeMagnitude,
+      strengthTier,
+      factors,
+      last10: avg(10),
+      last5: avg(5),
+      last3: avg(3),
+      recentGames,
+    };
+
     try {
-      analysisText = await generateLongFormAnalysis(pickPayload);
-      analysisProvider = analysisText.includes(FALLBACK_SIGNATURE)
-        ? "template"
-        : "ai";
+      const result = await generateLongFormAnalysis(pickPayload);
+      analysisText = result.text;
+      analysisProvider = result.provider;
     } catch (err) {
       // eslint-disable-next-line no-console
       console.warn("[picks/analysis] generation failed:", (err as Error).message);
@@ -330,8 +354,11 @@ export async function buildAnalysisEntry(
     // Persist the freshly generated analysis. Skip persistence for
     // the bare-bones template fallback — that fires when both AI
     // providers errored, and we don't want to lock in a one-line
-    // placeholder forever. The 5-min in-memory TTL on fallbacks
+    // placeholder forever. The short in-memory TTL on fallbacks
     // handles retry once providers are healthy.
+    if (Date.now() >= tip) {
+      return { ok: false, error: "Game started during analysis. No pregame write-up was saved." };
+    }
     if (analysisProvider !== "fallback" && analysisProvider !== "template") {
       await prisma.pickAnalysis
         .upsert({
@@ -345,11 +372,12 @@ export async function buildAnalysisEntry(
             side,
             analysis: analysisText,
             provider: analysisProvider,
+            generatedAt,
           },
           update: {
             analysis: analysisText,
             provider: analysisProvider,
-            generatedAt: new Date(),
+            generatedAt,
           },
         })
         .catch((err: unknown) => {
@@ -368,7 +396,8 @@ export async function buildAnalysisEntry(
   // Pull expert picks for this player+game so the UI can render the
   // agree/disagree breakdown with each source's rationale.
   const expertPicks = await prisma.expertPick.findMany({
-    where: { gameId, playerId, side: { not: null } },
+    where: { gameId, playerId, side: { in: ["over", "under"] }, fetchedAt: { lt: game.date } },
+    orderBy: { fetchedAt: "desc" },
     select: {
       source: true,
       side: true,
@@ -382,7 +411,8 @@ export async function buildAnalysisEntry(
   // Same-stat experts — these directly agree/fade the model's pick
   // and feed the agree/fade tally in the UI.
   const experts: ExpertEntry[] = expertPicks
-    .filter((e) => !e.stat || e.stat === stat)
+    .filter((e) => e.stat === stat && e.line === bookLine)
+    .filter((e, i, all) => all.findIndex(other => other.source === e.source) === i)
     .map((e) => ({
       source: e.source,
       side: (e.side as "over" | "under" | null) ?? "unknown",
@@ -410,19 +440,15 @@ export async function buildAnalysisEntry(
       capturedAt: e.fetchedAt.toISOString(),
     }));
 
-  // In-memory cache TTL is mostly cosmetic now that we persist to DB.
-  // Keep a short in-memory cache (60s) so rapid-clicking through a
-  // slate doesn't re-hit Postgres for the same row repeatedly.
-  // Template fallbacks still get the short TTL so they re-attempt
-  // generation when AI providers come back. AI/cached entries get
-  // the standard TTL — but the source of truth is the DB row.
-  const isFallback = analysisText.includes(FALLBACK_SIGNATURE);
-  const ttl = isFallback ? FALLBACK_TTL_MS : TTL_MS;
+  const ttl = analysisProvider === "fallback" || analysisProvider === "template"
+    ? FALLBACK_TTL_MS : MEMORY_TTL_MS;
+  if (cache.size >= 512) cache.delete(cache.keys().next().value!);
   const entry: CacheEntry = {
     analysis: analysisText,
     experts,
     relatedExperts,
-    expiresAt: Date.now() + ttl,
+    provider: analysisProvider,
+    expiresAt: tipped ? Date.now() + ttl : Math.min(Date.now() + ttl, tip),
   };
   cache.set(cacheKey(gameId, playerId, stat, side), entry);
   return { ok: true, entry, cached: usedCache };
@@ -536,7 +562,7 @@ export async function picksRoutes(app: FastifyInstance): Promise<void> {
   // GET /api/picks/analysis?gameId=&playerId=&stat=&side=
   // Returns { analysis: string, experts: ExpertEntry[], cached: bool }
   //
-  // Auth-required AND rate-limited. Each generation can fire a
+  // Public and rate-limited by IP. Each generation can fire a
   // Gemini/Claude call (~4-8s + tokens billed). The per-pick TTL
   // cache absorbs repeat clicks, but a malicious user could rotate
   // gameId/playerId combos to force generations. 30 / minute / user
@@ -565,14 +591,21 @@ export async function picksRoutes(app: FastifyInstance): Promise<void> {
       return { error: "missing gameId/playerId/stat/side" };
     }
 
+    if (typeof gameId !== "string" || typeof playerId !== "string" ||
+        typeof stat !== "string" || !Object.hasOwn(STAT_LABEL, stat) ||
+        (side !== "over" && side !== "under")) {
+      reply.code(400);
+      return { error: "invalid gameId/playerId/stat/side" };
+    }
     const result = await buildAnalysisEntry(gameId, playerId, stat, side);
     if (!result.ok) {
       // Map "not found" style errors to 404, leave anything else as 500.
       reply.code(404);
-      return { error: result.error };
+      return { error: result.error, message: result.error };
     }
     return {
       analysis: result.entry.analysis,
+      provider: result.entry.provider,
       experts: result.entry.experts,
       relatedExperts: result.entry.relatedExperts,
       cached: result.cached,

@@ -146,7 +146,11 @@ it("joins recent results by event ID and retains correct split labels and field 
 it("the browser never passes credentials or accepts a cached response for another ID", async () => {
   respond({ feed: "game", id: "101", data: {}, checked: new Date().toISOString() });
   await expect(fetchNba("game", "102")).rejects.toThrow("Invalid NBA response");
-  const fetch = respond({ feed: "game", id: "102", data: { id: "102" }, checked: new Date().toISOString() });
+  respond(game);
+  const data = { ...(await request("feed=game&id=456")).body.data, id: "102" };
+  respond({ feed: "game", id: "102", data: { ...data, id: "103" }, checked: new Date().toISOString() });
+  await expect(fetchNba("game", "102")).rejects.toThrow("Invalid NBA response");
+  const fetch = respond({ feed: "game", id: "102", data, checked: new Date().toISOString() });
   const [result] = await Promise.all([fetchNba("game", "102"), fetchNba("game", "102")]);
   await fetchNba("game", "102");
   expect(result.data.id).toBe("102");
@@ -174,4 +178,38 @@ it("permits a bounded three-day Eastern scoreboard and rejects arbitrary dates b
     expect(await get(day)).toBe(200);
     expect(fetch.mock.calls.at(-1)?.[0]).toEndWith("?dates=" + day);
   }
+});
+
+it("requires two positive scores and a winner for completed games, even without the completed flag", async () => {
+  const result = (home: string, away: string, status: Record<string, unknown>) => {
+    const competitors = competition.competitors.map(c => ({ ...c, score: c.homeAway === "home" ? home : away }));
+    respond({ header: { id: "456", competitions: [{ ...competition, competitors, status: { type: status } }] } });
+    return request("feed=game&id=456");
+  };
+  const final = { name: "STATUS_FINAL", shortDetail: "Final", state: "post" };
+  for (const [home, away] of [["0", "0"], ["96", "96"], ["0", "101"], ["101", "0"]]) {
+    const invalid = await result(home, away, { ...final, completed: true });
+    expect(invalid.status).toBe(503);
+    expect(invalid.headers.get("cache-control")).toBe("no-store");
+  }
+  expect((await result("96", "96", final)).status).toBe(503);
+  expect((await result("96", "94", final)).body.data).toMatchObject({
+    started: true, live: false, away: { score: 94 }, home: { score: 96 },
+  });
+  expect((await result("96", "96", { state: "in", shortDetail: "Q4" })).body.data).toMatchObject({
+    started: true, live: true, home: { score: 96 },
+  });
+  expect((await result("96", "94", { ...final, state: "in" })).status).toBe(503);
+  expect((await result("96", "94", { name: "STATUS_SCHEDULED", completed: true })).status).toBe(503);
+});
+
+it("leaves invalid stat cells blank without dropping valid zeroes and percentages", async () => {
+  respond({ statistics: {
+    labels: ["PTS", "AST", "REB", "FG%", "3P%", "BLK", "STL"],
+    splits: [{ displayName: "Career", stats: ["..", "0", "6.1", "101", "39.5", "-2", "1-3"] }],
+  } });
+  const results = await request("feed=overview&id=123");
+  expect(results.body.data.splits[0]).toMatchObject({
+    pts: "", ast: "0", reb: "6.1", fg: "", three: "39.5", blk: "", stl: "",
+  });
 });

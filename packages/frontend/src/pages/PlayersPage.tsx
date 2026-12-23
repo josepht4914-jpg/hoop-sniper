@@ -14,7 +14,7 @@ export function PlayersPage() {
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const feed = useBoardFeed(useCallback(
     () => fetchPlayers(page, debouncedSearch || undefined, 102), [page, debouncedSearch],
-  ), 450);
+  ), 450, true);
   const backup = feed.status === "unavailable" || (feed.status === "loading" && feed.delayed);
   useEffect(() => {
     // On the public directory, search locally without retrying the database per keystroke.

@@ -6,7 +6,6 @@ import {
   GameLines,
   LineMarket,
   MatchupFullResponse,
-  PlayerScoringProjection,
   StatKind,
   StatProjection,
   UpcomingGame,
@@ -14,7 +13,7 @@ import {
   fetchGameLines,
   fetchGameMatchup,
 } from "../api";
-import { fetchBoardGames, useBoardFeed } from "../hooks/useBoardFeed";
+import { useBoardFeed, useGameBoardFeed } from "../hooks/useBoardFeed";
 import { ScoreboardFallback } from "../components/ScoreboardFallback";
 import { FeedFailure } from "../components/FeedFailure";
 import { DocumentHead } from "../components/DocumentHead";
@@ -25,6 +24,7 @@ import { PlayerAvatar } from "../components/PlayerAvatar";
 import { ShareButton } from "../components/ShareButton";
 import { PlayerStatChartModal } from "../components/PlayerStatChartModal";
 import { useTheme } from "../hooks/useTheme";
+import { useMinuteClock } from "../hooks/useMinuteClock";
 import { track } from "../lib/analytics";
 // Shared STAT_UNIT + STAT_LABEL — replaces the duplicate consts that
 // used to live at the bottom of this file (and again in BestBetsPage).
@@ -35,7 +35,8 @@ import { STAT_UNIT, STAT_LABEL } from "../lib/betDisplay";
 import { teamColor, readableTeamColor } from "../lib/teamColors";
 
 export function UpcomingGamesPage() {
-  const feed = useBoardFeed(fetchBoardGames, 450);
+  const now = useMinuteClock();
+  const feed = useGameBoardFeed(now);
   const rows = feed.value?.data ?? [];
   const finalCount = rows.filter((g) => g.isFinal).length;
 
@@ -48,7 +49,6 @@ export function UpcomingGamesPage() {
       />
       <header className="dash-hero" style={{ marginBottom: 28 }}>
         <div className="dash-hero-content">
-          <span className="dash-hero-eyebrow">Hoop Sniper</span>
           <h1 className="dash-hero-title">NBA schedule</h1>
           {rows.length > 0 && (
             <p className="dash-hero-sub">
@@ -946,6 +946,8 @@ interface HeaderStats {
   favored: { name: string; abbr: string; winProbPct: number | null; color: string } | null;
   marginRange: { low: number; high: number } | null;
   totalRange: { low: number; high: number } | null;
+  homeMargin: number | null;
+  total: number | null;
   totalVsAvg: number | null; // pos → higher than NBA avg (226)
 }
 
@@ -956,8 +958,9 @@ function deriveHeaderStats(
   if (data.modelProjection && data.game) {
     const favTeam =
       data.modelProjection.favoredTeam === "home" ? data.game.homeTeam : data.game.awayTeam;
-    const totalMid =
-      (data.modelProjection.totalRange.low + data.modelProjection.totalRange.high) / 2;
+    // The margin band is unsigned and truncated at zero. Only the
+    // point estimate preserves the favorite's side and the full precision.
+    const { impliedMargin, impliedTotal } = data.modelProjection;
     return {
       favored: {
         name: favTeam.name,
@@ -971,7 +974,9 @@ function deriveHeaderStats(
       },
       marginRange: data.modelProjection.marginRange,
       totalRange: data.modelProjection.totalRange,
-      totalVsAvg: totalMid - 226,
+      homeMargin: impliedMargin,
+      total: impliedTotal,
+      totalVsAvg: impliedTotal - 226,
     };
   }
   // Pull projection numbers out of the generated summary's "Bottom Line"
@@ -1048,7 +1053,12 @@ function deriveHeaderStats(
   const totalMid = totalRange ? (totalRange.low + totalRange.high) / 2 : null;
   const totalVsAvg = totalMid != null ? totalMid - 226 : null;
 
-  return { favored, marginRange, totalRange, totalVsAvg };
+  // Legacy summaries contain a favorite and an unsigned range only.
+  const margin = marginRange ? (marginRange.low + marginRange.high) / 2 : null;
+  const homeMargin = margin == null || !g || !favored ? null
+    : favored.name === g.homeTeam.name ? margin
+    : favored.name === g.awayTeam.name ? -margin : null;
+  return { favored, marginRange, totalRange, homeMargin, total: totalMid, totalVsAvg };
 }
 
 function StatsRow({ stats, data }: { stats: HeaderStats; data: MatchupFullResponse["data"] }) {
@@ -1060,10 +1070,12 @@ function StatsRow({ stats, data }: { stats: HeaderStats; data: MatchupFullRespon
     accent?: string;
   }[] = [];
 
-  if (stats.favored) {
+  if (stats.homeMargin === 0) {
+    cards.push({ label: "Favored", value: "Even", sub: "Toss-up", accent: "var(--text-muted)" });
+  } else if (stats.favored) {
     cards.push({
       label: "Favored",
-      info: "Team the model gives >50% probability to win this game.",
+      info: "Team with the higher projected score.",
       value: (
         <span style={{ color: stats.favored.color, fontWeight: 800 }}>
           {stats.favored.abbr}
@@ -1080,9 +1092,9 @@ function StatsRow({ stats, data }: { stats: HeaderStats; data: MatchupFullRespon
   // Replace the "Projected margin X–Y" tile with an actual predicted final
   // score for both teams. Reading "ATL 117, NYK 113" is much more direct
   // than "ATL by 4-6, total 226-234" — readers don't have to do math.
-  if (stats.totalRange && stats.marginRange && stats.favored && data.game) {
-    const totalMid = (stats.totalRange.low + stats.totalRange.high) / 2;
-    const marginMid = (stats.marginRange.low + stats.marginRange.high) / 2;
+  if (stats.totalRange && stats.marginRange && stats.favored && data.game && stats.total != null && stats.homeMargin != null) {
+    const totalMid = stats.total;
+    const marginMid = Math.abs(stats.homeMargin);
     const favScore = Math.round((totalMid + marginMid) / 2);
     const dogScore = Math.round((totalMid - marginMid) / 2);
     // Derive the sub-line from the actual displayed scores so the two
@@ -1144,7 +1156,7 @@ function StatsRow({ stats, data }: { stats: HeaderStats; data: MatchupFullRespon
         : vsAvg < -2
         ? `${vsAvg.toFixed(0)} vs NBA avg`
         : "near NBA avg";
-    const totalMid = (stats.totalRange.low + stats.totalRange.high) / 2;
+    const totalMid = stats.total ?? (stats.totalRange.low + stats.totalRange.high) / 2;
     cards.push({
       label: "Projected total",
       info: `Combined points scored by both teams the model expects. Model band: ${stats.totalRange.low}–${stats.totalRange.high}. NBA league average is ~226.`,
@@ -2236,6 +2248,7 @@ function InjuryPanel({ text }: { text: string }) {
 // ----------------------------------------------------------------------------
 
 interface PlayerProjection {
+  playerId?: string;
   name: string;
   team: string;
   recentPpg: number | null;
@@ -2312,7 +2325,8 @@ function pickBestValueClient(
   lines: BookLine[],
 ): { best: BookLine; side: "over" | "under"; edge: number; sorted: BookLine[] } | null {
   if (lines.length === 0) return null;
-  const validLines = lines.filter((l) => typeof l.line === "number");
+  if (!Number.isFinite(modelValue)) return null;
+  const validLines = lines.filter((l) => Number.isFinite(l.line) && !l.isAlternate);
   if (validLines.length === 0) return null;
   const avg =
     validLines.reduce((s, l) => s + (l.line ?? 0), 0) / validLines.length;
@@ -2326,6 +2340,30 @@ function pickBestValueClient(
   const edge =
     side === "over" ? modelValue - (best.line ?? 0) : (best.line ?? 0) - modelValue;
   return { best, side, edge, sorted };
+}
+
+// Compare model home margin with each book's implied home margin.
+// Feeds can include either team or both, so collapse mirror quotes first.
+// Conflicting non-alternate lines from one book are ambiguous.
+function homeMarginLines(lines: BookLine[], home: string, away: string): BookLine[] {
+  const byBook = new Map<string, BookLine | null>();
+  for (const quote of lines) {
+    if (!quote || typeof quote.book !== "string" || quote.isAlternate ||
+        quote.line == null || !Number.isFinite(quote.line)) continue;
+    if (quote.team !== home && quote.team !== away) continue;
+    const line = quote.team === home ? -quote.line : quote.line;
+    const key = quote.book.trim().toLowerCase();
+    if (!key) continue;
+    const prior = byBook.get(key);
+    if (prior === undefined) byBook.set(key, { ...quote, line });
+    else if (prior?.line !== line) byBook.set(key, null);
+  }
+  return [...byBook.values()].filter((q): q is BookLine => q != null);
+}
+
+function spreadLabel(team: string, handicap: number) {
+  const sign = handicap > 0 ? "+" : handicap < 0 ? "−" : "";
+  return `${team} ${sign}${Math.abs(handicap).toFixed(1)}`;
 }
 
 function SportsbookCompare({
@@ -2346,6 +2384,7 @@ function SportsbookCompare({
     () =>
       structuredProjections
         ? structuredProjections.map((p) => ({
+            playerId: p.playerId,
             name: p.name,
             team: p.teamAbbr ?? (p.team === "home" ? data.game?.homeTeam.name ?? "" : data.game?.awayTeam.name ?? ""),
             recentPpg: p.recentPpg,
@@ -2356,18 +2395,14 @@ function SportsbookCompare({
         : parsePlayerProjections(data.summary),
     [structuredProjections, data.summary, data.game],
   );
-  // Build a lookup so we can show the rationale for each rendered player.
-  // Memoized so the name canonicalization runs once per payload, not on
-  // every keystroke in the manual spread/total inputs below.
-  const projectionByName = useMemo(() => {
-    const byName = new Map<string, PlayerScoringProjection>();
-    if (structuredProjections) {
-      for (const p of structuredProjections) {
-        byName.set(canonClient(p.name), p);
-      }
-    }
-    return byName;
-  }, [structuredProjections]);
+  // Current game lines are keyed by roster ID. Only older reports
+  // without roster IDs need the name-based compatibility path below.
+  const projectionById = useMemo(() => new Map(
+    (structuredProjections ?? []).map(p => [p.playerId, p]),
+  ), [structuredProjections]);
+  const tip = Date.parse(data.game?.date ?? "");
+  const now = useMinuteClock();
+  const tipped = data.game?.isFinal || now.getTime() >= tip;
   const homeAbbr = data.game?.homeTeam.abbreviation ?? "HOME";
   const awayAbbr = data.game?.awayTeam.abbreviation ?? "AWAY";
   // Manual fallback inputs (only used for spread/total when the live source
@@ -2388,49 +2423,14 @@ function SportsbookCompare({
     side: "over" | "under";
   } | null>(null);
 
-  // Derive model midpoints from headerStats (margin / total) and from the
-  // parsed player projections. headerStats.marginRange is the *model's
-  // implied home margin*, i.e. positive = home favored.
-  const modelMargin =
-    headerStats?.marginRange != null
-      ? (headerStats.marginRange.low + headerStats.marginRange.high) / 2
-      : null;
-  const modelTotal =
-    headerStats?.totalRange != null
-      ? (headerStats.totalRange.low + headerStats.totalRange.high) / 2
-      : null;
-  // Build per-market live data with best-value picks. Filter out any
-  // "alternate" lines (skewed odds points) — best-value math only makes
-  // sense across standard −115/−115-style lines.
-  const liveTotalLines = (lines?.total ?? []).filter((l) => !l.isAlternate);
-  const totalBestValue =
-    modelTotal != null && liveTotalLines.length > 0
-      ? pickBestValueClient(modelTotal, liveTotalLines)
-      : null;
-
-  // For spread, the backend already returns one favorite-side line per book.
-  // Filter out alternates and normalize into a typed array.
-  const liveSpreadFavLines: Array<BookLine & { favTeam: string }> = (lines?.spread ?? [])
-    .filter((l) => l.line != null && !l.isAlternate)
-    .map((l) => ({ ...l, favTeam: l.team ?? "" }));
-  const homeFavLines = liveSpreadFavLines.filter((l) => l.favTeam === homeAbbr);
-  const awayFavLines = liveSpreadFavLines.filter((l) => l.favTeam === awayAbbr);
-  const modelFavTeam =
-    modelMargin == null ? null : modelMargin > 0 ? homeAbbr : awayAbbr;
-  const sameSideSpreadLines =
-    modelFavTeam === homeAbbr ? homeFavLines : modelFavTeam === awayAbbr ? awayFavLines : [];
-  const modelMarginAbs = modelMargin != null ? Math.abs(modelMargin) : null;
-  // For spreads expressed as negative numbers (e.g. BOS -5.5), a model that
-  // says BOS by 8 leans toward "favorite covers" — that's effectively an
-  // over-the-spread bet. We use abs values: treat each book's "favorite line
-  // size" as the line, and the model's "favorite margin" as the value.
-  const spreadBestValue =
-    modelMarginAbs != null && sameSideSpreadLines.length > 0
-      ? pickBestValueClient(
-          modelMarginAbs,
-          sameSideSpreadLines.map((l) => ({ ...l, line: Math.abs(l.line ?? 0) })),
-        )
-      : null;
+  const modelMargin = headerStats?.homeMargin ?? null;
+  const modelTotal = headerStats?.total ?? null;
+  const liveTotalLines = (lines?.total ?? []).filter(l =>
+    !l.isAlternate && l.line != null && Number.isFinite(l.line) && l.line > 0,
+  );
+  const totalBestValue = modelTotal != null ? pickBestValueClient(modelTotal, liveTotalLines) : null;
+  const spreadLines = homeMarginLines(lines?.spread ?? [], homeAbbr, awayAbbr);
+  const spreadBestValue = modelMargin != null ? pickBestValueClient(modelMargin, spreadLines) : null;
 
   // Group the payload's prop lines by canonicalized player name once per
   // payload. canonClient() does unicode normalization + regex stripping,
@@ -2485,13 +2485,17 @@ function SportsbookCompare({
     };
     return players
       .map((p) => {
-        const canonName = canonClient(p.name);
-        const liveLines = propLinesByPlayer.get(canonName) ?? [];
+        const proj = p.playerId ? projectionById.get(p.playerId) : undefined;
+        const liveLines = (p.playerId
+          ? lines?.playerProps?.[p.playerId]
+          : propLinesByPlayer.get(canonClient(p.name))) ?? [];
         // STANDARD lines only — drop alternates (PrizePicks demons/goblins,
         // DK alt markets). They have skewed odds so comparing them on the
         // same axis as standard lines would mis-rank "best value".
-        const standardLines = liveLines.filter((l) => !l.isAlternate);
-        const proj = projectionByName.get(canonName);
+        const standardLines = tipped ? [] : liveLines.filter(l =>
+          !l.isAlternate && l.line != null && Number.isFinite(l.line) && l.line > 0 &&
+          Date.parse(l.fetchedAt) < tip,
+        );
         const projsByStat = new Map<StatKind, StatCandidate["proj"]>();
         // Always seed points from the top-level projection (works even
         // for legacy/cached analyses without `projections` array).
@@ -2533,25 +2537,13 @@ function SportsbookCompare({
           if (!sProj) continue;
           const market = STAT_TO_MARKET[stat];
           let sLines = standardLines.filter((l) => l.market === market);
-          // Underdog/PrizePicks resilience: when no live line is
-          // available for this stat (upstream blocked, rate-limited,
-          // or all sources timed out), fall back to the LOCKED
-          // pregame bookLine that was captured on the projection
-          // at first-analysis time. Without this, every player on
-          // every stat was filtered out the moment Underdog went
-          // down — leaving the matchup tab visibly empty. Shows
-          // the user the model's edge against the most recent
-          // line we ever captured rather than nothing.
-          if (sLines.length === 0 && sProj.bookLine?.value != null) {
-            sLines = [
-              {
-                book: sProj.bookLine.book,
-                market,
-                line: sProj.bookLine.value,
-                playerName: p.name,
-                fetchedAt: sProj.bookLine.capturedAt,
-              } as BookLine,
-            ];
+          const saved = sProj.bookLine;
+          const usable = saved && saved.isPregame === true &&
+            typeof saved.book === "string" && saved.book.trim() && saved.value > 0 &&
+            Number.isFinite(saved.value) && Date.parse(saved.capturedAt) < tip ? saved : null;
+          if (sLines.length === 0 && usable) {
+            sLines = [{book:usable.book, market, line:usable.value,
+              playerName:p.name, fetchedAt:usable.capturedAt}];
           }
           if (sLines.length === 0) continue;
           const best = pickBestValueClient(sProj.mid, sLines);
@@ -2559,9 +2551,13 @@ function SportsbookCompare({
           const edgeAbs = Math.abs(best.edge);
           const threshold = STAT_EDGE_THRESHOLD[stat];
           if (edgeAbs < threshold) continue;
+          // Agreement and line movement are tied to the original
+          // quote. Never carry them to a different book or threshold.
+          const sameQuote = usable && usable.value === best.best.line &&
+            usable.book.trim().toLowerCase() === best.best.book.trim().toLowerCase();
           candidates.push({
             stat,
-            proj: sProj,
+            proj: { ...sProj, bookLine:usable, marketSignal:sameQuote ? sProj.marketSignal : null },
             best,
             edgeAbs,
             edgeRatio: edgeAbs / threshold,
@@ -2611,7 +2607,7 @@ function SportsbookCompare({
         // absolute terms — matches the chip's emphasis on edge size.
         return b.primary.edgeAbs - a.primary.edgeAbs;
       });
-  }, [players, projectionByName, propLinesByPlayer]);
+  }, [players, projectionById, propLinesByPlayer, lines, tip, tipped]);
 
   return (
     <section
@@ -2662,43 +2658,29 @@ function SportsbookCompare({
 
           {spreadBestValue ? (
             (() => {
-              // Build an explicit pick label.
-              //
-              // When edge is POSITIVE: model's predicted favorite-margin
-              // exceeds the book's spread → favorite covers → "Take {fav} −line".
-              // When edge is NEGATIVE: predicted margin is smaller → take
-              // the underdog with the points → "Take {dog} +line".
-              const dogTeam = modelFavTeam === homeAbbr ? awayAbbr : homeAbbr;
-              const bestLine = Math.abs(spreadBestValue.best.line ?? 0);
+              const home = spreadBestValue.side === "over";
+              const lineForPick = (quote: BookLine) =>
+                spreadLabel(home ? homeAbbr : awayAbbr, (home ? -1 : 1) * (quote.line ?? 0));
               const absEdge = Math.abs(spreadBestValue.edge);
               const strength: "lean" | "moderate" | "strong" =
                 absEdge >= 4 ? "strong" : absEdge >= 2 ? "moderate" : "lean";
-              const pickText =
-                spreadBestValue.side === "over"
-                  ? `Take ${modelFavTeam} −${bestLine.toFixed(1)}`
-                  : `Take ${dogTeam} +${bestLine.toFixed(1)}`;
               return (
                 <BookLineList
                   lines={spreadBestValue.sorted}
                   bestBook={spreadBestValue.best.book}
-                  modelDisplay={
-                    modelFavTeam && modelMarginAbs != null
-                      ? `${modelFavTeam} −${modelMarginAbs.toFixed(1)}`
-                      : "—"
-                  }
+                  modelDisplay={modelMargin == null || modelMargin === 0 ? "Even"
+                    : spreadLabel(modelMargin > 0 ? homeAbbr : awayAbbr, -Math.abs(modelMargin))}
                   edgeUnit="pts"
                   edge={spreadBestValue.edge}
                   side={spreadBestValue.side}
-                  renderLine={(l) =>
-                    `${modelFavTeam ?? "?"} −${(l.line ?? 0).toFixed(1)}`
-                  }
-                  pickLabel={{ text: pickText, strength }}
+                  renderLine={lineForPick}
+                  pickLabel={absEdge === 0 ? undefined : { text: `Take ${lineForPick(spreadBestValue.best)}`, strength }}
                 />
               );
             })()
-          ) : sameSideSpreadLines.length === 0 && modelFavTeam ? (
+          ) : modelMargin != null ? (
             <div style={{ color: "var(--text-muted)", fontSize: 12, marginTop: 10 }}>
-              No live spread for {modelFavTeam} (favorite). Enter a line manually:
+              No reliable spread available. Enter a line manually:
               <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
                 <select
                   value={spreadFavorite}
@@ -2720,10 +2702,9 @@ function SportsbookCompare({
                   style={{ ...inputStyle, width: 80 }}
                 />
               </div>
-              {parseFloat(spreadInput) > 0 && modelMarginAbs != null && (
+              {Number.isFinite(Number(spreadInput)) && Number(spreadInput) > 0 && (
                 <ManualSpreadCompare
-                  modelFavTeam={modelFavTeam}
-                  modelMarginAbs={modelMarginAbs}
+                  modelForFavorite={spreadFavorite === "home" ? modelMargin : -modelMargin}
                   manualFavTeam={
                     spreadFavorite === "home" ? homeAbbr : awayAbbr
                   }
@@ -2733,7 +2714,7 @@ function SportsbookCompare({
             </div>
           ) : (
             <div style={{ color: "var(--text-muted)", fontSize: 12, marginTop: 10 }}>
-              Loading spread…
+              No spread projection available.
             </div>
           )}
         </div>
@@ -2760,11 +2741,11 @@ function SportsbookCompare({
                   edge={totalBestValue.edge}
                   side={totalBestValue.side}
                   renderLine={(l) => (l.line ?? 0).toFixed(1)}
-                  pickLabel={{ text: pickText, strength }}
+                  pickLabel={absEdge === 0 ? undefined : { text: pickText, strength }}
                 />
               );
             })()
-          ) : liveTotalLines.length === 0 ? (
+          ) : modelTotal != null ? (
             <div style={{ color: "var(--text-muted)", fontSize: 12, marginTop: 10 }}>
               No live total available. Enter manually:
               <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
@@ -2779,7 +2760,7 @@ function SportsbookCompare({
                   style={{ ...inputStyle, width: 100 }}
                 />
               </div>
-              {Number.isFinite(parseFloat(totalInput)) && modelTotal != null && (
+              {Number.isFinite(Number(totalInput)) && Number(totalInput) > 0 && (
                 <ManualTotalCompare
                   modelTotal={modelTotal}
                   manualTotal={parseFloat(totalInput)}
@@ -2788,7 +2769,7 @@ function SportsbookCompare({
             </div>
           ) : (
             <div style={{ color: "var(--text-muted)", fontSize: 12, marginTop: 10 }}>
-              Loading total…
+              No total projection available.
             </div>
           )}
         </div>
@@ -2877,7 +2858,7 @@ function SportsbookCompare({
                       : "#64748b";
                 return (
                   <div
-                    key={p.name}
+                    key={playerId ?? p.name}
                     style={{
                       position: "relative",
                       background: `color-mix(in srgb, ${tierColor} 8%, var(--bg-elevated))`,
@@ -2919,9 +2900,9 @@ function SportsbookCompare({
                     />
 
                     <div
+                      className="lfg-prop-heading"
                       style={{
                         display: "grid",
-                        gridTemplateColumns: "auto minmax(0, 1fr) auto",
                         alignItems: "center",
                         gap: 14,
                         position: "relative",
@@ -2973,9 +2954,8 @@ function SportsbookCompare({
                             display: "flex",
                             alignItems: "center",
                             gap: 8,
-                            whiteSpace: "nowrap",
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
+                            overflowWrap: "anywhere",
+                            flexWrap: "wrap",
                           }}
                         >
                           {p.name}
@@ -3161,10 +3141,7 @@ function SportsbookCompare({
                               if (lockedPregame == null) {
                                 return (
                                   <>
-                                    . No pregame line was captured for this
-                                    prop, so we don't show a wagering line —
-                                    the model projection above is informational
-                                    only.
+                                    . No saved pregame line is available for this prop.
                                   </>
                                 );
                               }
@@ -3702,7 +3679,7 @@ function BookLineList({
     : { bg: overallLean.bg, color: overallLean.color };
   return (
     <div style={{ marginTop: 10 }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 8 }}>
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10, marginBottom: 8 }}>
         {(() => {
           const isClickable = usingPickLabel && pickLabel.onClick;
           const inner = (
@@ -3772,7 +3749,7 @@ function BookLineList({
       </div>
       <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
         {lines.map((l, i) => {
-          const isBest = l.book === bestBook && i === 0;
+          const isBest = edge > 0 && l.book === bestBook && i === 0;
           return (
             <div
               key={`${l.book}-${i}`}
@@ -3868,26 +3845,15 @@ function ManualTotalCompare({
 }
 
 function ManualSpreadCompare({
-  modelFavTeam,
-  modelMarginAbs,
+  modelForFavorite,
   manualFavTeam,
   manualPoints,
 }: {
-  modelFavTeam: string;
-  modelMarginAbs: number;
+  modelForFavorite: number;
   manualFavTeam: string;
   manualPoints: number;
 }) {
-  const sameSide = modelFavTeam === manualFavTeam;
-  if (!sameSide) {
-    return (
-      <div style={{ marginTop: 8, fontSize: 12, color: "var(--danger)" }}>
-        Model favors {modelFavTeam}, you entered {manualFavTeam} as favorite —
-        strong lean on the underdog cover.
-      </div>
-    );
-  }
-  const delta = modelMarginAbs - manualPoints;
+  const delta = modelForFavorite - manualPoints;
   const lean = leanFor(delta, 1.5, 4);
   return (
     <div style={{ marginTop: 8, fontSize: 12 }}>
@@ -3906,8 +3872,8 @@ function ManualSpreadCompare({
         {lean.label === "OVER" ? "FAV COVER" : lean.label === "UNDER" ? "DOG COVER" : "PASS"}
       </span>
       <span style={{ marginLeft: 8, color: "var(--text-secondary)" }}>
-        Model {modelFavTeam} −{modelMarginAbs.toFixed(1)} vs book{" "}
-        {manualFavTeam} −{manualPoints.toFixed(1)}
+        Model {spreadLabel(manualFavTeam, -modelForFavorite)} vs book{" "}
+        {spreadLabel(manualFavTeam, -manualPoints)} · edge {Math.abs(delta).toFixed(1)} pts
       </span>
     </div>
   );

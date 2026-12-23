@@ -4,6 +4,7 @@
 
 import { PrismaClient } from "@prisma/client";
 import { claudeMessage, hasClaudeApiKey } from "../ai/claude";
+import { isEloFinal } from "./eloEngine";
 import {
   computeFormStats,
   DEFAULT_FORM_CONFIG,
@@ -44,24 +45,27 @@ export async function buildTeamFormSummary(
   opts: RunFormOptions = {},
 ): Promise<FormSummaryResult> {
   const config = opts.config ?? DEFAULT_FORM_CONFIG;
-  const asOf = opts.asOf ?? new Date();
+  const asOf = new Date(Math.min(+(opts.asOf ?? new Date()), Date.now()));
 
-  const team = await prisma.team.findUnique({ where: { id: teamId } });
+  const team = await prisma.team.findUnique({ where: { id: teamId }, select: { id:true, name:true } });
   if (!team) throw new Error(`team ${teamId} not found`);
 
-  const games = await prisma.game.findMany({
+  const recent = await prisma.game.findMany({
     where: {
       AND: [
         { OR: [{ homeTeamId: teamId }, { awayTeamId: teamId }] },
-        { homeScore: { not: null } },
-        { awayScore: { not: null } },
-        { date: { lte: asOf } },
+        { homeScore: { gte: 50 } },
+        { awayScore: { gte: 50 } },
+        { date: { lt: asOf } },
+        { NOT: ["nbagame_001","nbagame_003","nba_001","nba_003","001","003"]
+          .map(startsWith => ({ externalId: { startsWith } })) },
       ],
     },
     orderBy: [{ date: "desc" }, { id: "desc" }],
-    take: config.windowSize,
+    take: config.windowSize + 1,
     select: {
       id: true,
+      externalId: true,
       date: true,
       homeTeamId: true,
       awayTeamId: true,
@@ -70,12 +74,14 @@ export async function buildTeamFormSummary(
     },
   });
 
-  const oppIds = games.map((g) => (g.homeTeamId === teamId ? g.awayTeamId : g.homeTeamId));
-  const oppRatings = await prisma.eloRating.findMany({
-    where: { teamId: { in: oppIds } },
-    select: { teamId: true, rating: true },
-  });
-  const ratingMap = new Map(oppRatings.map((r) => [r.teamId, r.rating]));
+  const games = recent.filter(isEloFinal).slice(0, config.windowSize);
+  // Opponent strength must come from the pregame row for THIS meeting.
+  // Today's rating already includes the result plus every later game.
+  const oppRatings = games.length ? await prisma.eloHistory.findMany({
+    where: { teamId, gameId: { in: games.map(g => g.id) } },
+    select: { gameId: true, opponentRating: true },
+  }) : [];
+  const ratingMap = new Map(oppRatings.map(r => [r.gameId, r.opponentRating]));
 
   const inputs: FormGameInput[] = games.map((g) => {
     const isHome = g.homeTeamId === teamId;
@@ -84,7 +90,7 @@ export async function buildTeamFormSummary(
       gameId: g.id,
       date: g.date,
       opponentTeamId: oppId,
-      opponentRating: ratingMap.get(oppId) ?? 1500,
+      opponentRating: ratingMap.get(g.id) ?? 1500,
       teamScore: isHome ? g.homeScore! : g.awayScore!,
       opponentScore: isHome ? g.awayScore! : g.homeScore!,
       isHome,
@@ -93,22 +99,26 @@ export async function buildTeamFormSummary(
 
   const stats = computeFormStats(inputs, config);
 
-  // Pull key injury notes (last 7 days, players on this team, status != healthy)
-  const since = new Date(asOf);
-  since.setDate(since.getDate() - 7);
-  const injuries = await prisma.injuryReport.findMany({
-    where: {
-      reportedAt: { gte: since, lte: asOf },
-      player: { teamId },
-      status: { in: ["out", "doubtful", "questionable", "day_to_day"] },
+  // Choose the latest report first, including a clearance. Filtering
+  // to injuries first resurrects stale statuses and repeats names.
+  const since = new Date(+asOf - 7 * 86_400_000);
+  const roster = await prisma.player.findMany({
+    where: { teamId },
+    select: {
+      firstName: true, lastName: true,
+      injuryReports: {
+        where: { reportedAt: { gte: since, lte: asOf } },
+        orderBy: [{ reportedAt: "desc" }, { createdAt: "desc" }, { id: "desc" }],
+        take: 1,
+        select: { status: true, note: true, reportedAt: true },
+      },
     },
-    orderBy: { reportedAt: "desc" },
-    take: 5,
-    include: { player: { select: { firstName: true, lastName: true } } },
   });
-  const injuryNotes = injuries.map(
-    (i) => `${i.player.firstName} ${i.player.lastName} ${i.status}${i.note ? ` (${i.note})` : ""}`,
-  );
+  const injuryNotes = roster.flatMap(({ firstName, lastName, injuryReports: [latest] }) =>
+    latest && ["out", "doubtful", "questionable", "day_to_day"].includes(latest.status)
+      ? [{ ...latest, firstName, lastName }] : [])
+    .sort((a, b) => +b.reportedAt - +a.reportedAt).slice(0, 5)
+    .map(i => `${i.firstName} ${i.lastName} ${i.status}${i.note ? ` (${i.note})` : ""}`);
 
   const useClaude = opts.useClaude ?? hasClaudeApiKey();
   let summary: string;
@@ -179,6 +189,7 @@ export async function persistFormSummary(
       contextNotes: result.injuryNotes.join("\n"),
     },
     update: {
+      generatedAt: new Date(),
       gamesConsidered: result.stats.gamesConsidered,
       wins: result.stats.wins,
       losses: result.stats.losses,

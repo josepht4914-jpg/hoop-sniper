@@ -10,12 +10,7 @@
  * Returns net rating for each split and the delta showing synergy/anti-synergy.
  */
 
-interface LineupSnapshotInput {
-  homePlayers: string;
-  awayPlayers: string;
-  homePoints: number;
-  awayPoints: number;
-}
+import { LineupSnapshotInput, teamStints } from "./lineupPerspective";
 
 interface WowySplit {
   stints: number;
@@ -33,6 +28,7 @@ interface WowyResult {
   aOffBOn: WowySplit;
   bothOff: WowySplit;
   // Synergy: (bothOn net rating) - average of (aOnBOff, aOffBOn)
+  hasComparison: boolean;
   synergy: number;
   sampleSize: number;
 }
@@ -59,35 +55,13 @@ export function computeWowy(playerA: string, playerB: string, snapshots: LineupS
   const aOffBOn = emptySplit();
   const bothOff = emptySplit();
 
-  for (const snap of snapshots) {
-    const allPlayers = snap.homePlayers + "," + snap.awayPlayers;
-    const aOn = allPlayers.includes(playerA);
-    const bOn = allPlayers.includes(playerB);
-
-    // Determine which side player A is on for perspective (default to home if neither)
-    const homeIds = snap.homePlayers.split(",");
-    const aIsHome = homeIds.includes(playerA);
-    const bIsHome = homeIds.includes(playerB);
-
-    // Use player A's perspective for "team" vs "opponent" when A is on court,
-    // otherwise use player B's perspective, otherwise use home perspective.
-    let teamPts: number;
-    let oppPts: number;
-    if (aOn) {
-      teamPts = aIsHome ? snap.homePoints : snap.awayPoints;
-      oppPts = aIsHome ? snap.awayPoints : snap.homePoints;
-    } else if (bOn) {
-      teamPts = bIsHome ? snap.homePoints : snap.awayPoints;
-      oppPts = bIsHome ? snap.awayPoints : snap.homePoints;
-    } else {
-      teamPts = snap.homePoints;
-      oppPts = snap.awayPoints;
-    }
-
+  for (const stint of teamStints(snapshots, [playerA, playerB])) {
+    const aOn = stint.players.has(playerA);
+    const bOn = stint.players.has(playerB);
     const bucket = aOn && bOn ? bothOn : aOn ? aOnBOff : bOn ? aOffBOn : bothOff;
     bucket.stints++;
-    bucket.teamPoints += teamPts;
-    bucket.opponentPoints += oppPts;
+    bucket.teamPoints += stint.teamPoints;
+    bucket.opponentPoints += stint.opponentPoints;
   }
 
   const bothOnFinal = finalizeSplit(bothOn);
@@ -96,8 +70,11 @@ export function computeWowy(playerA: string, playerB: string, snapshots: LineupS
   const bothOffFinal = finalizeSplit(bothOff);
 
   // Synergy: how much better is having both vs the average of having each alone
-  const avgIndividual = (aOnBOffFinal.netRatingPer100 + aOffBOnFinal.netRatingPer100) / 2;
-  const synergy = Math.round((bothOnFinal.netRatingPer100 - avgIndividual) * 100) / 100;
+  const hasComparison = bothOn.stints > 0 && aOnBOff.stints > 0 && aOffBOn.stints > 0;
+  const rating = (split: WowySplit) => split.netPoints * 100 / split.stints;
+  const synergy = hasComparison
+    ? Math.round((rating(bothOnFinal) - (rating(aOnBOffFinal) + rating(aOffBOnFinal)) / 2) * 100) / 100
+    : 0;
 
   return {
     playerA,
@@ -106,8 +83,9 @@ export function computeWowy(playerA: string, playerB: string, snapshots: LineupS
     aOnBOff: aOnBOffFinal,
     aOffBOn: aOffBOnFinal,
     bothOff: bothOffFinal,
+    hasComparison,
     synergy,
-    sampleSize: snapshots.length,
+    sampleSize: bothOn.stints + aOnBOff.stints + aOffBOn.stints + bothOff.stints,
   };
 }
 

@@ -1,3 +1,4 @@
+import { priorFinals } from "./scoreEligibility";
 // Referee foul-call rate aggregator + projection-time lookup.
 //
 // Each NBA game is officiated by a 3-ref crew. Some refs call notably
@@ -56,9 +57,8 @@ export async function recomputeRefereeFoulStats(
   // both the league baseline and the per-ref aggregation source.
   const games = await prisma.game.findMany({
     where: {
-      date: { gte: since },
-      homeScore: { not: null },
-      awayScore: { not: null },
+      ...priorFinals(new Date()),
+      date: { gte: since, lt: new Date() },
     },
     select: {
       id: true,
@@ -69,7 +69,7 @@ export async function recomputeRefereeFoulStats(
       // (PlayerGameLog has no teamId, so we approximate per-team by
       // halving the total — this is fine since we use it as a relative
       // signal vs league average, not as an absolute team-FTA.)
-      playerGameLogs: { select: { ftAttempted: true } },
+      playerGameLogs: { where: { minutes: { gt: 0 } }, select: { ftAttempted: true } },
     },
   });
   if (games.length === 0) {
@@ -94,7 +94,8 @@ export async function recomputeRefereeFoulStats(
   let leaguePointsTotal = 0;
   let leagueGames = 0;
   for (const g of games) {
-    if (g.homeScore == null || g.awayScore == null) continue;
+    // Missing box scores are unknown. A recorded zero remains a valid observation.
+    if (g.homeScore == null || g.awayScore == null || !g.playerGameLogs.length) continue;
     const totalFta = g.playerGameLogs.reduce(
       (s: number, l: { ftAttempted: number | null }) => s + (l.ftAttempted ?? 0),
       0,
@@ -138,8 +139,6 @@ export async function recomputeRefereeFoulStats(
   }
 
   // Wholesale-replace strategy.
-  await prisma.refereeFoulStats.deleteMany({});
-
   const toWrite: Array<{
     officialId: string;
     gamesOfficiated: number;
@@ -167,8 +166,13 @@ export async function recomputeRefereeFoulStats(
       totalPointsVsLeague,
     });
   }
+  // Publish the replacement atomically. If coverage is insufficient to
+  // estimate even one official, leave the previous complete snapshot intact.
   if (toWrite.length > 0) {
-    await prisma.refereeFoulStats.createMany({ data: toWrite });
+    await prisma.$transaction([
+      prisma.refereeFoulStats.deleteMany({}),
+      prisma.refereeFoulStats.createMany({ data: toWrite }),
+    ]);
   }
   return {
     refsProcessed: toWrite.length,
@@ -196,6 +200,7 @@ export interface RefereeCrewEffect {
 export async function loadRefereeCrewEffect(
   prisma: PrismaClient,
   gameId: string,
+  asOf: Date = new Date(),
 ): Promise<RefereeCrewEffect | null> {
   const officials = await prisma.gameOfficial.findMany({
     where: { gameId },
@@ -205,7 +210,7 @@ export async function loadRefereeCrewEffect(
           id: true,
           name: true,
           refereeStats: {
-            select: { ftaVsLeague: true, totalPointsVsLeague: true },
+            select: { ftaVsLeague: true, totalPointsVsLeague: true, computedAt: true },
           },
         },
       },
@@ -226,7 +231,7 @@ export async function loadRefereeCrewEffect(
   for (const o of officials) {
     officialNames.push(o.official.name);
     const stats = o.official.refereeStats;
-    if (!stats) continue;
+    if (!stats || !(stats.computedAt < asOf)) continue;
     teamFtaDeltaSum += stats.ftaVsLeague;
     gameTotalDeltaSum += stats.totalPointsVsLeague;
     refsWithStats++;

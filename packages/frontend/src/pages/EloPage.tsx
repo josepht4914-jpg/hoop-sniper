@@ -9,7 +9,7 @@ import { TeamLogo } from "../components/TeamLogo";
 import { DocumentHead } from "../components/DocumentHead";
 
 export function EloPage() {
-  const feed = useBoardFeed(fetchElo, 450);
+  const feed = useBoardFeed(fetchElo, 450, true);
   const backup = feed.status === "unavailable" || (feed.status === "loading" && feed.delayed);
   const rows = feed.value?.data ?? [];
   const { theme } = useTheme();

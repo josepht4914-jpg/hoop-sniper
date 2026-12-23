@@ -1,12 +1,12 @@
-import { useState } from "react";
-import { useBoardFeed } from "../hooks/useBoardFeed";
 import "../components/nba.css";
+import { useState } from "react";
+import { useBestBetsFeed } from "../hooks/useBoardFeed";
+import { useMinuteClock } from "../hooks/useMinuteClock";
 import { FeedFailure } from "../components/FeedFailure";
 import { Link } from "react-router-dom";
 import {
   BestBet,
   BestGameBet,
-  fetchBestBets,
   fetchPickAnalysis,
   PickExpertEntry,
   PickRelatedExpertEntry,
@@ -21,7 +21,8 @@ import { ShareButton } from "../components/ShareButton";
 import { STAT_UNIT, tierStyles } from "../lib/betDisplay";
 
 export function BestBetsPage(): JSX.Element {
-  const feed = useBoardFeed(fetchBestBets);
+  const now = useMinuteClock();
+  const feed = useBestBetsFeed(now);
   const { data: bets, gameBets, totalQualifying, totalQualifyingGames } = feed.value ?? {};
 
   return (
@@ -102,7 +103,7 @@ export function BestBetsPage(): JSX.Element {
             label="Game Lines"
             count={gameBets.length}
             total={totalQualifyingGames ?? gameBets.length}
-            sub="totals · spreads · moneyline · model edge ≥ 3 pts / 2.5 pts / 6%"
+            sub={gameBets.some(b => b.market === "moneyline") ? "Totals · spreads · moneyline" : "Totals · spreads"}
           />
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             {gameBets.map((g, i) => (
@@ -448,8 +449,7 @@ function BestBetCard({ bet, rank }: { bet: BestBet; rank: number }): JSX.Element
               </strong>{" "}
               {STAT_UNIT[bet.stat]} · edge{" "}
               <strong style={{ color: sideColor }}>
-                {bet.edge >= 0 ? "+" : ""}
-                {bet.edge.toFixed(1)}
+                +{edgeAbs.toFixed(1)}
               </strong>{" "}
               {STAT_UNIT[bet.stat]}
             </span>
@@ -975,26 +975,26 @@ function GameBetCard({ bet, rank }: { bet: BestGameBet; rank: number }): JSX.Ele
         : TEAM_COLOR[awayAbbr] ?? "var(--accent)"
       : "var(--accent)";
 
-  const sideLabel = (() => {
-    if (bet.market === "total") {
-      return `${bet.side === "over" ? "OVER" : "UNDER"} ${bet.bookLine.toFixed(1)} TOTAL`;
-    }
-    if (bet.market === "spread") {
-      // Bug fix (May 2026 audit): the prior code computed `sign` from
-      // the original bet.bookLine, but `displayLine` flips for the
-      // away side. Result for bookLine=5.5, side="away":
-      //   sign="+" (positive bookLine), displayLine=-5.5 → "AWAY +-5.5"
-      // For bookLine=-5.5, side="away": sign="" (negative bookLine
-      // omits "+"), displayLine=+5.5 → "AWAY 5.5" (missing leading "+").
-      // Compute sign from the value we actually display.
-      const teamSide = bet.side === "home" ? homeAbbr : awayAbbr;
-      const displayLine = bet.side === "home" ? bet.bookLine : -bet.bookLine;
-      const sign = displayLine >= 0 ? "+" : "";
-      return `${teamSide} ${sign}${displayLine.toFixed(1)} SPREAD`;
-    }
-    const teamSide = bet.side === "home" ? homeAbbr : awayAbbr;
-    return `${teamSide} ML`;
-  })();
+  // Spreads are stored as the home team's handicap, projections as
+  // home winning margins. Compare like units for the selected team.
+  const sign = bet.side === "away" ? -1 : 1;
+  const selectedTeam = bet.side === "home" ? homeAbbr : awayAbbr;
+  const signed = (value: number) => (value > 0 ? "+" : "") + value.toFixed(1);
+  const line = sign * bet.bookLine;
+  const sideLabel = bet.market === "total"
+    ? `${bet.side.toUpperCase()} ${bet.bookLine.toFixed(1)} TOTAL`
+    : bet.market === "spread"
+      ? `${selectedTeam} ${line === 0 ? "+" : ""}${signed(line)} SPREAD`
+      : `${selectedTeam} ML`;
+  const comparison = bet.market === "spread"
+    ? `${selectedTeam} margin ${signed(sign * bet.modelValue)} vs implied ${signed(-line)}`
+    : bet.market === "moneyline"
+      ? `model ${(bet.modelValue * 100).toFixed(0)}% vs implied ${(bet.bookLine * 100).toFixed(0)}%`
+      : `model ${bet.modelValue.toFixed(1)} vs ${bet.bookLine.toFixed(1)}`;
+  // The API keeps home/over as positive. Show the advantage of the side on the card.
+  const displayedEdge = bet.market === "moneyline"
+    ? `${signed(100 * (bet.modelValue - bet.bookLine))} pp`
+    : signed(bet.side === "under" ? -bet.edge : sign * bet.edge);
 
   return (
     <Link
@@ -1072,16 +1072,7 @@ function GameBetCard({ bet, rank }: { bet: BestGameBet; rank: number }): JSX.Ele
             </span>
             <span style={{ fontSize: 12, color: "var(--text-secondary)" }}>
               ·{" "}
-              {bet.market === "moneyline"
-                ? `model ${(bet.modelValue * 100).toFixed(0)}% vs implied ${(bet.bookLine * 100).toFixed(0)}%`
-                : `model ${bet.modelValue.toFixed(1)} vs ${bet.bookLine.toFixed(1)}`}{" "}
-              · edge{" "}
-              <strong style={{ color: sideColor }}>
-                {bet.edge >= 0 ? "+" : ""}
-                {bet.market === "moneyline"
-                  ? `${(bet.edge * 100).toFixed(1)}%`
-                  : bet.edge.toFixed(1)}
-              </strong>
+              {comparison} · edge <strong style={{ color: sideColor }}>{displayedEdge}</strong>
             </span>
           </div>
           <div
@@ -1117,7 +1108,7 @@ function GameBetCard({ bet, rank }: { bet: BestGameBet; rank: number }): JSX.Ele
               fontVariantNumeric: "tabular-nums",
               lineHeight: 1,
             }}
-            title={`Composite confidence: edge ${bet.edge.toFixed(1)} relative to threshold`}
+            title={`Composite confidence: edge ${displayedEdge} relative to threshold`}
           >
             {bet.score.toFixed(1)}
           </span>

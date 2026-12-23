@@ -17,7 +17,7 @@ import { FastifyInstance } from "fastify";
 import prisma from "../db";
 import { getOrComputeSnapshot } from "../services/bestBets/bestBetsSnapshot";
 
-const FRONTEND_URL = (process.env.FRONTEND_URL ?? "https://hoopsniper.app").replace(/\/$/, "");
+const FRONTEND_URL = (process.env.FRONTEND_URL ?? "https://hoopsniper.vercel.app").replace(/\/$/, "");
 const FEED_TITLE = "Hoop Sniper — Tonight's NBA Best Bets";
 const FEED_SUBTITLE = "Model-vetted NBA prop picks and game lines, refreshed daily.";
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;

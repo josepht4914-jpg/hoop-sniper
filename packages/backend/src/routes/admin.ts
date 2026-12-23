@@ -2,7 +2,7 @@ import { FastifyInstance } from "fastify";
 import { requireAdminToken } from "../services/auth/adminToken";
 import prisma from "../db";
 import { ingestPlayerGameLogs } from "../services/ingest/nbaPlayerGameLogs";
-import { getPlayerPropAccuracySummary } from "../services/analytics/playerPropCalibration";
+import { getPlayerPropAccuracySummary, recordedPropLean } from "../services/analytics/playerPropCalibration";
 import {
   fetchExpertConsensus,
   getRecentSourceHealth,
@@ -13,47 +13,68 @@ import { writeSnapshot } from "../services/bestBets/bestBetsSnapshot";
 
 type StatKind = "points" | "rebounds" | "assists" | "threes" | "pra";
 
-interface StoredStatProjection {
+interface SavedProp {
+  leaning?: string | null;
   stat: StatKind;
-  baseline: number;
   low: number;
   mid: number;
   high: number;
-  leaning: "over" | "under" | "neutral";
-  factors: Array<{ label: string; delta: number; detail: string }>;
-  // Sportsbook prop line captured at projection time. When present the
-  // grader uses this as the actual "line" — that's the number the user
-  // would have actually bet against. Falls back to baseline when null
-  // (PrizePicks blocked, OddsAPI unconfigured, etc.).
   bookLine?: { value: number; book: string; capturedAt: string } | null;
 }
 
-interface StoredPlayerProjection {
+interface SelectedProp {
+  leaning: ReturnType<typeof recordedPropLean>;
   playerId: string;
   name: string;
-  team: "home" | "away";
-  teamAbbr?: string;
-  recentPpg: number;
-  ppgSeason: number;
-  ppgLast5: number;
-  primaryZone: string | null;
-  primaryZoneShare: number;
-  // Top-level fields are always for POINTS — kept for legacy back-compat.
+  teamAbbr: string | null;
+  stat: StatKind;
   low: number;
   mid: number;
   high: number;
-  leaning: "over" | "under" | "neutral";
-  factors: Array<{ label: string; delta: number; detail: string }>;
-  // Multi-stat array — points/rebounds/assists/threes/pra. We grade each
-  // entry independently in /results so the admin tab can show how the
-  // model performs across stat types, not just on points.
-  projections?: StoredStatProjection[];
+  line: number;
+  book: string;
 }
 
-// Per-stat configuration for grading. Strength thresholds use the same
-// shape as the upcoming-games tile but scaled down (admin grades vs the
-// stored season baseline, not vs a sportsbook line, so the gaps are
-// smaller). Error tiers describe how close the model's mid was to actual.
+function validProjection(stat: string, low: number, mid: number, high: number): stat is StatKind {
+  return Object.prototype.hasOwnProperty.call(STAT_GRADING, stat) &&
+    [low, mid, high].every(Number.isFinite) && low <= mid && mid <= high;
+}
+
+// The original forecast and its quote are one observation. The latest
+// analysis may supply a name and team, or a missing market, but must
+// never replace a locked forecast's midpoint, range or recommendation.
+function selectPlayerProps(
+  locked: SelectedProp[], analysis: unknown, tip: Date,
+): SelectedProp[] {
+  type SavedPlayer = { playerId: string; name: string; teamAbbr?: string; projections?: SavedProp[] };
+  const selections = new Map<string, SelectedProp>();
+  const metadata = new Map<string, SavedPlayer>();
+  for (const p of (Array.isArray(analysis) ? analysis : []) as SavedPlayer[]) {
+    if (!p?.playerId) continue;
+    metadata.set(p.playerId, p);
+    if (!Array.isArray(p.projections)) continue;
+    for (const sp of p.projections) {
+      const quote = sp?.bookLine;
+      if (!quote || !Number.isFinite(quote.value) || quote.value <= 0 ||
+          !(Date.parse(quote.capturedAt) < +tip) ||
+          !validProjection(sp.stat, sp.low, sp.mid, sp.high)) continue;
+      selections.set(p.playerId + "::" + sp.stat, {
+        playerId: p.playerId, name: p.name, teamAbbr: p.teamAbbr ?? null, stat: sp.stat,
+        low: sp.low, mid: sp.mid, high: sp.high, line: quote.value, book: quote.book,
+        leaning: recordedPropLean(sp.leaning, sp.mid, quote.value),
+      });
+    }
+  }
+  for (const pick of locked) {
+    const player = metadata.get(pick.playerId);
+    selections.set(pick.playerId + "::" + pick.stat, {
+      ...pick, name: player?.name ?? pick.name, teamAbbr: player?.teamAbbr ?? null,
+    });
+  }
+  return [...selections.values()];
+}
+
+// Per-stat thresholds for the distance from the actual captured line.
 const STAT_GRADING: Record<
   StatKind,
   { strong: number; moderate: number; tight: number; close: number; label: string }
@@ -230,7 +251,12 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
           select: {
             predictedTotal: true,
             predictedHomeMargin: true,
-            predictedHomeWinProb: true,
+            predictedAt: true,
+            calibratedTotal: true,
+            calibratedHomeMargin: true,
+            bookTotal: true,
+            bookTotalBook: true,
+            bookCapturedAt: true,
             bookSpreadHome: true,
             bookSpreadBook: true,
           },
@@ -238,7 +264,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
         matchupAnalyses: {
           take: 1,
           orderBy: { generatedAt: "desc" },
-          select: { playerProjections: true, generatedAt: true },
+          select: { playerProjections: true, modelProjection: true, generatedAt: true },
         },
       },
     });
@@ -260,292 +286,106 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     const logByGamePlayer = new Map<string, (typeof allLogs)[number]>();
     for (const l of allLogs) logByGamePlayer.set(`${l.gameId}::${l.playerId}`, l);
 
-    // Pre-load LOCKED pre-game book lines from PlayerPropPrediction.
-    // This table is idempotent on (gameId, playerId, stat) — only the
-    // first writer wins — so it holds whatever line was live when the
-    // model FIRST predicted the prop. The matchup analysis JSON's
-    // `bookLine` field, by contrast, gets overwritten each time the
-    // analyzer re-runs (including during the game), so grading against
-    // IT picks up live in-game line drift and shows false wins/losses.
-    //
-    // CRITICAL filter: only keep predictions whose `predictedAt` is
-    // BEFORE the game's tipoff. When the matchup analyzer didn't run
-    // for a game until after tipoff (e.g. cron lagged, server was
-    // down), the "first" prediction is itself a post-tip capture
-    // containing live drift. For those props we'd rather have NO
-    // locked line and fall back to baseline grading than pretend a
-    // post-tip capture is the pre-game line.
-    const gameTipoffById = new Map<string, Date>();
-    for (const g of games) gameTipoffById.set(g.id, g.date);
+    // Fetch only the original quoted bands, plus a display name in case
+    // the analyzer has replaced or dropped the corresponding player.
+    const gameTipoffById = new Map(games.map(g => [g.id, g.date]));
     const propPredictions = await prisma.playerPropPrediction.findMany({
-      where: { gameId: { in: gameIds }, bookLine: { not: null } },
+      where: { gameId: { in: gameIds }, bookLine: { gt: 0 } },
       select: {
-        gameId: true,
-        playerId: true,
-        stat: true,
-        bookLine: true,
-        bookLineSource: true,
-        predictedAt: true,
+        gameId: true, playerId: true, stat: true, bookLine: true, bookLineSource: true,
+        predictedAt: true, predictedLow: true, predictedMid: true, predictedHigh: true, leaning: true,
+        player: { select: { firstName: true, lastName: true } },
       },
     });
-    const lockedLineByKey = new Map<
-      string,
-      { line: number; book: string; capturedAt: Date }
-    >();
+    const lockedByGame = new Map<string, SelectedProp[]>();
     for (const p of propPredictions) {
-      if (p.bookLine == null) continue;
-      const tipoff = gameTipoffById.get(p.gameId);
-      if (!tipoff) continue;
-      // Reject post-tipoff "first" captures — those are in-game lines.
-      if (p.predictedAt >= tipoff) continue;
-      lockedLineByKey.set(
-        `${p.gameId}::${p.playerId}::${p.stat}`,
-        {
-          line: p.bookLine,
-          book: p.bookLineSource ?? "unknown",
-          capturedAt: p.predictedAt,
-        },
-      );
+      const tip = gameTipoffById.get(p.gameId);
+      if (!tip || !(p.predictedAt < tip) || p.bookLine == null ||
+          !Number.isFinite(p.bookLine) || p.bookLine <= 0 ||
+          !validProjection(p.stat, p.predictedLow, p.predictedMid, p.predictedHigh)) continue;
+      const rows = lockedByGame.get(p.gameId) ?? [];
+      rows.push({
+        playerId: p.playerId, stat: p.stat,
+        name: [p.player.firstName, p.player.lastName].join(" ").trim(), teamAbbr: null,
+        low: p.predictedLow, mid: p.predictedMid, high: p.predictedHigh,
+        line: p.bookLine, book: p.bookLineSource ?? "unknown",
+        leaning: recordedPropLean(p.leaning, p.predictedMid, p.bookLine),
+      });
+      lockedByGame.set(p.gameId, rows);
     }
 
-    const rows = games.map((g) => {
+    const rows = games.filter(g => +g.date < Date.now() && (g.homeScore ?? 0) > 0 &&
+      (g.awayScore ?? 0) > 0 && g.homeScore !== g.awayScore).map((g) => {
       const homeScore = g.homeScore ?? 0;
       const awayScore = g.awayScore ?? 0;
       const actualTotal = homeScore + awayScore;
       const actualHomeMargin = homeScore - awayScore;
       const actualHomeWon = homeScore > awayScore;
 
-      const pred = g.predictions[0]; // unique per game
-      const totalRow = pred
-        ? buildTotalRow(pred.predictedTotal, actualTotal)
+      const pred = g.predictions.find(p => p.predictedAt < g.date);
+      const validCapture = pred?.bookCapturedAt != null && pred.bookCapturedAt < g.date;
+      const totalRow = pred && validCapture && pred.bookTotalBook && pred.bookTotal != null &&
+          Number.isFinite(pred.bookTotal) && pred.bookTotal > 0
+        ? buildTotalRow(pred.calibratedTotal ?? pred.predictedTotal, actualTotal, pred.bookTotal)
         : null;
       const spreadRow = pred
         ? buildSpreadRow(
-            pred.predictedHomeMargin,
+            pred.calibratedHomeMargin ?? pred.predictedHomeMargin,
             actualHomeMargin,
             g.homeTeam.abbreviation,
             g.awayTeam.abbreviation,
-            pred.bookSpreadHome,
+            validCapture ? pred.bookSpreadHome : null,
             pred.bookSpreadBook,
           )
         : null;
-      const moneylineRow = pred
+      // The prediction table stores raw training probabilities. Grade only
+      // the forecast actually displayed on the saved pregame matchup.
+      const analysis = g.matchupAnalyses.find(a => a.generatedAt < g.date);
+      const published = analysis?.modelProjection as { homeWinProb?: unknown } | null;
+      const probability = published?.homeWinProb;
+      const moneylineRow = pred && typeof probability === "number" &&
+          probability >= 0 && probability <= 1 && probability !== 0.5
         ? buildMoneylineRow(
-            pred.predictedHomeWinProb,
+            probability,
             actualHomeWon,
             g.homeTeam.abbreviation,
             g.awayTeam.abbreviation,
           )
         : null;
 
-      // Player projections were saved on the matchup analysis. Pair each
-      // with the matching player_game_log row to grade hit/miss.
-      const projections =
-        (g.matchupAnalyses[0]?.playerProjections as
-          | StoredPlayerProjection[]
-          | null
-          | undefined) ?? null;
-      // Iterate one row PER (player, stat) pair so the admin tab shows
-      // separate entries for points, rebounds, assists, threes, and PRA —
-      // matching the multi-stat picks the upcoming-games tile already
-      // surfaces. Each entry is graded against its own baseline and the
-      // matching log column from `player_game_logs`.
-      const players = (projections ?? [])
-        .flatMap((p) => {
-          const log = logByGamePlayer.get(`${g.id}::${p.playerId}`);
-          // Pull the per-stat array if present; fall back to a single
-          // synthesized "points" entry from the legacy top-level fields
-          // (older v6/v7 cached projections that pre-date `projections[]`).
-          const stats: StoredStatProjection[] =
-            p.projections && p.projections.length > 0
-              ? p.projections
-              : [{
-                  stat: "points",
-                  baseline: p.recentPpg,
-                  low: p.low,
-                  mid: p.mid,
-                  high: p.high,
-                  leaning: p.leaning,
-                  factors: p.factors ?? [],
-                }];
-          return stats.map((sp) => {
-            const cfg = STAT_GRADING[sp.stat];
-            const base = {
-              playerId: p.playerId,
-              name: p.name,
-              teamAbbr: p.teamAbbr ?? null,
-              stat: sp.stat,
-              statLabel: cfg.label,
-              modelLow: sp.low,
-              modelMid: sp.mid,
-              modelHigh: sp.high,
-              modelLeaning: sp.leaning,
-            };
-            // Determine if a real captured pregame line exists for
-            // this (player, stat). Used to keep pending / DNP rows
-            // visible in the admin tab WHEN the user had a real bet
-            // on them — without this check, pending real-line bets
-            // would get filtered out alongside true PROXY rows.
-            const lockedKeyEarly = `${g.id}::${p.playerId}::${sp.stat}`;
-            const earlyLocked = lockedLineByKey.get(lockedKeyEarly);
-            const earlyAnalysisGeneratedAt = g.matchupAnalyses[0]?.generatedAt;
-            const earlyAnalysisIsPreTipoff =
-              earlyAnalysisGeneratedAt != null && earlyAnalysisGeneratedAt < g.date;
-            const hadRealLineEarly =
-              earlyLocked != null ||
-              (earlyAnalysisIsPreTipoff && sp.bookLine != null && sp.bookLine.value > 0);
-            if (!log) {
-              return {
-                ...base,
-                actualPoints: null as number | null,
-                hit: null as null | "in_range" | "above" | "below" | "dnp",
-                gradedAgainstBaseline: null as null | {
-                  line: number;
-                  lean: "over" | "under";
-                  result: "won" | "lost" | "push";
-                  strength: "lean" | "moderate" | "strong";
-                  edge: number;
-                },
-                hadRealLine: hadRealLineEarly,
-              };
-            }
-            if (log.minutes < 1) {
-              return {
-                ...base,
-                actualPoints: actualForStat(sp.stat, log),
-                hit: "dnp" as const,
-                gradedAgainstBaseline: null,
-                hadRealLine: hadRealLineEarly,
-              };
-            }
-            const actual = actualForStat(sp.stat, log);
-            const inRange = actual >= sp.low && actual <= sp.high;
-            const hit = inRange ? "in_range" : actual > sp.high ? "above" : "below";
-            // Grade the over/under recommendation. Prefer the sportsbook
-            // line that was captured at projection time (PrizePicks or
-            // OddsAPI player props) — that's the actual number the user
-            // would have bet against. Falls back to the projection's own
-            // season baseline when no live line was captured (PrizePicks
-            // blocked, OddsAPI unconfigured, etc.). lineSource tells the
-            // frontend whether the line is real or a baseline proxy.
-            let gradedAgainstBaseline: null | {
-              line: number;
-              lean: "over" | "under";
-              result: "won" | "lost" | "push";
-              strength: "lean" | "moderate" | "strong";
-              edge: number;
-              lineSource: "book" | "baseline";
-              lineBook?: string;
-            } = null;
-            // Resolve the line for grading. Order of preference:
-            //   1. LOCKED pre-tipoff line from PlayerPropPrediction —
-            //      what the user would have actually bet against.
-            //   2. The matchup_analysis's bookLine BUT only if the
-            //      analysis was generated before tipoff (otherwise
-            //      it's contaminated by live in-game drift).
-            //   3. The projection's baseline as a final proxy.
-            // The result NEVER falls back to a post-tipoff bookLine —
-            // that would silently grade against drifted lines and is
-            // exactly the bug we're fixing.
-            const lockedKey = `${g.id}::${p.playerId}::${sp.stat}`;
-            const locked = lockedLineByKey.get(lockedKey);
-            const analysisGeneratedAt = g.matchupAnalyses[0]?.generatedAt;
-            const analysisIsPreTipoff =
-              analysisGeneratedAt != null && analysisGeneratedAt < g.date;
-            let line: number;
-            let lineSource: "book" | "baseline";
-            let lineBook: string | undefined;
-            if (locked) {
-              line = locked.line;
-              lineSource = "book";
-              lineBook = locked.book;
-            } else if (
-              analysisIsPreTipoff &&
-              sp.bookLine &&
-              sp.bookLine.value > 0
-            ) {
-              line = sp.bookLine.value;
-              lineSource = "book";
-              lineBook = sp.bookLine.book;
-            } else {
-              // No locked sportsbook line for this (player, stat).
-              // Previously we'd grade against the projection's baseline
-              // (PROXY) — but that produced noise in the admin tab.
-              // The user is reviewing their REAL bets; a row with no
-              // wagerable line isn't a real bet, so we skip emitting
-              // a graded result entirely. The row still appears in the
-              // table (you can see the model's mid for the stat), but
-              // gradedAgainstBaseline stays null and the result column
-              // shows "no line" instead of a fake PROP WON/LOST verdict.
-              line = 0;
-              lineSource = "baseline"; // sentinel — not actually used below
-            }
-            // Derive leaning DIRECTLY from `mid vs line` rather than
-            // trusting `sp.leaning`. The stored leaning field was
-            // computed against whatever line was attached at projection
-            // time, which may differ from the locked PlayerPropPrediction
-            // line we're now grading against. Re-derive so the lean
-            // and the result are always consistent with the line used.
-            const lineEdge = sp.mid - line;
-            const absLineEdge = Math.abs(lineEdge);
-            // Skip grading when (a) no real sportsbook line was
-            // captured (lineSource !== "book"), or (b) the model's
-            // mid is on the line within a tiny tolerance (neither
-            // side actually picked). The user only wants real,
-            // wagerable picks in the admin grading view — fake
-            // baseline-as-line PROXY grades were noise.
-            if (
-              lineSource === "book" &&
-              line > 0 &&
-              absLineEdge >= 0.05
-            ) {
-              const lean: "over" | "under" = lineEdge > 0 ? "over" : "under";
-              const result =
-                actual > line ? (lean === "over" ? "won" : "lost")
-                : actual < line ? (lean === "under" ? "won" : "lost")
-                : "push";
-              const strength: "lean" | "moderate" | "strong" =
-                absLineEdge >= cfg.strong
-                  ? "strong"
-                  : absLineEdge >= cfg.moderate
-                    ? "moderate"
-                    : "lean";
-              gradedAgainstBaseline = {
-                line,
-                lean,
-                result,
-                strength,
-                edge: round1(lineEdge),
-                lineSource,
-                lineBook,
-              };
-            }
-            return {
-              ...base,
-              actualPoints: actual,
-              hit,
-              gradedAgainstBaseline,
-              // Track whether a real (non-proxy) sportsbook line was
-              // available for this row. Used to filter out proxy-only
-              // rows from the admin tab — the user only wants to see
-              // real, wagerable picks here, not model-vs-baseline
-              // synthetic grades.
-              hadRealLine: lineSource === "book" && line > 0,
-            };
-          });
-        })
-        // Drop rows that never had a real sportsbook line captured.
-        // Without this, every prop without a captured line shows up
-        // with a "PROXY" badge and a model-vs-baseline pseudo-grade —
-        // noise in a tab that's supposed to track real bets. We keep:
-        //   - rows that had a real line, regardless of whether they've
-        //     been graded yet (pending games are valid bets-in-flight)
-        // We drop:
-        //   - rows that had no captured line (PROXY)
-        //   - rows where the model had no lean (mid on the line)
-        // The model still ANALYZES every player; we just don't surface
-        // un-bettable rows in the admin grading view.
-        .filter((row) => row.hadRealLine)
+      const players = selectPlayerProps(
+        lockedByGame.get(g.id) ?? [], analysis?.playerProjections, g.date,
+      ).map(p => {
+        const log = logByGamePlayer.get(g.id + "::" + p.playerId);
+        const cfg = STAT_GRADING[p.stat];
+        const edge = p.mid - p.line;
+        const absEdge = Math.abs(edge);
+        const lean = p.leaning;
+        const base = {
+          playerId: p.playerId, name: p.name, teamAbbr: p.teamAbbr,
+          stat: p.stat, statLabel: cfg.label, modelLow: p.low, modelMid: p.mid,
+          modelHigh: p.high, modelLeaning: lean, hadRealLine: true,
+        };
+        if (!log) return { ...base, actualPoints: null, hit: null, gradedAgainstBaseline: null };
+        const actual = actualForStat(p.stat, log);
+        if (!(log.minutes > 0)) {
+          return { ...base, actualPoints: actual, hit: "dnp", gradedAgainstBaseline: null };
+        }
+        const hit = actual > p.high ? "above" : actual < p.low ? "below" : "in_range";
+        if (lean === "neutral" || !Number.isFinite(actual)) {
+          return { ...base, actualPoints: actual, hit, gradedAgainstBaseline: null };
+        }
+        const result = actual === p.line ? "push" :
+          (actual > p.line) === (lean === "over") ? "won" : "lost";
+        const strength: "lean" | "moderate" | "strong" =
+          absEdge >= cfg.strong ? "strong" : absEdge >= cfg.moderate ? "moderate" : "lean";
+        return {
+          ...base, actualPoints: actual, hit,
+          gradedAgainstBaseline: {
+            line: p.line, lean, result, strength, edge: round1(edge), lineSource: "book", lineBook: p.book,
+          },
+        };
+      })
         // Sort by:
         //   1. Players the model actually picked (had a real lean)
         //   2. Within those, by strength: strong → moderate → lean
@@ -807,25 +647,16 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
 // ----------------------------------------------------------------------------
 // Pick-grading helpers used by /results
 //
-// We don't persist sportsbook lines at pick time, so we grade each pick
-// against the LEAGUE-AVERAGE total (226) for totals, and against the model's
-// own implied margin / win-prob for spread / moneyline. The "lean" is what
-// our model would have recommended at the time; the "result" says whether
-// reality matched.
-// ----------------------------------------------------------------------------
-
-const LEAGUE_AVG_TOTAL = 226;
-
-function buildTotalRow(predictedTotal: number, actualTotal: number) {
-  // Lean is OVER if our prediction was meaningfully above the league avg,
-  // UNDER if below, otherwise no clear lean.
-  const dev = predictedTotal - LEAGUE_AVG_TOTAL;
+// Grade against the captured market. A league scoring average is not
+// the line available when a pregame prediction was made.
+function buildTotalRow(predictedTotal: number, actualTotal: number, referenceLine: number) {
+  const dev = predictedTotal - referenceLine;
   const lean: "over" | "under" | "neutral" =
     dev > 1.5 ? "over" : dev < -1.5 ? "under" : "neutral";
   let result: "won" | "lost" | "push" | "no_pick" = "no_pick";
   if (lean !== "neutral") {
-    if (actualTotal > LEAGUE_AVG_TOTAL) result = lean === "over" ? "won" : "lost";
-    else if (actualTotal < LEAGUE_AVG_TOTAL) result = lean === "under" ? "won" : "lost";
+    if (actualTotal > referenceLine) result = lean === "over" ? "won" : "lost";
+    else if (actualTotal < referenceLine) result = lean === "under" ? "won" : "lost";
     else result = "push";
   }
   const error = predictedTotal - actualTotal;
@@ -833,7 +664,7 @@ function buildTotalRow(predictedTotal: number, actualTotal: number) {
     predicted: round1(predictedTotal),
     actual: actualTotal,
     error: round1(error), // signed: + = model was high
-    referenceLine: LEAGUE_AVG_TOTAL,
+    referenceLine,
     lean,
     result,
   };
@@ -847,8 +678,8 @@ function buildSpreadRow(
   bookSpreadHome: number | null | undefined,
   bookSpreadBook: string | null | undefined,
 ) {
-  const favorite = predictedHomeMargin > 0 ? homeAbbr : awayAbbr;
-  const dog = predictedHomeMargin > 0 ? awayAbbr : homeAbbr;
+  const favorite = predictedHomeMargin === 0 ? "Even" : predictedHomeMargin > 0 ? homeAbbr : awayAbbr;
+  const dog = predictedHomeMargin === 0 ? "Even" : predictedHomeMargin > 0 ? awayAbbr : homeAbbr;
   const modelMargin = Math.abs(predictedHomeMargin);
   const error = predictedHomeMargin - actualHomeMargin;
   const errorAbs = Math.abs(error);
@@ -866,32 +697,25 @@ function buildSpreadRow(
   let ats: null | {
     book: string;
     homeSpread: number; // signed home line, e.g. -11.5
-    pickTeam: string; // team the model recommends betting
-    pickLine: number; // signed line for the picked team, e.g. -11.5
+    pickTeam: string | null; // team the model recommends betting
+    pickLine: number | null; // signed line for the picked team, e.g. -11.5
     edgePoints: number; // model margin minus what's needed to cover
-    result: "won" | "lost" | "push";
+    result: "won" | "lost" | "push" | "no_pick";
   } = null;
-  if (bookSpreadHome != null && bookSpreadBook) {
-    // Model edge from the home team's perspective: how many points the model
-    // expects home to outperform the line by. Positive = take home, negative
-    // = take away, near-zero = no edge (still grade as a bet on home in this
-    // edge case, since the user wants a verdict either way).
-    const homeEdge = predictedHomeMargin - bookSpreadHome;
-    const pickHome = homeEdge >= 0;
-    const pickTeam = pickHome ? homeAbbr : awayAbbr;
-    const pickLine = pickHome ? bookSpreadHome : -bookSpreadHome;
-    // To cover, the picked side's actual margin must beat its line.
-    const pickedSideMargin = pickHome ? actualHomeMargin : -actualHomeMargin;
-    const cover = pickedSideMargin + pickLine; // positive = covered, 0 = push
-    const result: "won" | "lost" | "push" =
-      Math.abs(cover) < 0.0001 ? "push" : cover > 0 ? "won" : "lost";
+  if (bookSpreadHome != null && Number.isFinite(bookSpreadHome) && bookSpreadBook) {
+    // Both modeled and actual margins need to clear the same handicap.
+    // A zero projection edge is a pass, not a home-team recommendation.
+    const homeEdge = predictedHomeMargin + bookSpreadHome;
+    const side = Math.sign(homeEdge);
+    const cover = side * (actualHomeMargin + bookSpreadHome);
     ats = {
       book: bookSpreadBook,
       homeSpread: round1(bookSpreadHome),
-      pickTeam,
-      pickLine: round1(pickLine),
+      pickTeam: side === 0 ? null : side > 0 ? homeAbbr : awayAbbr,
+      pickLine: side === 0 ? null : round1(side * bookSpreadHome),
       edgePoints: round1(Math.abs(homeEdge)),
-      result,
+      result: side === 0 ? "no_pick" :
+        Math.abs(cover) < 0.0001 ? "push" : cover > 0 ? "won" : "lost",
     };
   }
 

@@ -26,20 +26,75 @@ const players = [
 const pick = {
   gameId: game.id, gameLabel: "DAL @ BOS", gameDate: game.date,
   playerId: "alex", playerName: "Alex East", teamAbbr: "BOS", headshotUrl: null,
-  stat: "points", side: "over", bookLine: 21.5, bookSource: "QA",
-  modelMid: 23, modelLow: 18, modelHigh: 27, edge: 1.5, score: 2.1,
+  stat: "points", side: "over", bookLine: 21, bookSource: "QA",
+  modelMid: 23, modelLow: 18, modelHigh: 27, edge: 2, score: 2.1,
   sharpAgreement: false, expertAgree: 1, expertDisagree: 0,
   expertTopRationale: null, rationale: "QA sample", strengthTier: "moderate",
 };
+const projection = {
+  favoredTeam: "away", favoriteName: awayTeam.name, homeWinProb: .35, favoriteWinProb: .65,
+  impliedMargin: -3, impliedTotal: 221.1, marginRange: {low:1,high:5}, totalRange: {low:217,high:225}, notes: [],
+};
+const quote = {book:"QA", market:"spread", team:"BOS", line:-5, fetchedAt:game.date};
+const propGames = [25,21,18,21,23].map((points,i) => ({
+  gameId:"p"+i, date:new Date(Date.UTC(2026,11,15-i,18)).toISOString(),
+  opponent:i === 0 ? "—" : "DAL", isHome:i === 0 ? null : true, minutes:31, points,
+}));
+const capturedAt = new Date(Date.now()-300_000).toISOString();
+const savedProp = {
+  stat:"points", baseline:22, low:19, mid:23, high:27, factors:[],
+  bookLine:{book:"QA",value:21,capturedAt,isPregame:true},
+  marketSignal:{expertAgree:2,expertDisagree:0,sharpAgreement:true,movementDelta:.5},
+};
+const projectionPlayer = {
+  playerId:"alex", team:"home", teamAbbr:"BOS", name:"Alex East", low:19, mid:23, high:27,
+  recentPpg:22, baselinePpg:22, factors:[], projections:[savedProp],
+};
+const playerGrade = {
+  playerId:"alex", name:"Alex East", teamAbbr:"BOS", stat:"points", statLabel:"PTS",
+  modelLow:19, modelMid:23, modelHigh:27, modelLeaning:"over", actualPoints:21, hit:"in_range",
+  gradedAgainstBaseline:{line:21, lean:"over", result:"push", strength:"strong", edge:2, lineSource:"book", lineBook:"QA"},
+};
+const result = {
+  gameId:"qa", date:game.date, home:homeTeam, away:awayTeam, hadPrediction:true,
+  finalScore:{home:112,away:110,total:222}, moneyline:null,
+  total:{predicted:221,actual:222,error:-1,referenceLine:221,lean:"neutral",result:"no_pick"},
+  spread:{favorite:"BOS",dog:"DAL",modelMargin:5,actualMargin:2,error:3,errorAbs:3,accuracy:"tight",
+    ats:{book:"QA", homeSpread:-5, pickTeam:null, pickLine:null, edgePoints:0, result:"no_pick"}},
+  players:[playerGrade, {...playerGrade, stat:"threes",statLabel:"3PM",modelLow:1,modelMid:3,modelHigh:5,actualPoints:4,
+    gradedAgainstBaseline:{...playerGrade.gradedAgainstBaseline,line:2,result:"won",edge:1}}],
+};
 const errors = [];
-try {
-  const page = await browser.newPage({ baseURL, viewport: {width: 1280, height: 900} });
+async function checkFeatures(width, height, touch) {
+  const context = await browser.newContext({
+    baseURL, viewport: { width, height }, isMobile: touch, hasTouch: touch, timezoneId: "America/Chicago",
+  });
+  const page = await context.newPage();
+  const activate = locator => touch ? locator.tap() : locator.click();
+  console.log(`Testing ${width}×${height} ${touch ? "touch" : "desktop"}`);
+  async function checkLayout(label) {
+    const layout = await page.evaluate(() => [
+      document.documentElement.clientWidth, document.documentElement.scrollWidth, window.innerWidth,
+    ]);
+    assert.deepEqual(layout, [width,width,width], label + " overflow at " + width);
+    assert.equal(await page.locator(".lfg-paywall").count(),0);
+    if (process.env.QA_SHOTS) await page.screenshot({path: process.env.QA_SHOTS + "/" + label + "-" + width + ".png", fullPage:true});
+  }
+  assert.equal(await page.evaluate(() => navigator.maxTouchPoints > 0),touch);
   page.setDefaultTimeout(6000);
   page.on("pageerror", err => { console.error(err); errors.push(err.message); });
   let gameDown = true, linesDown = true, adminDown = true, analysisCalls = 0;
   const button = name => page.getByRole("button", { name, exact: true });
   const text = content => page.getByText(content, {exact: true}).first().waitFor();
   const calls = [];
+  let graded = false;
+  let inboxReads = 0;
+  let invalidFeedback = true;
+  let projected = projection;
+  let propLines = {alex:[{book:"Second", market:"player_points", playerName:"Alex East",
+    playerId:"alex", line:25, fetchedAt:capturedAt}]};
+  let totals = [{book:"QA",market:"total",line:221.1,fetchedAt:capturedAt}];
+  let spreads = [quote,{...quote,team:"DAL",line:5},{...quote,book:"Alt",line:-12,isAlternate:true}];
   await page.route("**/*", route => {
     const req = route.request();
     const url = new URL(req.url());
@@ -57,10 +112,10 @@ try {
     if (path === "games/qa/matchup") return gameDown ? failure() : data({
       game, summary: "Recovered matchup fixture.", homeMismatchScore: 0.11, awayMismatchScore: 0.24,
       homeOffenseTendencies: [], awayOffenseTendencies: [], homeDefenseTendencies: [],
-      awayDefenseTendencies: [], playerProjections: [], modelProjection: null,
+      awayDefenseTendencies: [], playerProjections: [projectionPlayer], modelProjection: projected,
     });
     if (path === "games/qa/lines") return linesDown ? failure() : data({
-      gameId:"qa", homeTeam:"BOS", awayTeam:"DAL", spread:[], total:[], h2h:[], playerProps:{},
+      gameId:"qa", homeTeam:"BOS", awayTeam:"DAL", spread:spreads, total:totals, h2h:[], playerProps:propLines,
       fetchedAt: new Date().toISOString(), errors:[],
     });
     if (path === "games/best-bets") return json({data:[pick], gameBets:[], totalQualifying:1, totalQualifyingGames:0});
@@ -68,6 +123,12 @@ try {
       analysisCalls++;
       return json({analysis:"Fixture analysis from the cached pregame report.", provider:"ai",
         experts:[], relatedExperts:[], cached:true});
+    }
+    if (path === "players/alex/recent-games") {
+      const limit = url.searchParams.get("limit");
+      if (limit === "10") return data({games:[null]});
+      if (limit === "20") return data({games:[propGames[1],{...propGames[0],minutes:0}]});
+      return data({games:propGames});
     }
     if (path === "players") {
       const search = url.searchParams.get("search") ?? "";
@@ -78,13 +139,24 @@ try {
       totalShots:0, shotsMade:0, fgPct:0, totalPoints:0, totalRebounds:0, totalAssists:0,
       totalThrees:0, made2pt:0, made3pt:0, gamesLogged:0, pointsSource:"game_logs",
     }});
-    if (path === "players/sam/recent-games") return data({games:[],summary:null,player:{id:"sam",name:"Sam West"}});
+    if (path === "players/sam/recent-games") return data({
+      games:[{...propGames[0],fgMade:10,fgAttempted:20,threesMade:2,threesAttempted:null,ftMade:3,ftAttempted:4,
+        rebounds:1,assists:2,result:null}], player:{id:"sam",name:"Sam West"},
+      summary:{windowSize:1,ppg:25,fgPct:.5,twoPct:null,threePct:null,ftPct:.75,
+        coverage:{steals:0,blocks:0,turnovers:0,personalFouls:0,plusMinus:0},
+        totals:{fgMade:10,fgAttempted:20,fgGames:1,twosMade:null,twosAttempted:null,
+          threesMade:2,threesAttempted:null,threesGames:0,ftMade:3,ftAttempted:4,ftGames:1}},
+    });
     if (path === "players/sam/onoff") return data(null);
     if (path.endsWith("/shotchart")) return data(url.searchParams.get("zone") === "zone"
       ? {mode:"zone",zones:[]} : {mode:"hex",bins:[],rawShots:[]});
     if (path === "feedback") {
       if (req.method() === "POST") return json({ok:true});
+      inboxReads++;
       if (req.headers()["x-admin-token"] !== "qa-local") return json({error:"Inbox requires operator token"},401);
+      if (url.searchParams.get("resolved") === "all" && invalidFeedback) {
+        return data([{id:"qa",category:"bug",message:"Invalid rating",createdAt:capturedAt,rating:6}]);
+      }
       return data([]);
     }
     if (path === "matchups") return data({
@@ -95,7 +167,7 @@ try {
     if (path === "elo/bos/history") return data({team:homeTeam,currentRating:1512,gamesPlayed:0,history:[]});
     if (path.startsWith("admin/")) {
       if (req.headers()["x-admin-token"] !== "qa-local") return json({error:"invalid token"},401);
-      if (path === "admin/results") return adminDown ? failure() : data([]);
+      if (path === "admin/results") return adminDown ? failure() : data(graded ? [result] : []);
       if (path === "admin/expert-consensus/refresh" && req.method() === "POST")
         return data([{gameId:"qa",picksWritten:2,errors:[]}]);
       if (path === "admin/results/refresh" && req.method() === "POST")
@@ -113,87 +185,218 @@ try {
   await visit("/games/qa");
   await page.getByRole("alert").filter({hasText:"matchup"}).waitFor();
   gameDown = false;
-  await button("Try again").click();
+  await activate(button("Try again"));
   await text("Recovered matchup fixture.");
   const lineError = page.getByRole("alert").filter({hasText:"current lines"});
   await lineError.waitFor();
   linesDown = false;
   const loaded = page.waitForResponse(r => r.url().includes("/games/qa/lines") && r.ok());
-  await lineError.getByRole("button").click();
+  await activate(lineError.getByRole("button"));
   await loaded;
   await lineError.waitFor({state:"hidden"});
-  await button("Defense").click();
+  await activate(button("Defense"));
   await text("Recovered matchup fixture.");
-  console.log("Game and line retries passed");
+  // The absolute margin band is not a signed forecast. The away team is
+  // projected to win by 3 and receives 5 points, for an 8-point advantage.
+  await page.getByText(/Take DAL \+5\.0/i).first().waitFor();
+  const matchup = await page.locator("main").innerText();
+  assert.match(matchup, /Model DAL −3\.0 · best edge \+8\.0 pts/i);
+  assert.match(matchup, /PASS[\s\S]*?Model 221\.1 · best edge \+0\.0 pts/i);
+  assert.doesNotMatch(matchup, /Take (Under|Over) 221|AltBest|NaN/i);
+  // A different line from a different book reverses the side. The
+  // original quote's experts cannot be used to endorse this new side.
+  assert.doesNotMatch(matchup, /2 experts|sharp \+0\.5/i);
+  await checkLayout("matchup");
+  await activate(page.getByRole("button", {name:/Take Under 25\.0/i}));
+  const propChart = page.getByRole("dialog");
+  await propChart.getByText(/4 of 4 decided games/).waitFor();
+  assert.match(await propChart.innerText(), /Under 25\.0.*1 push/s);
+  await activate(propChart.getByRole("button", {name:"Close"}));
+  propLines = {};
+  projected = {...projection, favoredTeam:"home", favoriteName:homeTeam.name, homeWinProb:.55,
+    favoriteWinProb:.55, impliedMargin:1, marginRange:{low:0,high:3}};
+  spreads = [quote];
+  const revisit = async () => {
+    await page.evaluate(() => sessionStorage.clear());
+    await visit("/games/qa");
+  };
+  await revisit();
+  await page.getByText(/Take DAL \+5\.0/i).first().waitFor();
+  assert.match(await page.locator("main").innerText(), /Model BOS −1\.0 · best edge \+4\.0 pts/i);
+  // If the live sheet disappears, only the saved pregame quote applies.
+  await page.getByRole("button", {name:/Take Over 21\.0/i}).waitFor();
+  assert.match(await page.locator("main").innerText(), /2 experts/i);
+  spreads = [{...quote,line:-1}];
+  await revisit();
+  await page.getByText("PASS", {exact:true}).first().waitFor();
+  assert.doesNotMatch(await page.locator("main").innerText(), /Take (BOS|DAL)/i);
+  totals = [];
+  spreads = [quote,{...quote, line:-7}]; // ambiguous book, manual comparison only
+  await revisit();
+  await page.getByLabel("Spread favorite team").selectOption("away");
+  await page.getByLabel("Spread points").fill("5");
+  await page.getByText(/edge 6\.0 pts/).waitFor();
+  await page.getByLabel("Total points line").fill("241");
+  await page.getByText(/Model 221\.1 vs 241\.0 \(-19.9\)/).waitFor();
+  console.log("Game retries, signed spreads, exact totals, saved and live player quotes passed");
   await visit("/best-bets");
   const prop = page.locator(".lfg-bet-row").first();
-  await prop.press("Enter");
+  if (touch) await prop.getByText(pick.playerName).tap();
+  else await prop.press("Enter");
   await text("Fixture analysis from the cached pregame report.");
-  await prop.press("Enter");
+  if (touch) await prop.getByText(pick.playerName).tap();
+  else await prop.press("Enter");
   assert.equal(await prop.getAttribute("aria-expanded"), "false");
-  await prop.press("Space");
+  if (touch) await prop.getByText(pick.playerName).tap();
+  else await prop.press("Space");
   await text("Fixture analysis from the cached pregame report.");
   assert.equal(analysisCalls,1);
+  await checkLayout("analysis");
+  await activate(prop.getByTitle(/last X games/));
+  const dialog = page.getByRole("dialog");
+  await dialog.getByText(/2 of 3 decided games/).waitFor();
+  assert.match(await dialog.innerText(), /2 pushes/);
+  assert.doesNotMatch(await dialog.innerText(), /@ —/);
+  assert.equal(await dialog.locator('rect[fill="var(--warn)"]').count(),2);
+  await checkLayout("modal");
+  await activate(dialog.getByRole("tab",{name:"10",exact:true}));
+  await dialog.getByRole("alert").waitFor();
+  assert.equal(await dialog.locator("svg").count(), 0, "old chart under a failed window");
+  await activate(dialog.getByRole("tab",{name:"20",exact:true}));
+  await dialog.getByText(/No decided games.*1 push/).waitFor();
+  assert.equal(await dialog.locator("rect").count(),1, "DNP included in prop chart");
+  await activate(dialog.getByRole("button",{name:"Close"}));
+  await dialog.waitFor({state:"hidden"});
   console.log("Pick analysis expansion, collapse and cache passed");
   await visit("/elo");
-  await page.locator('a[href="/elo/bos"]').click();
+  await page.locator('a[href="/elo/bos"]').waitFor();
+  await checkLayout("elo");
+  await activate(page.locator('a[href="/elo/bos"]'));
   await page.getByRole("heading",{name:homeTeam.name,exact:true}).waitFor();
+  await checkLayout("team");
   await visit("/players");
   await page.locator('a[href="/players/alex"]').waitFor();
   await page.getByPlaceholder(/Search players/).fill("West");
   await page.locator('a[href="/players/alex"]').waitFor({state:"hidden"});
   await page.locator('a[href="/players/sam"]').waitFor();
+  await checkLayout("players");
   assert.ok(calls.some(c => c.includes("search=West")));
-  await page.locator('a[href="/players/sam"]').click();
+  await activate(page.locator('a[href="/players/sam"]'));
   await page.getByRole("heading", {name:"Sam West",exact:true}).waitFor();
-  await page.getByRole("group", {name:"Recent-games averaging window"}).getByRole("button").first().click();
-  await button("Send feedback").click();
+  await page.locator(".lfg-shooting-split").last().waitFor();
+  assert.doesNotMatch(await page.locator("main").innerText(), /null|NaN|@ —/);
+  const chart = page.getByRole("img",{name:/Player shot chart/});
+  await chart.waitFor();
+  assert.ok(await chart.evaluate(el => el.getBoundingClientRect().width <= el.parentElement.clientWidth+1));
+  const windows = page.getByRole("group", {name:"Recent-games averaging window"});
+  assert.ok(await windows.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth));
+  await checkLayout("profile");
+  for (const n of [100,5]) {
+    const option = windows.getByRole("button",{name:"Last "+n+" games",exact:true});
+    await activate(option);
+    assert.equal(await option.getAttribute("aria-pressed"), "true");
+  }
+  if (touch) {
+    const theme = await page.locator(".lfg-theme-toggle").boundingBox();
+    const feedback = await button("Send feedback").boundingBox();
+    const nav = await page.locator(".lfg-nav").boundingBox();
+    assert.ok(theme.x + theme.width <= feedback.x && feedback.y + feedback.height <= nav.y + nav.height,
+      "feedback must stay in the header and clear the theme switch");
+  }
+  await activate(button("Send feedback"));
   await page.locator(".fb-form textarea").fill("Fixture only. No network submission.");
   await page.locator('.fb-form input[type="email"]').fill("fixture@example.test");
-  await page.locator('.fb-form button[type="submit"]').click();
+  await checkLayout("feedback");
+  const panel = await page.locator(".fb-panel").boundingBox();
+  assert.ok(panel.y >= 0 && panel.y + panel.height <= height + 1, "feedback extends beyond viewport");
+  await activate(page.locator('.fb-form button[type="submit"]'));
   await text("Got it. Thanks.");
   await visit("/feedback");
-  await text("Inbox requires operator token");
+  const guestInbox = "Operator access is required to view submissions.";
+  await text(guestInbox);
+  const unlockLink = page.getByRole("link",{name:"Open operator console"});
+  assert.equal(await unlockLink.getAttribute("href"),"/admin");
+  assert.equal(inboxReads,0);
+  await activate(unlockLink);
+  await button("Unlock").waitFor();
   await visit("/matchups");
   for (const name of ["East","West"]) {
     await page.getByRole("combobox").first().fill(name);
-    await page.getByRole("option").filter({hasText:name}).first().click();
+    await activate(page.getByRole("option").filter({hasText:name}).first());
   }
   await text("No shared shots for alex");
-  await page.getByTitle("Swap offense and defense").click();
+  await activate(page.getByTitle("Swap offense and defense"));
   await text("No shared shots for sam");
+  await checkLayout("compare");
   assert.ok(!calls.some(c => /billing|subscription|stripe|checkout/i.test(c)));
   console.log("Guest Elo, team, player search and matchup swap passed");
   await visit("/admin");
   const unlock = async token => {
     await page.getByLabel("Admin token",{exact:true}).fill(token);
-    await button("Unlock").click();
+    await activate(button("Unlock"));
   };
   await unlock("qa-invalid");
   await page.getByText(/Token rejected by the server/).waitFor();
-  await button("Lock").click();
+  await activate(button("Lock"));
   await unlock("qa-local");
   await page.getByText(/Results are temporarily unavailable/).waitFor();
   adminDown = false;
   const recovered = page.waitForResponse(r => r.url().includes("/admin/results?") && r.ok());
-  await button("Try again").click();
+  await activate(button("Try again"));
   await recovered;
   await text("No completed games with predictions");
-  await page.getByRole("button",{name:/Refresh experts/}).click();
+  await activate(page.getByRole("button",{name:/Refresh experts/}));
   await text("Wrote 2 expert picks across 1 games.");
-  await page.getByRole("button",{name:/Pull box scores/}).click();
+  await activate(page.getByRole("button",{name:/Pull box scores/}));
   await text("Wrote 4 player rows.");
+  graded = true;
+  await page.reload();
+  await page.getByText("PROP WON", {exact:true}).waitFor();
+  assert.equal(await page.locator(".lfg-grade-row").count(), 2);
+  assert.match(await page.locator("main").innerText(), /100% · 1 decided · 1 push/);
+  assert.equal(await page.getByText("No decided picks",{exact:true}).count(),3);
+  assert.equal(await page.locator('[title*="1.0 3PM against the captured line"]').count(),1);
+  await checkLayout("admin");
   await visit("/feedback");
   await text("Inbox zero. Nice.");
-  await page.getByRole("tab",{name:"Resolved"}).click();
+  await activate(page.getByRole("tab",{name:"Resolved"}));
   await text("Nothing resolved yet.");
+  await checkLayout("inbox");
+  await activate(page.getByRole("tab",{name:"All",exact:true}));
+  await page.getByRole("alert").filter({hasText:"Inbox temporarily unavailable"}).waitFor();
+  assert.doesNotMatch(await page.locator("main").innerText(), /No feedback yet|Invalid rating|0 total/);
+  invalidFeedback = false;
+  await activate(page.getByRole("button",{name:/Refresh/}));
+  await text("No feedback yet.");
   await visit("/admin");
-  await button("Lock").click();
+  await activate(button("Lock"));
   await page.reload();
   await button("Unlock").waitFor();
+  await checkLayout("locked");
   assert.equal(await page.evaluate(() => localStorage.getItem("hoopsniper.adminToken")),null);
+  await visit("/feedback");
+  await text(guestInbox);
+  // Use a blank same-origin page to trigger real cross-tab storage events.
+  const other = await context.newPage();
+  await other.route("**/*", route => route.fulfill({contentType:"text/html",body:"<!doctype html>"}));
+  await other.goto("/qa-local");
+  await other.evaluate(() => localStorage.setItem("hoopsniper.adminToken","qa-local"));
+  await text("Inbox zero. Nice.");
+  const beforeLogout = inboxReads;
+  await other.evaluate(() => localStorage.removeItem("hoopsniper.adminToken"));
+  await text(guestInbox);
+  assert.equal(inboxReads,beforeLogout);
+  assert.equal(await page.getByRole("tablist").count(),0);
+  await other.close();
+  console.log("Guest inbox gate, malformed rating recovery and cross-tab logout passed");
   assert.deepEqual(errors,[]);
   console.log("Local operator rejection, 503 recovery, mocked refresh actions and relock passed");
+  await context.close();
+}
+try {
+  for (const [width, height, touch] of [[320,568,true], [390,844,true], [768,1024,true], [1280,900,false]]) {
+    await checkFeatures(width, height, touch);
+  }
 } finally {
   await browser.close();
   server.httpServer.close();

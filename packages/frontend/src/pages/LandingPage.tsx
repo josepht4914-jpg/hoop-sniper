@@ -49,7 +49,7 @@ function LineExample() {
 }
 
 function TodaysGames() {
-  const { board, failed } = useScoreboard(0);
+  const { board, failed, retry } = useScoreboard(0);
   return (
     <section className="lp-fixtures" aria-labelledby="scores-title">
       <div className="lp-dateline">
@@ -76,9 +76,15 @@ function TodaysGames() {
           <small>
             ESPN · {board.games.length > 6 && "First 6 of "}{board.games.length} {board.games.length === 1 ? "game" : "games"} · Checked{" "}
             {board.checked.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "America/New_York" })} ET
-            {failed ? " · Refresh failed" : " · Scores may lag"}
+            {" · Scores may lag"}
           </small>
         </>
+      )}
+      {failed && (
+        <div className="scoreboard-backup-status">
+          {board && <span role="status">Refresh failed. Showing the last successful check.</span>}
+          <button className="dash-refresh" type="button" onClick={retry}>Retry ESPN scores</button>
+        </div>
       )}
       <Link className="lp-open" to="/dashboard"
         onClick={() => track("open_app_clicked", { source: "landing" })}>

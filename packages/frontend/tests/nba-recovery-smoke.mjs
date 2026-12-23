@@ -66,7 +66,12 @@ globalThis.fetch = async (input, options) => {
 
 try {
   for (const width of [320, 390, 768, 1024, 1440]) {
-    const page = await browser.newPage({ baseURL, viewport: { width, height: 900 }, timeZoneId: "America/Denver" });
+    const touch = width <= 768;
+    const height = ({320:568, 390:844, 768:1024, 1024:768})[width] ?? 900;
+    const page = await browser.newPage({ baseURL, viewport: { width, height },
+      timezoneId: "America/Denver", isMobile: touch, hasTouch: touch });
+    const activate = locator => touch ? locator.tap() : locator.click();
+    assert.equal(await page.evaluate(() => navigator.maxTouchPoints > 0), touch);
     page.setDefaultTimeout(5000);
     page.on("pageerror", error => errors.push(error.message));
     const requests = [];
@@ -88,10 +93,10 @@ try {
       }
     }
     await page.goto("/dashboard");
-    await page.locator('a[href="/nba/games/901"]').click();
+    await activate(page.locator('a[href="/nba/games/901"]'));
     await page.getByRole("table", {name: "Boston Celtics box score"}).waitFor();
     await layout("box");
-    await page.locator('a[href="/nba/players/111"]').click();
+    await activate(page.locator('a[href="/nba/players/111"]'));
     await page.getByRole("heading", {name: "Alex Sample"}).waitFor();
     await page.getByText("18.5", {exact: true}).waitFor();
     await page.locator('a[href="/nba/games/901"]').waitFor();
@@ -115,8 +120,8 @@ try {
     assert.equal(await page.getByRole("cell", {name:"101"}).count(), 0);
     await layout("pregame");
     await page.goto("/matchups");
-    await page.getByRole("button", {name:"Alex Sample"}).first().click();
-    await page.getByRole("button", {name:"Sam Example"}).click();
+    await activate(page.getByRole("button", {name:"Alex Sample"}).first());
+    await activate(page.getByRole("button", {name:"Sam Example"}));
     await page.getByText("18.5", {exact:true}).nth(1).waitFor();
     await layout("comparison");
     assert.ok(!requests.some(url => /search=|\/players\/11[12]|\/games\/90[12]|\/elo\/2|\/matchups\?/.test(url)));

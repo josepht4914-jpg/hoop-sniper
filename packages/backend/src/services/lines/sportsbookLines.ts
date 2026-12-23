@@ -13,6 +13,7 @@
 // doesn't have to care which book a line came from.
 
 import prisma from "../../db";
+import { consistentGameQuotes } from "./standardGameMarkets";
 
 const PRIZEPICKS_URL =
   "https://api.prizepicks.com/projections?league_id=7&per_page=250&single_stat=true";
@@ -50,14 +51,11 @@ async function fetchWithTimeout(
   timeoutMs: number,
   fetchImpl: typeof fetch,
 ): Promise<Response | null> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  // Keep the deadline active through body consumption, even after headers arrive.
   try {
-    return await fetchImpl(url, { ...init, signal: controller.signal });
+    return await fetchImpl(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
   } catch {
     return null;
-  } finally {
-    clearTimeout(timeout);
   }
 }
 
@@ -120,6 +118,7 @@ export interface BookLine {
   // Empty/undefined for sources that already filter per-game upstream
   // (Underdog, OddsAPI, etc.).
   gameTag?: string;
+  eventStart?: string;
 }
 
 // Build a sorted "AAA|BBB" tag from two team abbreviations. Used by
@@ -577,6 +576,7 @@ async function doFetchUnderdog(opts: { fetchImpl?: typeof fetch }): Promise<{
       if (p.sport_id && p.sport_id !== "NBA") continue;
       players.set(p.id, p);
     }
+    const teams = new Map((json.teams ?? []).map(t => [t.id, t.abbr]));
     const appearances = new Map<string, UnderdogAppearance>();
     for (const a of json.appearances ?? []) appearances.set(a.id, a);
 
@@ -595,9 +595,8 @@ async function doFetchUnderdog(opts: { fetchImpl?: typeof fetch }): Promise<{
       if (!app?.player_id) continue;
       const player = players.get(app.player_id);
       if (!player) continue; // not NBA, or roster mismatch
-      const lineNum =
-        typeof oul.stat_value === "number" ? oul.stat_value : parseFloat(String(oul.stat_value));
-      if (!Number.isFinite(lineNum)) continue;
+      const lineNum = parseLine(oul.stat_value);
+      if (!Number.isFinite(lineNum) || lineNum <= 0) continue;
       // Underdog's standard pick is 1.0x payout multiplier — anything else
       // is a "boost" or "special" with skewed odds. Treat those as alt
       // lines so the value comparison stays honest.
@@ -613,7 +612,7 @@ async function doFetchUnderdog(opts: { fetchImpl?: typeof fetch }): Promise<{
         market,
         line: lineNum,
         playerName: fullName,
-        playerTeam: undefined, // Underdog doesn't always include team abbr; matched by name
+        playerTeam: player.team_id ? teams.get(player.team_id) : undefined,
         isAlternate,
         fetchedAt,
         raw: { udLineId: oul.id, statType: stat },
@@ -787,6 +786,7 @@ interface SgoOddEntry {
 }
 
 interface SgoEvent {
+  status?: { startsAt?: string; started?: boolean; ended?: boolean };
   eventID?: string;
   teams?: {
     home?: { names?: { short?: string } };
@@ -840,16 +840,6 @@ function sgoExtractPlayerName(odd: SgoOddEntry): string | null {
     }
   }
   return null;
-}
-
-// Heuristic: is the odds value within "standard juice" range? Used
-// to flag alternate lines (e.g. over 30.5 at +400) so they don't
-// pollute the consensus median. Mirrors isStandardJuice() below.
-function sgoIsStandardJuice(oddsStr: string | undefined): boolean {
-  if (!oddsStr) return true; // no odds → treat as standard
-  const n = parseInt(oddsStr.replace(/^\+/, ""), 10);
-  if (!Number.isFinite(n)) return true;
-  return n >= -130 && n <= 110;
 }
 
 export async function fetchSportsGameOddsNba(
@@ -920,8 +910,11 @@ async function doFetchSgo(opts: {
   for (const ev of events) {
     // Extract home/away abbreviations once per event so the game-level
     // entries below can stamp the right `team` field.
-    const homeAbbr = ev.teams?.home?.names?.short;
-    const awayAbbr = ev.teams?.away?.names?.short;
+    if (ev.status?.started || ev.status?.ended) continue;
+    const homeAbbr = ev.teams?.home?.names?.short?.toUpperCase();
+    const awayAbbr = ev.teams?.away?.names?.short?.toUpperCase();
+    const gameTag = gameTagFor(homeAbbr, awayAbbr);
+    const eventStart = ev.status?.startsAt;
     const odds = ev.odds ?? {};
     for (const odd of Object.values(odds)) {
       // Period must be the full game ("game"); skip 1q/2q/half splits
@@ -939,12 +932,13 @@ async function doFetchSgo(opts: {
           if (bm.available === false) continue;
           const lineStr = bm.overUnder ?? odd.bookOverUnder;
           if (!lineStr) continue;
-          const line = parseFloat(lineStr);
-          if (!Number.isFinite(line)) continue;
+          const line = parseLine(lineStr);
+          if (!Number.isFinite(line) || line <= 0) continue;
           const oddsAmerican = parseAmerican(bm.odds);
-          const isAlt = !sgoIsStandardJuice(bm.odds);
+          const isAlt = !isStandardJuice(oddsAmerican);
           lines.push({
             book: SGO_BOOKMAKER_LABELS[bookId] ?? bookId,
+            gameTag, eventStart,
             market,
             line,
             side: odd.sideID,
@@ -974,22 +968,21 @@ async function doFetchSgo(opts: {
         // getLinesForGame call would receive totals for ALL slate
         // events (10+) and the consensus mean would be massively
         // contaminated.
-        const tag = gameTagFor(homeAbbr, awayAbbr);
         for (const [bookId, bm] of Object.entries(odd.byBookmaker ?? {})) {
           if (bm.available === false) continue;
           const lineStr = bm.overUnder ?? odd.bookOverUnder;
           if (!lineStr) continue;
-          const line = parseFloat(lineStr);
-          if (!Number.isFinite(line)) continue;
+          const line = parseLine(lineStr);
+          if (!Number.isFinite(line) || line <= 0) continue;
           const oddsAmerican = parseAmerican(bm.odds);
           lines.push({
             book: SGO_BOOKMAKER_LABELS[bookId] ?? bookId,
+            gameTag, eventStart,
             market: "total",
             line,
             side: odd.sideID,
             fetchedAt,
             oddsAmerican,
-            gameTag: tag,
           });
         }
         continue;
@@ -1009,11 +1002,12 @@ async function doFetchSgo(opts: {
           if (bm.available === false) continue;
           const spreadStr = bm.spread ?? odd.bookSpread;
           if (!spreadStr) continue;
-          const line = parseFloat(spreadStr);
+          const line = parseLine(spreadStr);
           if (!Number.isFinite(line)) continue;
           const oddsAmerican = parseAmerican(bm.odds);
           lines.push({
             book: SGO_BOOKMAKER_LABELS[bookId] ?? bookId,
+            gameTag, eventStart,
             market: "spread",
             team: teamAbbr,
             line,
@@ -1036,7 +1030,9 @@ async function doFetchSgo(opts: {
           if (oddsAmerican == null) continue;
           lines.push({
             book: SGO_BOOKMAKER_LABELS[bookId] ?? bookId,
+            gameTag, eventStart,
             market: "h2h",
+            line: oddsAmerican,
             team: teamAbbr,
             side: teamSide === "home" ? "home" : "away",
             fetchedAt,
@@ -1129,8 +1125,7 @@ const BROWSER_HEADERS: Record<string, string> = {
 // alternate (skewed) line. PrizePicks calls these "alt picks"; DK calls
 // them "Alt" markets.
 function isStandardJuice(odds?: number): boolean {
-  if (typeof odds !== "number") return true; // unknown → assume standard
-  return odds >= -130 && odds <= 110;
+  return odds != null && Number.isSafeInteger(odds) && Math.abs(odds) >= 100 && odds >= -130 && odds <= 110;
 }
 
 export async function fetchDraftKingsPlayerProps(
@@ -1186,7 +1181,7 @@ export async function fetchDraftKingsPlayerProps(
           const playerName = offer.participant ?? offer.outcomes[0]?.participant;
           if (!playerName) continue;
           // Each offer has Over and Under outcomes for the same line.
-          // Use the average of the two odds to judge whether it's standard.
+          // Require a standard price on each side at the same line.
           const overOut = offer.outcomes.find(
             (o) => typeof o.line === "number" && /over/i.test(o.label),
           );
@@ -1194,11 +1189,12 @@ export async function fetchDraftKingsPlayerProps(
             (o) => typeof o.line === "number" && /under/i.test(o.label),
           );
           const out = overOut ?? offer.outcomes.find((o) => typeof o.line === "number");
-          if (!out || typeof out.line !== "number") continue;
+          if (!out || typeof out.line !== "number" || !Number.isFinite(out.line) || out.line <= 0) continue;
           const overOdds = parseAmerican(overOut?.oddsAmerican);
           const underOdds = parseAmerican(underOut?.oddsAmerican);
           const isStandard =
-            !isAltCategory && isStandardJuice(overOdds) && isStandardJuice(underOdds);
+            !isAltCategory && overOut?.line === underOut?.line &&
+            isStandardJuice(overOdds) && isStandardJuice(underOdds);
           lines.push({
             book: "DraftKings",
             market,
@@ -1215,17 +1211,21 @@ export async function fetchDraftKingsPlayerProps(
   return { lines, errors };
 }
 
-function parseAmerican(s?: string): number | undefined {
-  if (!s) return undefined;
-  const n = parseInt(s.replace(/^\+/, ""), 10);
-  return Number.isFinite(n) ? n : undefined;
+function parseLine(value: string | number): number {
+  if (typeof value === "number") return value;
+  if (typeof value !== "string") return NaN;
+  const text = value.trim().replace(/^−/, "-");
+  return /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(text) ? Number(text) : NaN;
 }
 
-// ----------------------------------------------------------------------------
-// The Odds API (DraftKings/FanDuel/BetMGM/etc.)
-// ----------------------------------------------------------------------------
+function parseAmerican(value?: string | number): number | undefined {
+  if (value == null) return undefined;
+  const n = parseLine(value);
+  return Number.isSafeInteger(n) && Math.abs(n) >= 100 ? n : undefined;
+}
 
 interface OddsApiOutcome {
+  description?: string;
   name: string; // team name OR "Over" / "Under"
   price: number; // American odds
   point?: number; // line value
@@ -1282,15 +1282,13 @@ export async function fetchOddsApiPlayerProps(
         if (mk.key !== "player_points") continue;
         // Each player has Over and Under outcomes; both share the line.
         // Take the over (with line) as the standard entry.
-        const seen = new Set<string>();
         for (const oc of mk.outcomes) {
-          if (oc.point == null) continue;
-          const playerName = (oc as { description?: string }).description ?? oc.name;
-          if (!playerName || seen.has(`${bm.title}::${playerName}`)) continue;
-          seen.add(`${bm.title}::${playerName}`);
-          // Standard juice check.
-          const odds = oc.price;
-          const isStandard = isStandardJuice(odds);
+          const playerName = oc.description;
+          if (oc.name !== "Over" || !playerName || oc.point == null || !Number.isFinite(oc.point) || oc.point <= 0) continue;
+          const under = mk.outcomes.find(o =>
+            o.name === "Under" && o.description === playerName && o.point === oc.point);
+          const odds = parseAmerican(oc.price);
+          const isStandard = isStandardJuice(odds) && isStandardJuice(parseAmerican(under?.price));
           lines.push({
             book: bm.title,
             market: "player_points",
@@ -1462,7 +1460,9 @@ export async function getLinesForGame(gameId: string): Promise<GameLines | null>
         },
       })
       .catch(() => null);
-    if (pregame?.bookSpreadHome != null) {
+    if (!pregame?.bookCapturedAt || !(pregame.bookCapturedAt < game.date &&
+        +pregame.bookCapturedAt <= Date.now())) return result;
+    if (pregame.bookSpreadHome != null && Number.isFinite(pregame.bookSpreadHome)) {
       // bookSpreadHome is from home team's perspective (negative = home is
       // the favorite "give X points"). Express two BookLine entries: one
       // from the favorite's POV (with a negative line) and one from the
@@ -1482,17 +1482,17 @@ export async function getLinesForGame(gameId: string): Promise<GameLines | null>
         market: "spread",
         team: favTeam,
         line: favLine,
-        fetchedAt: pregame.bookCapturedAt?.toISOString() ?? fetchedAt,
+        fetchedAt: pregame.bookCapturedAt.toISOString(),
       });
       result.spread.push({
         book: spreadBook,
         market: "spread",
         team: dogTeam,
         line: -favLine,
-        fetchedAt: pregame.bookCapturedAt?.toISOString() ?? fetchedAt,
+        fetchedAt: pregame.bookCapturedAt.toISOString(),
       });
     }
-    if (pregame?.bookTotal != null) {
+    if (pregame.bookTotal != null && Number.isFinite(pregame.bookTotal) && pregame.bookTotal > 0) {
       const totalBook = pregame.bookTotalBook ?? "Unknown";
       // Totals don't need a side; the frontend renders the over/under
       // off the same line value.
@@ -1500,7 +1500,7 @@ export async function getLinesForGame(gameId: string): Promise<GameLines | null>
         book: totalBook,
         market: "total",
         line: pregame.bookTotal,
-        fetchedAt: pregame.bookCapturedAt?.toISOString() ?? fetchedAt,
+        fetchedAt: pregame.bookCapturedAt.toISOString(),
       });
     }
     return result;
@@ -1573,96 +1573,39 @@ export async function getLinesForGame(gameId: string): Promise<GameLines | null>
   // Pre-load roster once so all sources can map player names → IDs.
   const players = await prisma.player.findMany({
     where: { teamId: { in: [game.homeTeamId, game.awayTeamId] } },
-    select: { id: true, firstName: true, lastName: true },
+    select: { id: true, firstName: true, lastName: true, teamId: true },
   });
-  const byName = new Map<string, string>();
+  const byName = new Map<string, (typeof players)[number] | null>();
   for (const p of players) {
-    byName.set(canon(`${p.firstName} ${p.lastName}`), p.id);
+    const name = canon(`${p.firstName} ${p.lastName}`);
+    byName.set(name, byName.has(name) ? null : p);
   }
-  const teamAbbrs = new Set([game.homeTeam.abbreviation, game.awayTeam.abbreviation]);
-
-  // SportsGameOdds — slate-wide fetch returning ~10 events. No team
-  // field per line; filter by player name match against the matchup's
-  // two-team roster. Each player typically has 4–8 lines (one per stat
-  // per book), giving us a real consensus across DK / FanDuel / BetMGM
-  // / etc rather than a single-source DFS line.
-  if (sgoResult.lines.length > 0) {
-    for (const l of sgoResult.lines) {
-      // Game-level markets (spread / total / h2h) — route to the
-      // appropriate top-level array. Filter by team match so we
-      // only keep lines for THIS game (SGO returns slate-wide).
-      if (l.market === "spread") {
-        if (l.team && teamAbbrs.has(l.team)) result.spread.push(l);
-        continue;
-      }
-      if (l.market === "total") {
-        // Filter by gameTag (May 2026 audit fix). The SGO ingest now
-        // stamps each total with the source event's "AAA|BBB" team
-        // abbreviation tag. Skip totals that don't match THIS game
-        // — without this filter, the consensus average was being
-        // computed across ~10 unrelated NBA games' totals (avg
-        // contamination ~80%), which could flip the model's lean
-        // direction on close totals. Legacy untagged totals fall
-        // through to the old "accept all" behavior — those will
-        // age out as caches expire.
-        const ourTag = gameTagFor(game.homeTeam.abbreviation, game.awayTeam.abbreviation);
-        if (l.gameTag && ourTag && l.gameTag !== ourTag) continue;
-        result.total.push(l);
-        continue;
-      }
-      if (l.market === "h2h") {
-        if (l.team && teamAbbrs.has(l.team)) result.h2h.push(l);
-        continue;
-      }
-      // Player-prop markets — route by player-name resolution.
-      if (!l.playerName) continue;
-      const pid = byName.get(canon(l.playerName));
-      if (!pid) continue;
-      l.playerId = pid;
-      const list = result.playerProps[pid] ?? (result.playerProps[pid] = []);
-      list.push(l);
-    }
+  const home = game.homeTeam.abbreviation;
+  const away = game.awayTeam.abbreviation;
+  const ourTag = gameTagFor(home, away);
+  const sameStart = (start?: string) =>
+    !!start && Math.abs(Date.parse(start) - +game.date) < 60_000;
+  const addPlayerLine = (line: BookLine) => {
+    if (!line.playerName || !line.book?.trim() || line.line == null || !Number.isFinite(line.line) ||
+        line.line <= 0 || !(Date.parse(line.fetchedAt) < +game.date)) return;
+    const p = byName.get(canon(line.playerName));
+    if (!p || (line.playerTeam && line.playerTeam.toUpperCase() !==
+        (p.teamId === game.homeTeamId ? home : away))) return;
+    // Never attach matchup-specific IDs to a provider's cached slate.
+    const list = result.playerProps[p.id] ?? (result.playerProps[p.id] = []);
+    list.push({ ...line, playerId: p.id });
+  };
+  for (const l of sgoResult.lines) {
+    if (!ourTag || l.gameTag !== ourTag || !sameStart(l.eventStart)) continue;
+    if (l.market === "total") result.total.push(l);
+    else if (l.market === "spread" && (l.team === home || l.team === away)) result.spread.push(l);
+    else if (l.market === "h2h" && (l.team === home || l.team === away)) {
+      result.h2h.push({ ...l, side: l.team === home ? "home" : "away" });
+    } else addPlayerLine(l);
   }
-
-  // Underdog — no team field on the line itself; we filter by name match
-  // against the matchup's roster (byName is already team-scoped above).
-  if (udResult.lines.length > 0) {
-    for (const l of udResult.lines) {
-      if (!l.playerName) continue;
-      const pid = byName.get(canon(l.playerName));
-      if (!pid) continue;
-      l.playerId = pid;
-      const list = result.playerProps[pid] ?? (result.playerProps[pid] = []);
-      list.push(l);
-    }
-  }
-
-  // PrizePicks — has playerTeam, so we can pre-filter by team abbreviation.
-  if (ppResult.lines.length > 0) {
-    const candidates = ppResult.lines.filter((l) => l.playerTeam && teamAbbrs.has(l.playerTeam));
-    for (const l of candidates) {
-      if (!l.playerName) continue;
-      const pid = byName.get(canon(l.playerName));
-      if (!pid) continue;
-      l.playerId = pid;
-      const list = result.playerProps[pid] ?? (result.playerProps[pid] = []);
-      list.push(l);
-    }
-  }
-
-  // DraftKings — no team field, so we accept any player whose name maps
-  // into our roster. Since byName is already filtered to the two matchup
-  // teams, players from other games will silently fail to resolve.
-  if (dkResult.lines.length > 0) {
-    for (const l of dkResult.lines) {
-      if (!l.playerName) continue;
-      const pid = byName.get(canon(l.playerName));
-      if (!pid) continue;
-      l.playerId = pid;
-      const list = result.playerProps[pid] ?? (result.playerProps[pid] = []);
-      list.push(l);
-    }
-  }
+  for (const l of udResult.lines) addPlayerLine(l);
+  for (const l of ppResult.lines) if (l.playerTeam) addPlayerLine(l);
+  for (const l of dkResult.lines) addPlayerLine(l);
 
   // ---- Odds API (spread/total/h2h) ----------------------------------------
   errors.push(...oddsResult.errors);
@@ -1674,68 +1617,32 @@ export async function getLinesForGame(gameId: string): Promise<GameLines | null>
     // since their home/away may not perfectly match ours (rarely off, but
     // safer to compare both ways).
     const matched = oddsResult.games.find(
-      (g) =>
+      (g) => sameStart(g.commence_time) && (
         (g.home_team === homeName && g.away_team === awayName) ||
-        (g.home_team === awayName && g.away_team === homeName),
+        (g.home_team === awayName && g.away_team === homeName)),
     );
     if (matched) {
-      const sameOrientation = matched.home_team === homeName;
-      const fetched = new Date().toISOString();
-      // Dedupe by book. OddsAPI returns both Over+Under for totals (same line
-      // value) and both home+away for spreads (mirror values) — we want one
-      // entry per book per market to avoid "DraftKings DraftKings" duplicates
-      // in the UI.
-      const totalsByBook = new Map<string, BookLine>();
-      const spreadsByBook = new Map<string, BookLine>(); // keyed by book — we keep the FAVORITE side (negative line) only
+      const fetched = new Date(oddsApiCache?.fetchedAt ?? Date.now()).toISOString();
+      // Preserve both sides for the same-book consistency check below.
+      const totals: BookLine[] = [];
+      const spreads: BookLine[] = [];
       const h2hByBook = new Map<string, BookLine>(); // keyed by book — keep the favorite (more negative price) only
 
       for (const bm of matched.bookmakers) {
         for (const mk of bm.markets) {
           for (const oc of mk.outcomes) {
-            if (mk.key === "spreads" && oc.point != null) {
+            if (mk.key === "spreads" && oc.point != null && Number.isFinite(oc.point)) {
               const teamName = oc.name;
-              const isHome = sameOrientation
-                ? teamName === homeName
-                : teamName === awayName;
+              if (teamName !== homeName && teamName !== awayName) continue;
+              const isHome = teamName === homeName;
               const teamAbbr = isHome ? game.homeTeam.abbreviation : game.awayTeam.abbreviation;
-              // Keep only the favorite (negative-line) side per book.
-              const existing = spreadsByBook.get(bm.title);
-              if (oc.point < 0) {
-                if (!existing || (existing.line ?? 0) >= 0) {
-                  spreadsByBook.set(bm.title, {
-                    book: bm.title,
-                    market: "spread",
-                    team: teamAbbr,
-                    line: oc.point,
-                    fetchedAt: fetched,
-                  });
-                }
-              } else if (!existing) {
-                // Pick-em / unusual: store the absolute, treat home as fav.
-                spreadsByBook.set(bm.title, {
-                  book: bm.title,
-                  market: "spread",
-                  team: teamAbbr,
-                  line: oc.point,
-                  fetchedAt: fetched,
-                });
-              }
-            } else if (mk.key === "totals" && oc.point != null) {
-              // Over and Under share the same line value per book — store
-              // exactly one entry per book.
-              if (!totalsByBook.has(bm.title)) {
-                totalsByBook.set(bm.title, {
-                  book: bm.title,
-                  market: "total",
-                  line: oc.point,
-                  fetchedAt: fetched,
-                });
-              }
-            } else if (mk.key === "h2h") {
+              spreads.push({ book: bm.title, market: "spread", team: teamAbbr, line: oc.point, fetchedAt: fetched });
+            } else if (mk.key === "totals" && oc.point != null && Number.isFinite(oc.point) && oc.point > 0) {
+              totals.push({ book: bm.title, market: "total", line: oc.point, fetchedAt: fetched });
+            } else if (mk.key === "h2h" && parseAmerican(oc.price) != null) {
               const teamName = oc.name;
-              const isHome = sameOrientation
-                ? teamName === homeName
-                : teamName === awayName;
+              if (teamName !== homeName && teamName !== awayName) continue;
+              const isHome = teamName === homeName;
               const teamAbbr = isHome ? game.homeTeam.abbreviation : game.awayTeam.abbreviation;
               // Keep the favorite (most-negative odds, i.e. lowest price)
               // per book.
@@ -1754,9 +1661,10 @@ export async function getLinesForGame(gameId: string): Promise<GameLines | null>
           }
         }
       }
-      result.total = Array.from(totalsByBook.values());
-      result.spread = Array.from(spreadsByBook.values());
-      result.h2h = Array.from(h2hByBook.values());
+      // Prefer Odds API in the original order, retaining independent SGO books.
+      result.total = totals.concat(result.total);
+      result.spread = spreads.concat(result.spread);
+      if (h2hByBook.size) result.h2h = Array.from(h2hByBook.values());
 
       // Try to pull OddsAPI player props using the matched event id. This
       // only works on paid plans; on free tier it returns 422 silently.
@@ -1764,21 +1672,33 @@ export async function getLinesForGame(gameId: string): Promise<GameLines | null>
       // have because Cloudflare doesn't block the OddsAPI gateway.
       const ppResult2 = await fetchOddsApiPlayerProps(matched.id);
       errors.push(...ppResult2.errors);
-      if (ppResult2.lines.length > 0) {
-        for (const l of ppResult2.lines) {
-          if (!l.playerName) continue;
-          const pid = byName.get(canon(l.playerName));
-          if (!pid) continue;
-          l.playerId = pid;
-          const list = result.playerProps[pid] ?? (result.playerProps[pid] = []);
-          list.push(l);
-        }
-      }
+      for (const l of ppResult2.lines) addPlayerLine(l);
     } else {
       errors.push(`No matching game on Odds API for ${homeName} vs ${awayName}.`);
     }
   }
 
+  result.spread = consistentGameQuotes(result.spread, "spread", home, away);
+  result.total = consistentGameQuotes(result.total, "total", home, away);
+
+  // Reject conflicting main lines from the same book before the analyzer
+  // picks its preferred line. Keep explicitly advertised alternatives separate.
+  for (const [id, lines] of Object.entries(result.playerProps)) {
+    const key = (l: BookLine) => JSON.stringify([l.market, l.book.trim().toLowerCase()]);
+    const mainLines = new Map<string, number>();
+    const conflicts = new Set<string>();
+    for (const l of lines) {
+      if (l.isAlternate || l.line == null) continue;
+      const k = key(l);
+      if (mainLines.has(k) && mainLines.get(k) !== l.line) conflicts.add(k);
+      mainLines.set(k, l.line);
+    }
+    if (conflicts.size) {
+      const valid = lines.filter(l => l.isAlternate || !conflicts.has(key(l)));
+      if (valid.length) result.playerProps[id] = valid;
+      else delete result.playerProps[id];
+    }
+  }
   return result;
 }
 
@@ -1810,8 +1730,9 @@ export function findBestValue(
   modelValue: number,
   lines: BookLine[],
 ): BestValueResult | null {
-  if (lines.length === 0) return null;
-  // Determine direction by majority: if model > avg(book), lean over.
+  lines = lines.filter(l => !l.isAlternate && Number.isFinite(l.line));
+  if (lines.length === 0 || !Number.isFinite(modelValue)) return null;
+  // Determine direction against the mean of usable lines.
   const avg = lines.reduce((s, l) => s + (l.line ?? 0), 0) / lines.length;
   const side: "over" | "under" = modelValue >= avg ? "over" : "under";
   // For OVER lean: lower line = better edge (you need points to clear less).

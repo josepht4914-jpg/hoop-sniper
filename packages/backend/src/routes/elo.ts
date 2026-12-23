@@ -1,7 +1,8 @@
 import { FastifyInstance } from "fastify";
 import { Prisma } from "@prisma/client";
 import prisma, { withRetry } from "../db";
-import { runEloBackfill } from "../services/analytics/eloEngine";
+import { eloRevision, runEloBackfill } from "../services/analytics/eloEngine";
+import { expectedScore, homeCourtFor } from "../services/analytics/elo";
 import { espnScoreboardUrl, resolveEspnGameIds } from "../services/ingest/espnScoreboard";
 import { ingestNbaSchedule } from "../services/ingest/nbaStats";
 import { ingestNbaAdvancedStats } from "../services/ingest/nbaAdvancedStats";
@@ -9,10 +10,8 @@ import { requireAdminToken } from "../services/auth/adminToken";
 
 // In-memory cache for /api/elo/:teamId/history responses.
 //
-// History route is the slowest in the ELO surface: 2-4 prisma queries
-// + an ESPN scoreboard scrape per unique date. On cold Azure App Service
-// + Neon, the first hit can push 15-25s. Subsequent hits in the same
-// 5-min window can be served from this map in <5ms.
+// Keep the DB-backed response cache. Exact ESPN page lookup happens on
+// click, so even a cold history view has no external network dependency.
 //
 // Invalidation: ELO history only changes when a new game finalizes,
 // which happens at most a few times an hour. A 5-min TTL is safe —
@@ -20,9 +19,10 @@ import { requireAdminToken } from "../services/auth/adminToken";
 //
 // Map keys include the season + limit query params so different
 // requests don't collide. Sized small (~30 teams × handful of variants);
-// no manual eviction needed beyond TTL expiry.
+// cap the cache even if callers vary query parameters.
 type EloHistoryCacheEntry = {
   expiresAt: number;
+  revision: number;
   payload: unknown;
 };
 const eloHistoryCache = new Map<string, EloHistoryCacheEntry>();
@@ -41,7 +41,8 @@ export async function eloRoutes(app: FastifyInstance): Promise<void> {
   app.get("/", async (_req, reply) => {
     const ratings = await withRetry(() =>
       prisma.eloRating.findMany({
-        include: { team: true },
+        select: { teamId: true, rating: true, gamesPlayed: true, lastGameDate: true,
+          team: { select: { name: true, abbreviation: true } } },
         orderBy: { rating: "desc" },
       }),
     );
@@ -57,7 +58,7 @@ export async function eloRoutes(app: FastifyInstance): Promise<void> {
           prisma.$queryRaw<Array<{ team_id: string; delta: number }>>`
             SELECT team_id, delta FROM (
               SELECT team_id, delta,
-                     ROW_NUMBER() OVER (PARTITION BY team_id ORDER BY game_date DESC) AS rn
+                     ROW_NUMBER() OVER (PARTITION BY team_id ORDER BY game_date DESC, game_id DESC) AS rn
               FROM elo_history
               WHERE team_id IN (${Prisma.join(teamIds)})
             ) t WHERE rn <= 5`,
@@ -84,6 +85,30 @@ export async function eloRoutes(app: FastifyInstance): Promise<void> {
     return { data: trends };
   });
 
+  // Resolve only the game the visitor opens. Previously the history page
+  // waited on up to five ESPN scoreboards per row, even for unclicked rows.
+  app.get("/espn/:gameId", async (req, reply) => {
+    const { gameId } = req.params as { gameId: string };
+    const game = await prisma.game.findUnique({
+      where: { id: gameId },
+      select: {
+        date: true,
+        homeTeam: { select: { abbreviation: true } },
+        awayTeam: { select: { abbreviation: true } },
+      },
+    });
+    if (!game) return reply.code(404).send({ error: "Game not found" });
+    const homeAbbrev = game.homeTeam.abbreviation;
+    const awayAbbrev = game.awayTeam.abbreviation;
+    const matches = await resolveEspnGameIds([{ date: game.date, homeAbbrev, awayAbbrev }]);
+    const eventId = matches.get(`${game.date.toISOString()}|${homeAbbrev}|${awayAbbrev}`);
+    const url = eventId && /^\d+$/.test(eventId)
+      ? `https://www.espn.com/nba/game/_/gameId/${eventId}`
+      : espnScoreboardUrl(game.date);
+    if (eventId) reply.header("Cache-Control", "public, max-age=86400");
+    return reply.redirect(url);
+  });
+
   // GET /api/elo/:teamId/history — per-team rating progression with opponent
   // names, scores, and a plain-English reason string for each delta.
   app.get("/:teamId/history", async (req, reply) => {
@@ -94,10 +119,20 @@ export async function eloRoutes(app: FastifyInstance): Promise<void> {
     // computed recently, return it instantly (~5ms vs 15-25s cold).
     // Browser-level Cache-Control header below adds an additional layer
     // so the request never even reaches the server on the warm path.
-    const cacheKey = `${teamId}|s=${season ?? ""}|l=${limit ?? ""}`;
+    // A negative Prisma take reverses the query and can bypass Math.min.
+    if (limit !== undefined && (typeof limit !== "string" || !/^[1-9]\d*$/.test(limit))) {
+      return reply.code(400).send({ error: true, message: "Limit must be a positive integer." });
+    }
+    if (season !== undefined && typeof season !== "string") {
+      return reply.code(400).send({ error: true, message: "Provide one season." });
+    }
+    const take = Math.min(Number(limit ?? 500), 2000);
+    const revision = eloRevision();
+    const cacheKey = JSON.stringify([teamId, season ?? "", take]);
     const cached = eloHistoryCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) {
-      reply.header("Cache-Control", "public, max-age=300");
+    if (cached && cached.revision === revision && cached.expiresAt > Date.now()) {
+      const remaining = Math.max(0, Math.floor((cached.expiresAt - Date.now()) / 1000));
+      reply.header("Cache-Control", `public, max-age=${remaining}`);
       reply.header("X-Cache", "HIT");
       return cached.payload;
     }
@@ -106,19 +141,13 @@ export async function eloRoutes(app: FastifyInstance): Promise<void> {
     // queries) and wrap each in withRetry. Team is small + cached; rating
     // is a single PK lookup; running them in parallel saves one round
     // trip on a cold connection vs the prior serial pattern.
-    const [team, rating] = await Promise.all([
-      withRetry(() => prisma.team.findUnique({ where: { id: teamId } })),
-      withRetry(() => prisma.eloRating.findUnique({ where: { teamId } })),
-    ]);
-    if (!team) {
-      return reply.status(404).send({ error: true, message: "Team not found", statusCode: 404 });
-    }
-
-    const rows = await withRetry(() =>
-      prisma.eloHistory.findMany({
-        where: { teamId },
-        orderBy: { gameDate: "asc" },
-        take: limit ? Math.min(parseInt(limit, 10) || 500, 2000) : 500,
+    const [team, rating, rows] = await Promise.all([
+      withRetry(() => prisma.team.findUnique({ where: { id: teamId }, select: { id: true, abbreviation: true, name: true } })),
+      withRetry(() => prisma.eloRating.findUnique({ where: { teamId }, select: { rating: true, gamesPlayed: true } })),
+      withRetry(() => prisma.eloHistory.findMany({
+        where: { teamId, ...(season ? { game: { season } } : {}) },
+        orderBy: [{ gameDate: "desc" }, { gameId: "desc" }],
+        take,
         select: {
           gameId: true,
           gameDate: true,
@@ -130,8 +159,11 @@ export async function eloRoutes(app: FastifyInstance): Promise<void> {
           marginOfVictory: true,
           isHome: true,
         },
-      }),
-    );
+      })),
+    ]);
+    if (!team) {
+      return reply.status(404).send({ error: true, message: "Team not found", statusCode: 404 });
+    }
 
     // Fetch the games (for season filter + opponent info + scores).
     const gameIds = rows.map((r) => r.gameId);
@@ -140,10 +172,7 @@ export async function eloRoutes(app: FastifyInstance): Promise<void> {
         where: { id: { in: gameIds } },
         select: {
           id: true,
-          externalId: true,
           season: true,
-          homeTeamId: true,
-          awayTeamId: true,
           homeScore: true,
           awayScore: true,
           homeTeam: { select: { id: true, abbreviation: true, name: true } },
@@ -153,34 +182,8 @@ export async function eloRoutes(app: FastifyInstance): Promise<void> {
     );
     const gameById = new Map(games.map((g) => [g.id, g]));
 
-    // Batch-resolve ESPN gameIds (one HTTP call per unique date, cached).
-    const espnInputs = rows
-      .map((r) => {
-        const g = gameById.get(r.gameId);
-        if (!g) return null;
-        return {
-          date: r.gameDate,
-          homeAbbrev: g.homeTeam.abbreviation,
-          awayAbbrev: g.awayTeam.abbreviation,
-          gameId: g.id,
-        };
-      })
-      .filter((x): x is NonNullable<typeof x> => x !== null);
-    let espnIds = new Map<string, string>();
-    if (espnInputs.length > 0) {
-      try {
-        espnIds = await resolveEspnGameIds(espnInputs);
-      } catch (err) {
-        req.log.warn({ err }, "ESPN resolution failed; falling back to date links");
-      }
-    }
-    const espnByGameId = new Map<string, string | null>();
-    for (const i of espnInputs) {
-      const key = `${i.date.toISOString()}|${i.homeAbbrev}|${i.awayAbbrev}`;
-      espnByGameId.set(i.gameId, espnIds.get(key) ?? null);
-    }
-
-    const decorated = rows
+    // Limit the most recent games in SQL, then present them oldest-first.
+    const decorated = rows.slice().reverse()
       .map((r) => {
         const g = gameById.get(r.gameId);
         if (!g) return null;
@@ -190,8 +193,10 @@ export async function eloRoutes(app: FastifyInstance): Promise<void> {
         const oppScore = r.isHome ? g.awayScore : g.homeScore;
         const mov = r.marginOfVictory; // signed from this team's perspective
         const absMov = Math.abs(mov);
-        const expectedForSelf =
-          1 / (1 + Math.pow(10, (r.opponentRating - r.preRating - (r.isHome ? 100 : -100)) / 400));
+        // The persisted Elo history retains pregame ratings, but not the
+        // lineup/rest adjustments. Label this as a venue-only estimate.
+        const hca = homeCourtFor(g.homeTeam.abbreviation);
+        const expectedForSelf = expectedScore(r.preRating, r.opponentRating, r.isHome ? hca : -hca);
         const favored = expectedForSelf >= 0.5;
         const outcomeNoun = r.won ? "W" : "L";
         const upset = r.won !== favored;
@@ -199,15 +204,8 @@ export async function eloRoutes(app: FastifyInstance): Promise<void> {
         const reason =
           `${outcomeNoun} ${absMov > 0 ? `by ${absMov}` : ""} vs ${opp.abbreviation} (ELO ${Math.round(r.opponentRating)}` +
           `${r.isHome ? ", home" : ", away"}). ` +
-          `${upset ? "Upset — " : ""}expected ${Math.round(expectedForSelf * 100)}% win. ` +
+          `${upset ? "Upset — " : ""}venue-adjusted Elo estimate ${Math.round(expectedForSelf * 100)}% win. ` +
           `MoV-weighted delta: ${deltaStr}.`;
-        const espnId = espnByGameId.get(r.gameId) ?? null;
-        // Always stay on ESPN. If we resolved the exact ESPN gameId, link to
-        // the game's boxscore page; otherwise fall back to ESPN's scoreboard
-        // for that date (user picks the exact game from a short list of 1-8).
-        const espnUrl = espnId
-          ? `https://www.espn.com/nba/game/_/gameId/${espnId}`
-          : espnScoreboardUrl(r.gameDate);
         return {
           gameId: r.gameId,
           gameDate: r.gameDate,
@@ -224,8 +222,11 @@ export async function eloRoutes(app: FastifyInstance): Promise<void> {
           opponentRating: r.opponentRating,
           expectedWinProb: expectedForSelf,
           reason,
-          espnGameId: espnId,
-          espnUrl,
+          // Older clients still open a valid scoreboard if they do not
+          // support the on-demand game lookup yet.
+          espnGameId: null,
+          espnUrl: espnScoreboardUrl(r.gameDate),
+          espnLookup: `/elo/espn/${encodeURIComponent(r.gameId)}`,
         };
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
@@ -242,11 +243,18 @@ export async function eloRoutes(app: FastifyInstance): Promise<void> {
     // also cache for 5 min via Cache-Control. So the second click on
     // the same team in a session = instant from browser cache; even
     // a hard-refresh hits the in-memory hot path on the server.
-    eloHistoryCache.set(cacheKey, {
-      expiresAt: Date.now() + ELO_HISTORY_TTL_MS,
-      payload,
-    });
-    reply.header("Cache-Control", "public, max-age=300");
+    if (revision === eloRevision()) {
+      if (eloHistoryCache.size >= 256) {
+        const oldest = eloHistoryCache.keys().next().value;
+        if (oldest !== undefined) eloHistoryCache.delete(oldest);
+      }
+      eloHistoryCache.set(cacheKey, { revision, expiresAt: Date.now() + ELO_HISTORY_TTL_MS, payload });
+      reply.header("Cache-Control", "public, max-age=300");
+    } else {
+      // A completed rebuild can race the separate history and game reads.
+      // Don't preserve that mixed snapshot in a browser or shared cache.
+      reply.header("Cache-Control", "no-store");
+    }
     reply.header("X-Cache", "MISS");
     return payload;
   });

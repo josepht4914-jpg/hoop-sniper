@@ -1,33 +1,11 @@
 import prisma from "../../db";
+import { z } from "zod";
 
 // ESPN publishes a consolidated NBA injury feed at the endpoint below. It's
 // the same data used to power espn.com/nba/injuries and is refreshed every
 // few minutes. No auth required.
 const ESPN_INJURIES_URL =
   "https://site.web.api.espn.com/apis/site/v2/sports/basketball/nba/injuries";
-
-interface EspnAthlete {
-  id: string;
-  displayName: string;
-}
-
-interface EspnInjury {
-  status: string; // "Out" | "Day-To-Day" | "Doubtful" | "Questionable" | "Probable"
-  date?: string;
-  athlete: EspnAthlete;
-  type?: { description?: string };
-  details?: { detail?: string; type?: string; returnDate?: string };
-  shortComment?: string;
-}
-
-interface EspnTeamInjuryGroup {
-  team: { id: string; abbreviation?: string; displayName?: string };
-  injuries: EspnInjury[];
-}
-
-interface EspnInjuryResponse {
-  injuries: EspnTeamInjuryGroup[];
-}
 
 const STATUS_MAP: Record<string, string> = {
   out: "out",
@@ -40,7 +18,7 @@ const STATUS_MAP: Record<string, string> = {
 
 function normalizeStatus(s: string): string {
   const k = s.trim().toLowerCase().replace(/\s+/g, "-");
-  return STATUS_MAP[k] ?? s.toLowerCase();
+  return Object.prototype.hasOwnProperty.call(STATUS_MAP, k) ? STATUS_MAP[k] : "";
 }
 
 function canonicalizeName(n: string): string {
@@ -51,6 +29,31 @@ function canonicalizeName(n: string): string {
     .trim()
     .toLowerCase();
 }
+
+function teamName(name: string): string {
+  return canonicalizeName(name).replace(/^los angeles clippers$/, "la clippers");
+}
+
+// ESPN groups by top-level displayName and omits some franchises entirely.
+// Check the full response before writing even the first injury.
+const nameField = z.string().trim().min(1);
+const injuryFeed = z.object({
+  status: z.literal("success").optional(),
+  injuries: z.array(z.object({
+    displayName: nameField,
+    injuries: z.array(z.object({
+      athlete: z.object({
+        displayName: nameField,
+        team: z.object({ displayName: nameField }).optional(),
+      }),
+      status: nameField.transform(normalizeStatus).pipe(nameField),
+      date: z.string().refine(v => Number.isFinite(Date.parse(v))).optional(),
+      type: z.object({ description: z.string().nullish() }).nullish(),
+      details: z.object({ detail: z.string().nullish(), returnDate: z.string().nullish() }).nullish(),
+      shortComment: z.string().nullish(),
+    })),
+  })).min(1),
+});
 
 export interface InjuryIngestResult {
   teamsSeen: number;
@@ -73,6 +76,7 @@ export async function ingestNbaInjuries(
 ): Promise<InjuryIngestResult> {
   const fetchImpl = opts.fetchImpl ?? fetch;
   const res = await fetchImpl(ESPN_INJURIES_URL, {
+    signal: AbortSignal.timeout(15_000),
     headers: {
       "User-Agent": "Mozilla/5.0 (LFG-Analytics)",
       Accept: "application/json",
@@ -81,19 +85,30 @@ export async function ingestNbaInjuries(
   if (!res.ok) {
     throw new Error(`ESPN injuries fetch failed: ${res.status} ${res.statusText}`);
   }
-  const json = (await res.json()) as EspnInjuryResponse;
-  const groups = json.injuries ?? [];
-
-  // Pull all players once; match by accent-stripped, case-insensitive `first last`.
-  // ESPN publishes names with diacritics (e.g. "Luka Dončić") but our roster
-  // often stores ASCII-only ("Luka Doncic"), so we normalize both sides.
-  const allPlayers = await prisma.player.findMany({
-    select: { id: true, firstName: true, lastName: true },
-  });
-  const byName = new Map<string, string>();
-  for (const p of allPlayers) {
-    byName.set(canonicalizeName(`${p.firstName} ${p.lastName}`), p.id);
+  const parsed = injuryFeed.safeParse(await res.json());
+  if (!parsed.success || !parsed.data.injuries.some(group => group.injuries.length)) {
+    throw new Error("Malformed or empty ESPN injury feed");
   }
+  const groups = parsed.data.injuries;
+
+  // Names alone can alias two players. Require a unique roster match
+  // within the team, and never infer clearance from another team's list.
+  const allPlayers = await prisma.player.findMany({
+    select: { id: true, firstName: true, lastName: true, team: { select: { name: true } } },
+  });
+  const byTeamAndName = new Map<string, string | null>();
+  const roster = new Map<string, { team: string; name: string }>();
+  for (const p of allPlayers) {
+    if (!p.team) continue;
+    const team = teamName(p.team.name);
+    const name = canonicalizeName(`${p.firstName} ${p.lastName}`);
+    const key = `${team}|${name}`;
+    byTeamAndName.set(key, byTeamAndName.has(key) ? null : p.id);
+    roster.set(p.id, { team, name });
+  }
+  const seenTeams = new Set<string>();
+  const reportedNames = new Set<string>();
+  const completeTeams = new Set<string>();
 
   // Preload the most recent report per player so we can skip writes when
   // the feed's state hasn't changed. Without this, polling every 3 minutes
@@ -113,54 +128,54 @@ export async function ingestNbaInjuries(
   const unmatched: string[] = [];
 
   for (const group of groups) {
-    for (const inj of group.injuries ?? []) {
+    const team = teamName(group.displayName);
+    if (!team || seenTeams.has(team)) throw new Error("Invalid ESPN injury team group");
+    seenTeams.add(team);
+    let complete = group.injuries.length > 0;
+    for (const inj of group.injuries) {
+      if (inj.athlete.team && teamName(inj.athlete.team.displayName) !== team) {
+        throw new Error("Mismatched ESPN injury team");
+      }
       injuriesFetched++;
-      const name = inj.athlete?.displayName?.trim();
-      if (!name) continue;
-      const playerId = byName.get(canonicalizeName(name));
+      const name = canonicalizeName(inj.athlete.displayName);
+      reportedNames.add(name);
+      const playerId = byTeamAndName.get(`${team}|${name}`);
       if (!playerId) {
-        unmatched.push(name);
+        unmatched.push(inj.athlete.displayName);
+        complete = false;
         continue;
       }
+      if (matchedPlayerIds.has(playerId)) throw new Error("Duplicate ESPN injury entry");
       playersMatched++;
       matchedPlayerIds.add(playerId);
-      const status = normalizeStatus(inj.status ?? "");
+      const status = inj.status;
       const noteParts: string[] = [];
       if (inj.type?.description) noteParts.push(inj.type.description);
       if (inj.details?.detail) noteParts.push(inj.details.detail);
       if (inj.details?.returnDate) noteParts.push(`return ${inj.details.returnDate}`);
       if (inj.shortComment) noteParts.push(inj.shortComment);
       const note = noteParts.join(" · ") || null;
-      const reportedAtRaw = inj.date ? new Date(inj.date) : now;
-      const reportedAt = Number.isFinite(reportedAtRaw.getTime()) ? reportedAtRaw : now;
+      const reportedAt = inj.date ? new Date(inj.date) : now;
       matchedInjuries.push({ playerId, status, note, reportedAt });
     }
+    if (complete) completeTeams.add(team);
   }
+  if (!playersMatched) throw new Error("No ESPN injuries matched a roster");
 
-  // Load most-recent existing report per player in one query. Bounded
-  // to the same 14-day window the clearance pass uses — without the
-  // cutoff this pulled every player's full report history (hundreds of
-  // rows per long-tenured player) just to read the top one. A latest
-  // row older than 14 days has already aged out of the analyzer's
-  // window anyway, so treating it as "no prior report" and writing a
-  // fresh row is the behavior we want.
-  const latest = await prisma.injuryReport.findMany({
-    where: {
-      playerId: { in: Array.from(matchedPlayerIds) },
-      reportedAt: { gte: new Date(now.getTime() - 14 * 86_400_000) },
-    },
-    orderBy: { reportedAt: "desc" },
-    select: { id: true, playerId: true, status: true, note: true, reportedAt: true },
-  });
-  const latestByPlayer = new Map<
-    string,
-    { id: string; status: string; note: string | null }
-  >();
-  for (const r of latest) {
-    if (!latestByPlayer.has(r.playerId)) {
-      latestByPlayer.set(r.playerId, { id: r.id, status: r.status, note: r.note });
-    }
-  }
+  // One latest row per player powers both the dedup and clearance
+  // passes. Use PostgreSQL DISTINCT ON because Prisma's client-side
+  // distinct would still transfer the whole 14-day history every poll.
+  const latest = await prisma.$queryRaw<Array<{
+    id: string; playerId: string; status: string; note: string | null;
+  }>>`
+    SELECT DISTINCT ON (player_id) id, player_id AS "playerId", status, note
+    FROM injury_reports
+    WHERE reported_at >= ${new Date(now.getTime() - 14 * 86_400_000)}
+    ORDER BY player_id, reported_at DESC, created_at DESC, id DESC
+  `;
+  const latestByPlayer = new Map<string, { id: string; status: string; note: string | null }>(
+    latest.map(row => [row.playerId, row]),
+  );
 
   let injuriesWritten = 0;
   const touchIds: string[] = [];
@@ -187,6 +202,7 @@ export async function ingestNbaInjuries(
     // keep the player outside the analyzer's recency window).
     const cutoff = new Date(now.getTime() - 14 * 86_400_000);
     const created = await prisma.injuryReport.create({
+      select: { id: true },
       data: { ...m, reportedAt: m.reportedAt >= cutoff ? m.reportedAt : now },
     });
     latestByPlayer.set(m.playerId, { id: created.id, status: m.status, note: m.note });
@@ -200,29 +216,16 @@ export async function ingestNbaInjuries(
     });
   }
 
-  // Clearance pass: any player whose latest record is an active-injury
-  // status (out/doubtful/etc.) but who was NOT in this ESPN feed cycle has
-  // presumably been cleared. Insert a fresh "active" record so the matchup
-  // analyzer sees that they're back.
-  //
-  // Without this, a stale ESPN entry (e.g. Thomas Bryant marked OUT a week
-  // ago, then quietly removed from the feed when he returned) keeps showing
-  // up as injured indefinitely because no row ever overrides it.
-  const recentActiveCutoff = new Date(now.getTime() - 14 * 86_400_000);
-  const recentActiveReports = await prisma.injuryReport.findMany({
-    where: { reportedAt: { gte: recentActiveCutoff } },
-    orderBy: { reportedAt: "desc" },
-    select: { playerId: true, status: true },
-  });
-  const seenLatestStatus = new Map<string, string>();
-  for (const r of recentActiveReports) {
-    if (!seenLatestStatus.has(r.playerId)) seenLatestStatus.set(r.playerId, r.status);
-  }
+  // A missing team, empty group, ambiguous roster or unmatched player
+  // cannot establish clearance. Also protect players listed on another
+  // team in case the roster feed is behind a trade.
   let injuriesCleared = 0;
-  for (const [playerId, latestStatus] of seenLatestStatus) {
+  for (const { playerId, status: latestStatus } of latest) {
     if (!ACTIVE_INJURY_STATUSES.has(latestStatus)) continue;
-    if (matchedPlayerIds.has(playerId)) continue; // still in feed → not cleared
+    const player = roster.get(playerId);
+    if (!player || !completeTeams.has(player.team) || reportedNames.has(player.name)) continue;
     await prisma.injuryReport.create({
+      select: { id: true },
       data: {
         playerId,
         status: "active",

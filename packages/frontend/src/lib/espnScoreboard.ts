@@ -55,10 +55,16 @@ export function parseScoreboard(body: unknown, day: string): ScoreboardGame[] {
 
     const type = event.status?.type;
     const scheduled = type?.name === "STATUS_SCHEDULED";
-    const showScores = type?.state === "in" || type?.completed === true;
+    const final = type?.completed === true || type?.name === "STATUS_FINAL";
+    const live = type?.state === "in";
+    const showScores = live || final;
+    if ((scheduled && showScores) || (live && final)) continue;
     const homeScore = showScores ? score(home?.score) : null;
     const awayScore = showScores ? score(away?.score) : null;
     if (showScores && (homeScore === null || awayScore === null)) continue;
+    // A live tie, including the opening 0–0, remains a valid scoreboard.
+    // A completed NBA result requires two positive scores and a winner.
+    if (final && (!homeScore || !awayScore || homeScore === awayScore)) continue;
     const status = scheduled
       ? tip.toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" }) + " ET"
       : type?.shortDetail;

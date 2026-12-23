@@ -192,7 +192,9 @@ export function ridgeFit(
   const n = x.length;
   if (n === 0 || y.length !== n) return null;
   const pOrig = x[0]?.length ?? 0;
-  if (pOrig === 0) return null;
+  if (pOrig === 0 || !Number.isFinite(lambda) || lambda < 0 ||
+      !y.every(Number.isFinite) ||
+      x.some(row => row.length !== pOrig || !row.every(Number.isFinite))) return null;
   // Augment with intercept column if requested.
   const xa: Matrix = [];
   if (includeIntercept) {
@@ -221,5 +223,6 @@ export function ridgeFit(
     const e = y[i] - yhat;
     rss += e * e;
   }
+  if (!Number.isFinite(rss) || !beta.every(Number.isFinite)) return null;
   return { coefs, intercept, n, rss };
 }

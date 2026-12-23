@@ -96,6 +96,18 @@ export function classifyArchetype(inputs: ArchetypeInputs): Archetype {
   return "role";
 }
 
+// A missing season measurement cannot distinguish a high-usage scorer
+// from a defensive wing. Let the caller use its untagged calibration.
+export function classifyWithSeasonUsage(
+  inputs: Omit<ArchetypeInputs, "usagePct"> & { usagePct: number | null | undefined },
+): Archetype | null {
+  const { usagePct } = inputs;
+  if (usagePct == null || !Number.isFinite(usagePct) || usagePct < 0 || usagePct > 100) {
+    return null;
+  }
+  return classifyArchetype({ ...inputs, usagePct });
+}
+
 // Convenience wrapper: tolerant of missing inputs. When usage / threes
 // data isn't yet ingested (cold-start player), falls back to position
 // + minutes only and lands the player in `role` if even that's thin.

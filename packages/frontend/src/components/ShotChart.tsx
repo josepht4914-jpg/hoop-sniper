@@ -610,9 +610,12 @@ export function ShotChart({
         ref={svgRef}
         width={width}
         height={height}
+        viewBox={`0 0 ${width} ${height}`}
         role="img"
         aria-label="Player shot chart on an NBA half court. Tab through markers to hear shot frequency and field-goal percentage by zone."
         style={{
+          // Scale the entire court below the 280px drawing minimum.
+          ...(widthProp == null ? { maxWidth: "100%", height: "auto" } : {}),
           borderRadius: "8px",
           border: "1px solid var(--surface-border)",
           display: "block",

@@ -25,13 +25,8 @@
 
 import type { PrismaClient } from "@prisma/client";
 
-// Magic strings on Game.externalId — playoff games carry "004" in the
-// type code (e.g. nbagame_0042500176). Mirrors filterClosedPlayoffSeries
-// in services/playoffSeries.ts; kept independent so we don't introduce
-// a circular dependency.
-function isPlayoffExternalId(extId: string): boolean {
-  return /(?:^|_)004\d/.test(extId);
-}
+import { isPlayoffGame, SERIES_WINDOW_MS } from "../playoffSeries";
+import { isEloFinal } from "./eloEngine";
 
 export interface PlayoffSeriesState {
   // True when this game is a playoff game; false for regular season.
@@ -68,7 +63,7 @@ export async function loadPlayoffSeriesState(
     where: { id: gameId },
     select: { id: true, date: true, externalId: true, homeTeamId: true, awayTeamId: true },
   });
-  if (!game || !isPlayoffExternalId(game.externalId)) {
+  if (!game || !isPlayoffGame(game.externalId)) {
     return {
       isPlayoff: false,
       gameNumber: 0,
@@ -93,7 +88,7 @@ export async function loadPlayoffSeriesState(
   // The previous filter was the cause of `isGame7` failing to detect a
   // real Game 7 during the ~5-30 min window between game-end and
   // score-ingest — exactly when users hit the matchup endpoint.
-  const since = new Date(game.date.getTime() - 45 * 86_400_000);
+  const since = new Date(game.date.getTime() - SERIES_WINDOW_MS);
   const priorGames = await prisma.game.findMany({
     where: {
       date: { gte: since, lt: game.date },
@@ -111,7 +106,7 @@ export async function loadPlayoffSeriesState(
     },
     orderBy: { date: "desc" },
   });
-  const playoffPrior = priorGames.filter((g) => isPlayoffExternalId(g.externalId));
+  const playoffPrior = priorGames.filter((g) => isPlayoffGame(g.externalId));
   // gameNumber counts ALL prior playoff games between these teams,
   // even those whose scores haven't finished ingesting yet.
   const gameNumber = playoffPrior.length + 1;
@@ -124,9 +119,9 @@ export async function loadPlayoffSeriesState(
   let awayWins = 0;
   const last3HomeMargins: number[] = [];
   for (const g of playoffPrior) {
-    if (g.homeScore == null || g.awayScore == null) continue;
+    if (+g.date >= Date.now() || !isEloFinal(g)) continue;
     const isThisGameHomeTeamHome = g.homeTeamId === game.homeTeamId;
-    const homeMargin = g.homeScore - g.awayScore;
+    const homeMargin = g.homeScore! - g.awayScore!;
     // Convert to the perspective of THIS game's home team.
     const marginFromHomePerspective = isThisGameHomeTeamHome ? homeMargin : -homeMargin;
     // M2 fix: explicit < 0 / > 0 / == 0 — a tie (impossible in NBA but
@@ -140,7 +135,7 @@ export async function loadPlayoffSeriesState(
   // the win counts are trustworthy.
   const isGame7 = gameNumber === 7 && homeWins === 3 && awayWins === 3;
   const isCompetitiveLateGame =
-    gameNumber >= 5 && homeWins >= 2 && awayWins >= 2;
+    gameNumber >= 5 && gameNumber <= 7 && homeWins >= 2 && awayWins >= 2 && homeWins < 4 && awayWins < 4;
   const recentMomentum =
     last3HomeMargins.length >= 2
       ? last3HomeMargins[0] + last3HomeMargins[1]
@@ -240,7 +235,12 @@ export function applyPlayoffSeriesAdjustments(
   // raw margin × 0.45 ≈ ±13 for typical predictions; momentum adds
   // up to ±5; total worst case ~±13 either way without this cap.
   // Cap at ±10 for safety.)
-  marginAdjust = Math.max(-10, Math.min(10, marginAdjust));
+  const capped = Math.max(-10, Math.min(10, marginAdjust));
+  if (capped !== marginAdjust) {
+    factors.push({ label: "Series adjustment cap", marginDelta: capped - marginAdjust,
+      detail: "The combined series adjustment is limited to 10 points in either direction." });
+  }
+  marginAdjust = capped;
   winProbAdjust = Math.max(-0.10, Math.min(0.10, winProbAdjust));
 
   return { marginAdjust, winProbAdjust, factors };

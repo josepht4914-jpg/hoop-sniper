@@ -69,7 +69,8 @@ function stats(labels: unknown, values: unknown) {
   const stat = (key: string) => {
     if (!Array.isArray(labels) || !Array.isArray(values)) return "";
     const value = text(values[labels.indexOf(key)]);
-    return /^[+-]?[\d.]+(?:-\d+)?$/.test(value) ? value : "";
+    if (!/^(?:\d+|\d*\.\d+)$/.test(value)) return "";
+    return key.endsWith("%") && Number(value) > 100 ? "" : value;
   };
   return { pts: stat("PTS"), reb: stat("REB"), ast: stat("AST"), min: stat("MIN"),
     stl: stat("STL"), blk: stat("BLK"), fg: stat("FG%"), three: stat("3P%"), games: stat("GP") };
@@ -83,7 +84,9 @@ function game(data: Row, id: string) {
   const status = row(row(competition.status).type);
   const scheduled = status.name === "STATUS_SCHEDULED";
   const live = status.state === "in";
-  const started = live || status.completed === true;
+  const final = status.completed === true || status.name === "STATUS_FINAL";
+  const started = live || final;
+  requireData(!(scheduled && started) && !(live && final));
   requireData(/(Z|[+-]\d\d:\d\d)$/.test(date) && Number.isFinite(Date.parse(date)));
   requireData(scheduled || text(status.shortDetail));
 
@@ -105,6 +108,7 @@ function game(data: Row, id: string) {
   const away = side("away");
   const home = side("home");
   requireData(home.id !== away.id && home.code !== away.code);
+  if (final) requireData(home.score && away.score && home.score !== away.score);
   return { id, date, scheduled, live, started, status: text(status.shortDetail), away, home,
     venue: text(row(row(data.gameInfo).venue).fullName) };
 }

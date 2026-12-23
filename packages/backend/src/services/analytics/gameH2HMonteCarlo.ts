@@ -20,6 +20,7 @@
 // shrinks to 0 over time.
 
 import type { PrismaClient } from "@prisma/client";
+import { isEloFinal } from "./eloEngine";
 
 // Bayesian shrinkage — at K matched games, the bootstrap mean has
 // 50% weight. With 6 series games we want about 50% weight; with 12
@@ -166,7 +167,12 @@ function bootstrap(
     means.push(sum / values.length);
   }
   means.sort((a, b) => a - b);
-  const overallMean = means.reduce((s, x) => s + x, 0) / means.length;
+  // The expected bootstrap mean is the weighted sample mean. Estimate
+  // only the interval by simulation so repeated requests agree on the pick.
+  const overallMean = cumulative && weights
+    ? values.reduce((s, x, i) => s + x * Math.max(0, weights[i]), 0) /
+      cumulative[cumulative.length - 1]
+    : values.reduce((s, x) => s + x, 0) / values.length;
   return {
     mean: overallMean,
     ciLow: means[Math.floor(iterations * 0.1)],
@@ -195,9 +201,11 @@ export async function computeH2HMonteCarloAnchor(
   });
   if (!game) return null;
   const since = new Date(game.date.getTime() - LOOKBACK_DAYS * 86_400_000);
-  const priorGames = await prisma.game.findMany({
+  const cutoff = new Date(Math.min(+game.date, Date.now()));
+  const candidates = await prisma.game.findMany({
     where: {
-      date: { gte: since, lt: game.date },
+      date: { gte: since, lt: cutoff },
+      ...(game.season && game.season !== "unknown" ? { season: game.season } : {}),
       homeScore: { not: null },
       awayScore: { not: null },
       OR: [
@@ -211,10 +219,11 @@ export async function computeH2HMonteCarloAnchor(
       homeTeamId: true,
       homeScore: true,
       awayScore: true,
-      season: true,
+      externalId: true,
     },
     orderBy: { date: "desc" },
   });
+  const priorGames = candidates.filter(isEloFinal);
   if (priorGames.length < MIN_GAMES) return null;
 
   // ── Injury context: compute "missing impact value" per past game and
@@ -242,7 +251,6 @@ export async function computeH2HMonteCarloAnchor(
       gameId: true,
       playerId: true,
       minutes: true,
-      player: { select: { teamId: true, impactValue: true } },
     },
   });
   // Each team's full roster snapshot at the time of each past game can
@@ -309,7 +317,20 @@ export async function computeH2HMonteCarloAnchor(
   const rosterWindowLogs = await prisma.playerGameLog.findMany({
     where: {
       playerId: { in: Array.from(topRosterIds) },
-      game: { date: { gte: rosterWindowStart, lte: rosterWindowEnd } },
+      game: {
+        date: { gte: rosterWindowStart, lte: rosterWindowEnd, lt: cutoff },
+        homeScore: { not: null }, awayScore: { not: null },
+      },
+      // A recent appearance for a previous employer cannot establish
+      // that a traded player was missing from tonight's team.
+      OR: [
+        { playerId: { in: [...homeImpact.keys()] }, game: {
+          OR: [{ homeTeamId: game.homeTeamId }, { awayTeamId: game.homeTeamId }],
+        } },
+        { playerId: { in: [...awayImpact.keys()] }, game: {
+          OR: [{ homeTeamId: game.awayTeamId }, { awayTeamId: game.awayTeamId }],
+        } },
+      ],
     },
     select: {
       playerId: true,
@@ -317,7 +338,7 @@ export async function computeH2HMonteCarloAnchor(
     },
   });
   // Map: playerId → sorted array of dates the player appeared in a
-  // game (any team, any opponent). Cheap because we already filtered
+  // game involving their current team. Cheap because we already filtered
   // to ~16 players × ~80 games = ~1280 rows.
   const playerDates = new Map<string, number[]>();
   for (const log of rosterWindowLogs) {
@@ -373,7 +394,7 @@ export async function computeH2HMonteCarloAnchor(
   const freshAfter = new Date(game.date.getTime() - INJURY_REPORT_FRESH_DAYS * 86_400_000);
   const tonightInjuries = await prisma.injuryReport.findMany({
     where: {
-      reportedAt: { gte: freshAfter, lte: game.date },
+      reportedAt: { gte: freshAfter, lte: cutoff },
       OR: [
         { player: { teamId: game.homeTeamId } },
         { player: { teamId: game.awayTeamId } },
@@ -385,7 +406,7 @@ export async function computeH2HMonteCarloAnchor(
       reportedAt: true,
       player: { select: { teamId: true, impactValue: true } },
     },
-    orderBy: { reportedAt: "desc" },
+    orderBy: [{ reportedAt: "desc" }, { createdAt: "desc" }, { id: "desc" }],
   });
   // Keep only the LATEST report per player.
   const latestInjuryByPlayer = new Map<
@@ -430,7 +451,6 @@ export async function computeH2HMonteCarloAnchor(
       Math.abs(pastMissingAway[i] - tonightMissingAway);
     return Math.exp(-distance / INJURY_SCALE);
   });
-  const sumWeights = injuryWeights.reduce((s, w) => s + w, 0);
   const avgPastMissingHomeImpact =
     pastMissingHome.reduce((s, x) => s + x, 0) / pastMissingHome.length;
   const avgPastMissingAwayImpact =
@@ -489,21 +509,18 @@ export async function computeH2HMonteCarloAnchor(
   } else if (sameVenueMargins.length > 0 && crossVenueMargins.length > 0) {
     const overallMargin = bootstrap(allMargins, BOOTSTRAP_N, allWeights);
     const overallTotal = bootstrap(allTotals, BOOTSTRAP_N, allWeights);
-    const meanSame =
-      sameVenueMargins.reduce((s, x) => s + x, 0) / sameVenueMargins.length;
-    const meanCross =
-      crossVenueMargins.reduce((s, x) => s + x, 0) / crossVenueMargins.length;
-    // Half the asymmetry — the overall mean already sits halfway
-    // between same-venue and cross-venue, so the shift to "tonight is
-    // at THIS home" is +(meanSame - meanCross) / 2.
-    const venueShiftMargin = (meanSame - meanCross) / 2;
-    // Totals barely move with venue — keep the overall total mean,
-    // but apply the same logic for completeness.
-    const meanSameT =
-      sameVenueTotals.reduce((s, x) => s + x, 0) / sameVenueTotals.length;
-    const meanCrossT =
-      crossVenueTotals.reduce((s, x) => s + x, 0) / crossVenueTotals.length;
-    const venueShiftTotal = (meanSameT - meanCrossT) / 2;
+    // The combined mean is only halfway between venue means when
+    // both groups have equal total weight. Preserve the half-difference
+    // rule but never extrapolate beyond the observed home estimate.
+    const sum = (values: number[]) => values.reduce((total, x) => total + x, 0);
+    const sameWeight = sum(sameVenueWeights);
+    const crossWeight = sum(crossVenueWeights);
+    const shiftFraction = Math.min(0.5, crossWeight / (sameWeight + crossWeight));
+    const shift = (same: number[], cross: number[]) =>
+      (sum(same.map((x, i) => x * sameVenueWeights[i])) / sameWeight -
+       sum(cross.map((x, i) => x * crossVenueWeights[i])) / crossWeight) * shiftFraction;
+    const venueShiftMargin = shift(sameVenueMargins, crossVenueMargins);
+    const venueShiftTotal = shift(sameVenueTotals, crossVenueTotals);
     marginBs = {
       mean: overallMargin.mean + venueShiftMargin,
       ciLow: overallMargin.ciLow + venueShiftMargin,

@@ -15,7 +15,7 @@
 // Idempotent — re-running upserts. Called from the daily scheduler
 // tick and from a one-shot backfill.
 
-import type { PrismaClient } from "@prisma/client";
+import { Prisma, type PrismaClient } from "@prisma/client";
 
 // Venues with notable altitude. Visiting teams' shooting and aerobic
 // stats slump at altitude — well-documented league effect (~2-4%
@@ -160,16 +160,16 @@ export function countGamesInLastDays(
   tonight: Date,
   windowDays: number,
 ): number {
-  const ms = tonight.getTime();
-  const cutoff = ms - windowDays * 86_400_000;
-  let count = 0;
-  for (const d of gameDates) {
-    const t = d.getTime();
-    if (t > ms) continue; // future games (defensive — caller usually filters)
-    if (t < cutoff) continue;
-    count++;
+  // "Three in four" uses tonight and the preceding three NBA calendar
+  // dates. A rolling 96-hour window can reach into a fifth date, even
+  // without a DST change. A replay may already include tonight's tip.
+  const seen = new Set<number>();
+  for (const date of gameDates) {
+    const ms = date.getTime();
+    if (!Number.isFinite(ms) || date > tonight || seen.has(ms)) continue;
+    if (calendarDaysDiffAt("America/New_York", date, tonight) < windowDays) seen.add(ms);
   }
-  return count;
+  return seen.size;
 }
 
 // Compute schedule context for a single team across a sequence of
@@ -251,69 +251,58 @@ export interface RecomputeScheduleContextResult {
   rowsWritten: number;
 }
 
-// Walk every team's full game sequence and persist
-// `TeamScheduleContext` rows. Idempotent — re-running just upserts
-// with refreshed values (e.g. when a postponed game changes the
-// rest/road-trip counts). Cheap: one query per team, ~30 teams ×
-// ~80-100 games = 3000ish rows.
+// Read the ordered schedule once, then compute both sides in memory.
+// Batch the writes without returning every row to the worker.
 export async function recomputeTeamScheduleContext(
   prisma: PrismaClient,
   options: { sinceDate?: Date } = {},
 ): Promise<RecomputeScheduleContextResult> {
   const sinceDate = options.sinceDate ?? new Date(Date.now() - 365 * 86_400_000);
-  const teams = await prisma.team.findMany({
-    select: { id: true, abbreviation: true },
-  });
-  let rowsWritten = 0;
-  for (const team of teams) {
-    // All games this team has appeared in, date-ordered.
-    const games = await prisma.game.findMany({
-      where: {
-        OR: [{ homeTeamId: team.id }, { awayTeamId: team.id }],
-        date: { gte: sinceDate },
-      },
-      select: {
-        id: true,
-        date: true,
-        homeTeam: { select: { abbreviation: true } },
-        awayTeam: { select: { abbreviation: true } },
-      },
+  const [teams, games] = await Promise.all([
+    prisma.team.findMany({ select: { id: true, abbreviation: true } }),
+    prisma.game.findMany({
+      where: { date: { gte: sinceDate } },
+      select: { id: true, date: true, homeTeamId: true, awayTeamId: true },
       orderBy: { date: "asc" },
-    });
-    if (games.length === 0) continue;
-    const seq = computeTeamScheduleSequence(
-      team.id,
-      team.abbreviation,
-      games.map((g) => ({
-        gameId: g.id,
-        date: g.date,
-        homeTeamAbbr: g.homeTeam.abbreviation,
-        awayTeamAbbr: g.awayTeam.abbreviation,
-      })),
-    );
-    // Upsert in chunks. Each (gameId, teamId) is unique.
-    const CHUNK = 100;
-    for (let i = 0; i < seq.length; i += CHUNK) {
-      const chunk = seq.slice(i, i + CHUNK);
-      await Promise.all(
-        chunk.map((row) =>
-          prisma.teamScheduleContext.upsert({
-            where: { gameId_teamId: { gameId: row.gameId, teamId: row.teamId } },
-            create: row,
-            update: {
-              daysOfRest: row.daysOfRest,
-              roadTripLeg: row.roadTripLeg,
-              homeStreakLength: row.homeStreakLength,
-              tzShiftFromPrev: row.tzShiftFromPrev,
-              altitudeFlag: row.altitudeFlag,
-              isDayGame: row.isDayGame,
-              computedAt: new Date(),
-            },
-          }),
-        ),
-      );
-      rowsWritten += chunk.length;
+    }),
+  ]);
+  const abbreviations = new Map(teams.map(t => [t.id, t.abbreviation]));
+  const byTeam = new Map<string, Parameters<typeof computeTeamScheduleSequence>[2]>();
+  for (const game of games) {
+    const homeTeamAbbr = abbreviations.get(game.homeTeamId);
+    const awayTeamAbbr = abbreviations.get(game.awayTeamId);
+    if (!homeTeamAbbr || !awayTeamAbbr) continue;
+    const row = { gameId: game.id, date: game.date, homeTeamAbbr, awayTeamAbbr };
+    for (const teamId of new Set([game.homeTeamId, game.awayTeamId])) {
+      const sequence = byTeam.get(teamId) ?? [];
+      sequence.push(row);
+      byTeam.set(teamId, sequence);
     }
+  }
+  const rows = teams.flatMap(t =>
+    computeTeamScheduleSequence(t.id, t.abbreviation, byTeam.get(t.id) ?? []),
+  );
+  let rowsWritten = 0;
+  const chunkSize = 250;
+  for (let i = 0; i < rows.length; i += chunkSize) {
+    const values = rows.slice(i, i + chunkSize).map(r => Prisma.sql`(
+      ${r.gameId}, ${r.teamId}, ${r.daysOfRest}, ${r.roadTripLeg}, ${r.homeStreakLength},
+      ${r.tzShiftFromPrev}, ${r.altitudeFlag}, ${r.isDayGame}
+    )`);
+    rowsWritten += await prisma.$executeRaw`
+      INSERT INTO team_schedule_context
+        (game_id, team_id, days_of_rest, road_trip_leg, home_streak_length,
+         tz_shift_from_prev, altitude_flag, is_day_game)
+      VALUES ${Prisma.join(values)}
+      ON CONFLICT (game_id, team_id) DO UPDATE SET
+        days_of_rest = EXCLUDED.days_of_rest,
+        road_trip_leg = EXCLUDED.road_trip_leg,
+        home_streak_length = EXCLUDED.home_streak_length,
+        tz_shift_from_prev = EXCLUDED.tz_shift_from_prev,
+        altitude_flag = EXCLUDED.altitude_flag,
+        is_day_game = EXCLUDED.is_day_game,
+        computed_at = CURRENT_TIMESTAMP
+    `;
   }
   return { teamsProcessed: teams.length, rowsWritten };
 }

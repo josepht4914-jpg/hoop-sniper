@@ -1,3 +1,4 @@
+import { priorFinals } from "./scoreEligibility";
 // Scenario-matching baseline: instead of layering factors on top of a
 // "general recent average" projection, find this shooter's HISTORICAL
 // games whose conditions most closely match tonight's matchup —
@@ -116,8 +117,9 @@ export async function loadScenarioBaseline(
   // No anchor — without a defender or any OUT teammate to match on,
   // there's nothing to scenario-match. Caller should use the recent
   // baseline as-is.
+  outTeammateIds = [...new Set(outTeammateIds)].filter(id => id !== shooterId);
   if (!primaryDefenderId && outTeammateIds.length === 0) return null;
-
+  const observedBefore = new Date(Math.min(+asOf, Date.now()));
   const cutoff = new Date(asOf.getTime() - lookbackDays * 86_400_000);
 
   // Pull every game where the shooter played AND the game is finished.
@@ -129,7 +131,8 @@ export async function loadScenarioBaseline(
   const shooterLogs = await prisma.playerGameLog.findMany({
     where: {
       playerId: shooterId,
-      game: { homeScore: { not: null }, date: { gte: cutoff, lt: asOf } },
+      minutes: { gt: 0 },
+      game: { ...priorFinals(observedBefore), date: { gte: cutoff, lt: observedBefore } },
     },
     select: {
       gameId: true,
@@ -166,72 +169,41 @@ export async function loadScenarioBaseline(
     for (const m of matchups) defenderGameIds.add(m.gameId);
   }
 
-  // Teammate presence: for each OUT-teammate we want to know which
-  // games they DID play (so we can negate to find "they were OUT"
-  // games). Single in-clause query.
-  const teammatePresence = new Map<string, Set<string>>(); // teammateId → set of gameIds played
-  // Cross-roster fix (May 2026 review): the prior implementation
-  // counted a teammate as OUT whenever they had no PlayerGameLog row
-  // for that historical game. But missing-from-game-log can ALSO mean
-  // "wasn't on the team yet" (traded mid-season, signed after the
-  // game was played, two-way callup not yet promoted). Counting those
-  // as "OUT" inflated `matchedOuts`, pushing thin scenarios into
-  // higher match tiers than they deserve. Build a per-teammate
-  // active-roster window from any game-log activity within ±20 days
-  // of the historical game date — if a teammate had ZERO games
-  // anywhere in that window, treat them as "not on team" and don't
-  // count as OUT or PRESENT for scenario-matching purposes.
-  const teammateActiveWindows = new Map<string, Set<number>>(); // teammateId → set of "day buckets" (date as YYYYMMDD int) where they played any game
-  if (outTeammateIds.length > 0) {
-    // First pull only games in our scenario window for the OUT-tally.
-    const logs = await prisma.playerGameLog.findMany({
+  // The roster proxy needs at most 20 days of padding around eligible
+  // games. One bounded query supplies both activity evidence and attendance.
+  // A teammate may have a DNP row, and an event after the pregame cutoff
+  // may never establish attendance or a roster assignment retroactively.
+  const rosterWindow = 20 * 86_400_000;
+  const teamId = shooterLogs[0].player.teamId;
+  const played = new Map<string, Set<string>>();
+  const active = new Map<string, number[]>();
+  if (outTeammateIds.length && teamId) {
+    const teammates = await prisma.playerGameLog.findMany({
       where: {
         playerId: { in: outTeammateIds },
-        gameId: { in: gameIds },
+        minutes: { gt: 0 },
+        game: {
+          ...priorFinals(observedBefore),
+          date: { gte: new Date(+cutoff - rosterWindow), lt: observedBefore },
+          OR: [{ homeTeamId: teamId }, { awayTeamId: teamId }],
+        },
       },
-      select: { playerId: true, gameId: true },
+      select: {
+        playerId: true, gameId: true, minutes: true,
+        game: { select: { date: true, homeTeamId: true, awayTeamId: true } },
+      },
     });
-    for (const id of outTeammateIds) teammatePresence.set(id, new Set());
-    for (const l of logs) teammatePresence.get(l.playerId)?.add(l.gameId);
-
-    // Second pull: ALL of each OUT-teammate's games (any team) so we
-    // can detect roster activity windows. The cost is one extra
-    // findMany; results are typically <500 rows total because we're
-    // only fetching for a handful of OUT teammates.
-    const allTeammateLogs = await prisma.playerGameLog.findMany({
-      where: { playerId: { in: outTeammateIds } },
-      select: { playerId: true, game: { select: { date: true } } },
-    });
-    for (const id of outTeammateIds) teammateActiveWindows.set(id, new Set());
-    for (const l of allTeammateLogs) {
-      if (!l.game?.date) continue;
-      const dayBucket =
-        l.game.date.getUTCFullYear() * 10000 +
-        (l.game.date.getUTCMonth() + 1) * 100 +
-        l.game.date.getUTCDate();
-      teammateActiveWindows.get(l.playerId)?.add(dayBucket);
+    for (const id of outTeammateIds) {
+      played.set(id, new Set());
+      active.set(id, []);
+    }
+    for (const t of teammates) {
+      if (!(t.minutes > 0) || !(t.game.date < observedBefore) ||
+          (t.game.homeTeamId !== teamId && t.game.awayTeamId !== teamId)) continue;
+      played.get(t.playerId)?.add(t.gameId);
+      active.get(t.playerId)?.push(+t.game.date);
     }
   }
-  // Helper: was this teammate active in NBA games within ±20 days of
-  // the given date? If so, missing-from-game-log on that exact date
-  // genuinely means OUT. If not, they probably weren't on the team
-  // yet.
-  const ROSTER_WINDOW_DAYS = 20;
-  const wasOnRosterNear = (teammateId: string, gameDate: Date): boolean => {
-    const buckets = teammateActiveWindows.get(teammateId);
-    if (!buckets || buckets.size === 0) return false;
-    const targetMs = gameDate.getTime();
-    for (const bucket of buckets) {
-      const yyyy = Math.floor(bucket / 10000);
-      const mm = Math.floor((bucket % 10000) / 100) - 1;
-      const dd = bucket % 100;
-      const bucketMs = Date.UTC(yyyy, mm, dd);
-      if (Math.abs(bucketMs - targetMs) <= ROSTER_WINDOW_DAYS * 86_400_000) {
-        return true;
-      }
-    }
-    return false;
-  };
 
   // Score each game.
   type Scored = {
@@ -267,8 +239,9 @@ export async function loadScenarioBaseline(
       // If teammate WASN'T on the roster around this game date, skip:
       // we can't tell whether they were "OUT" or "not on team yet."
       // Conservative: don't count either way.
-      if (!wasOnRosterNear(outId, date)) continue;
-      if (!teammatePresence.get(outId)?.has(log.gameId)) matchedOuts++;
+      if (!teamId || (log.game.homeTeamId !== teamId && log.game.awayTeamId !== teamId)) continue;
+      if (!active.get(outId)?.some(t => t <= +date && +date - t <= rosterWindow)) continue;
+      if (!played.get(outId)?.has(log.gameId)) matchedOuts++;
     }
     scored.push({
       gameId: log.gameId,

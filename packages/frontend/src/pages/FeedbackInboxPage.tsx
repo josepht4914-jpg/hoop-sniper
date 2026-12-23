@@ -8,7 +8,9 @@
 //   Resolved  — already-handled items
 //   All       — everything
 
-import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+import { useIsAdmin } from "../hooks/useIsAdmin";
+import { useEffect, useRef, useState } from "react";
 import { apiTimeout, getAdminToken } from "../api";
 import { DocumentHead } from "../components/DocumentHead";
 
@@ -37,13 +39,30 @@ const CATEGORY_META: Record<string, { label: string; color: string }> = {
 };
 
 export function FeedbackInboxPage() {
+  if (!useIsAdmin()) {
+    return (
+      <div className="fbinbox">
+        <DocumentHead title="Feedback Inbox" description="Operator access required." canonical="/feedback" />
+        <h1 className="lfg-page-title">Feedback Inbox</h1>
+        <p>Operator access is required to view submissions.</p>
+        <Link to="/admin" className="lfg-btn">Open operator console</Link>
+      </div>
+    );
+  }
+  return <OperatorInbox />;
+}
+
+function OperatorInbox() {
+  const revision = useRef(0);
   const [rows, setRows] = useState<FeedbackRow[]>([]);
   const [filter, setFilter] = useState<Filter>("open");
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
 
   async function load() {
+    const current = ++revision.current;
     setLoading(true);
+    setRows([]);
     setErr(null);
     try {
       const res = await fetch(
@@ -56,20 +75,29 @@ export function FeedbackInboxPage() {
         throw new Error(body.error ?? `HTTP ${res.status}`);
       }
       const data = await res.json();
-      setRows(data.data);
+      if (!Array.isArray(data?.data) || !data.data.every((row: FeedbackRow) =>
+        !!row && typeof row.id === "string" && typeof row.message === "string" &&
+        typeof row.category === "string" && typeof row.createdAt === "string" && Number.isFinite(Date.parse(row.createdAt)) &&
+        [row.email, row.resolvedNote, row.pageUrl].every(v => v == null || typeof v === "string") &&
+        (row.rating == null || (Number.isInteger(row.rating) && row.rating >= 1 && row.rating <= 5)))) {
+        throw new Error("Inbox temporarily unavailable.");
+      }
+      if (current === revision.current) setRows(data.data);
     } catch (caughtErr) {
-      setErr((caughtErr as Error).message);
+      if (current === revision.current) setErr((caughtErr as Error).message);
     } finally {
-      setLoading(false);
+      if (current === revision.current) setLoading(false);
     }
   }
 
   useEffect(() => {
-    load();
+    void load();
+    return () => { ++revision.current; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filter]);
 
   async function resolve(id: string) {
+    const originalRevision = revision.current;
     const note = window.prompt("Disposition note (optional):");
     if (note === null) return; // user cancelled
     try {
@@ -86,7 +114,7 @@ export function FeedbackInboxPage() {
         },
       );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      await load();
+      if (originalRevision === revision.current) await load();
     } catch (caughtErr) {
       // eslint-disable-next-line no-alert
       alert(`Failed to resolve: ${(caughtErr as Error).message}`);
@@ -139,11 +167,11 @@ export function FeedbackInboxPage() {
             {f === "open" ? "Open" : f === "resolved" ? "Resolved" : "All"}
           </button>
         ))}
-        <span className="fbinbox-counts">
+        {!err && !loading && <span className="fbinbox-counts">
           {counts.total} total
           {counts.bug > 0 ? ` · ${counts.bug} 🐛` : ""}
           {counts.idea > 0 ? ` · ${counts.idea} 💡` : ""}
-        </span>
+        </span>}
       </div>
 
       {err ? (
@@ -152,7 +180,7 @@ export function FeedbackInboxPage() {
         </div>
       ) : null}
 
-      {loading ? (
+      {err ? null : loading ? (
         <div className="fbinbox-skel">Loading…</div>
       ) : rows.length === 0 ? (
         <div className="lfg-empty">
@@ -229,7 +257,7 @@ function FeedbackCard({
         ) : (
           <span className="fbinbox-meta fbinbox-meta-anon">anonymous</span>
         )}
-        {row.pageUrl ? (
+        {row.pageUrl && /^https?:\/\//i.test(row.pageUrl) ? (
           <a
             href={row.pageUrl}
             target="_blank"

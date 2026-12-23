@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "test:headless": "node tests/features-smoke.mjs && node tests/board-smoke.mjs && node tests/nba-recovery-smoke.mjs"
+    "test:headless": "node tests/features-smoke.mjs && node tests/board-smoke.mjs && node tests/outage-recovery-smoke.mjs && node tests/nba-recovery-smoke.mjs"
   },
   "dependencies": {
     "@sentry/react": "^8.45.0",

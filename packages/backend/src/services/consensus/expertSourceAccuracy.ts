@@ -42,7 +42,8 @@ function gradePick(
   line: number | null,
   actual: number,
 ): boolean | null {
-  if (!side || line == null) return null;
+  if (!side || line == null || !Number.isFinite(line) || line <= 0 ||
+      !Number.isFinite(actual) || actual === line) return null;
   if (side === "over") return actual > line;
   if (side === "under") return actual < line;
   return null;
@@ -77,6 +78,7 @@ export async function reconcileExpertPicks(
       stat: true,
       side: true,
       line: true,
+      fetchedAt: true,
     },
   });
   if (unreconciled.length === 0) return result;
@@ -90,18 +92,19 @@ export async function reconcileExpertPicks(
   for (const [gameId, picks] of byGame) {
     const game = await prisma.game.findUnique({
       where: { id: gameId },
-      select: { id: true, homeScore: true, awayScore: true },
+      select: { id: true, date: true, homeScore: true, awayScore: true },
     });
-    if (!game || game.homeScore == null || game.awayScore == null) {
+    if (!game || !(+game.date < Date.now()) || !game.homeScore || !game.awayScore ||
+        game.homeScore < 0 || game.awayScore < 0 || game.homeScore === game.awayScore) {
       result.pendingNoFinal += picks.length;
       continue;
     }
     // Pull every player log for this game in one shot.
-    const playerIds = picks.map((p) => p.playerId).filter((p): p is string => p != null);
     const logs = await prisma.playerGameLog.findMany({
-      where: { gameId, playerId: { in: playerIds } },
+      where: { gameId },
       select: {
         playerId: true,
+        minutes: true,
         points: true,
         rebounds: true,
         assists: true,
@@ -112,27 +115,15 @@ export async function reconcileExpertPicks(
     for (const p of picks) {
       if (!p.playerId) continue;
       const log = logByPlayer.get(p.playerId);
-      if (!log) {
-        // Game finished but no log row → DNP. Stamp reconciled with
-        // actualValue=null so we don't keep retrying, but no hit
-        // verdict (counts toward ungradable, not toward accuracy).
-        try {
-          await prisma.expertPick.update({
-            where: { id: p.id },
-            data: { reconciledAt: new Date(), actualValue: null, hit: null },
-          });
-          result.ungradable++;
-        } catch (e) {
-          result.errors.push(`${p.id}: ${(e as Error).message}`);
-        }
+      // No box score yet is not evidence of a DNP. Give late individual
+      // player rows the same four-hour grace period as the prop grader.
+      if (!log && (!logs.length || Date.now() - +game.date < 4 * 3_600_000)) {
+        result.pendingNoFinal++;
         continue;
       }
-      const actual = statValueFromLog(log, p.stat);
-      if (actual == null) {
-        result.ungradable++;
-        continue;
-      }
-      const hit = gradePick(p.side, p.line, actual);
+      const actual = log && log.minutes > 0 && p.fetchedAt < game.date
+        ? statValueFromLog(log, p.stat) : null;
+      const hit = actual == null ? null : gradePick(p.side, p.line, actual);
       try {
         await prisma.expertPick.update({
           where: { id: p.id },
@@ -149,6 +140,7 @@ export async function reconcileExpertPicks(
       }
     }
   }
+  if (result.reconciled) weightsMemo.delete(prisma);
   return result;
 }
 
@@ -186,18 +178,21 @@ const WEIGHT_MAX = 1.5;
 
 export async function getSourceAccuracy(
   prisma: PrismaClient,
+  asOf = new Date(),
 ): Promise<SourceAccuracy[]> {
-  // groupBy instead of loading every graded row — this runs on every
-  // Best Bets request and the graded-pick table grows without bound,
-  // so the row-per-pick scan got slower every day. Grouping on
-  // (source, hit) returns at most two rows per source and the counts
-  // are all the shrinkage math needs. `hit != null` implies the row
-  // was reconciled, so the old reconciledAt filter is redundant.
-  const rows = await prisma.expertPick.groupBy({
-    by: ["source", "hit"],
-    where: { hit: { not: null } },
-    _count: true,
-  });
+  // Filter legacy pushes and DNPs as well as late picks. Keep the aggregate
+  // in SQL so each request only transfers two rows at most per source.
+  const rows = await prisma.$queryRaw<Array<{ source: string; hit: boolean; _count: number }>>`
+    SELECT e.source, e.hit, CAST(COUNT(*) AS INTEGER) AS "_count"
+    FROM expert_picks e
+    JOIN games g ON g.id = e.game_id
+    JOIN player_game_logs l ON l.game_id = e.game_id AND l.player_id = e.player_id
+    WHERE e.hit IS NOT NULL AND e.actual_value <> e.line AND e.line > 0
+      AND e.side IN ('over', 'under') AND l.minutes > 0
+      AND g.home_score > 0 AND g.away_score > 0 AND g.home_score <> g.away_score
+      AND e.fetched_at < g.date AND g.date <= e.reconciled_at AND e.reconciled_at < ${asOf}
+    GROUP BY e.source, e.hit
+  `;
   const agg = new Map<string, { picks: number; hits: number }>();
   for (const r of rows) {
     const cur = agg.get(r.source) ?? { picks: 0, hits: 0 };
@@ -232,18 +227,19 @@ export async function getSourceAccuracy(
 // keeps the hot Best Bets path from re-running the aggregation on
 // every request while staying fresher than the reconcile cadence.
 const WEIGHTS_MEMO_TTL_MS = 5 * 60 * 1000;
-let weightsMemo: { weights: Record<string, number>; fetchedAt: number } | null = null;
+const weightsMemo = new WeakMap<PrismaClient, { weights: Record<string, number>; asOf: number }>();
 
 export async function getSourceWeights(
   prisma: PrismaClient,
+  asOf = new Date(),
 ): Promise<Record<string, number>> {
-  const now = Date.now();
-  if (weightsMemo && now - weightsMemo.fetchedAt < WEIGHTS_MEMO_TTL_MS) {
-    return weightsMemo.weights;
+  const cached = weightsMemo.get(prisma);
+  if (cached && +asOf >= cached.asOf && +asOf - cached.asOf < WEIGHTS_MEMO_TTL_MS) {
+    return cached.weights;
   }
-  const acc = await getSourceAccuracy(prisma);
+  const acc = await getSourceAccuracy(prisma, asOf);
   const out: Record<string, number> = {};
   for (const a of acc) out[a.source] = a.weight;
-  weightsMemo = { weights: out, fetchedAt: now };
+  weightsMemo.set(prisma, { weights: out, asOf: +asOf });
   return out;
 }

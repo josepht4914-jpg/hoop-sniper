@@ -12,6 +12,7 @@ dotenv.config({ override: true });
 import prisma from "./db";
 import { buildServer } from "./server";
 import { startScheduler } from "./services/scheduler";
+import { DatabaseAvailability } from "./services/observability/databaseAvailability";
 
 const PORT = parseInt(process.env.PORT ?? "3001", 10);
 const HOST = process.env.HOST ?? "0.0.0.0";
@@ -43,7 +44,8 @@ function validateProductionEnv(): void {
 
 async function main() {
   validateProductionEnv();
-  const server = buildServer();
+  const database = new DatabaseAvailability(prisma);
+  const server = buildServer(database);
 
   try {
     await server.listen({ port: PORT, host: HOST });
@@ -53,7 +55,7 @@ async function main() {
       const scheduler = startScheduler(prisma, {
         info: (...args) => server.log.info(args),
         error: (...args) => server.log.error(args),
-      });
+      }, database);
       const shutdown = () => {
         scheduler.cancel();
         server.close().then(() => process.exit(0));

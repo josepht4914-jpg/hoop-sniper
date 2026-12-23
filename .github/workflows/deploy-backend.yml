@@ -55,6 +55,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
 
       - uses: actions/setup-node@v4
         with:
@@ -73,23 +75,23 @@ jobs:
         working-directory: packages/backend
         run: npx tsc
 
-      # ── Sync DB schema to match the deployed code ───────────────────
-      # `prisma db push` applies the current schema.prisma against the
-      # prod DB — creating new tables, adding new optional columns,
-      # etc. Idempotent + non-destructive: we deliberately DO NOT pass
-      # --accept-data-loss, so any operation that would drop a column
-      # fails the deploy. New tables (SocialPost, RedditDraft) and new
-      # optional columns are purely additive and push cleanly.
-      #
-      # Gated on the DATABASE_URL secret being set. If you haven't
-      # added it yet:
-      #   GitHub → Settings → Secrets and variables → Actions → New
-      #   secret. Name = DATABASE_URL, value = your prod Postgres
-      #   connection string (same one set as DATABASE_URL on Azure
-      #   App Service Configuration). Until you add it, this step
-      #   warns and skips — every deploy after that, schema stays
-      #   in sync automatically.
+      # Skip schema synchronization only when the actual push boundary
+      # is available and identical. Manual and uncertain ranges still sync.
+      - name: Determine whether the schema changed
+        id: schema
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          changed=true
+          if [[ "$GITHUB_EVENT_NAME" == push && "$BEFORE" =~ ^[a-f0-9]{40}$ ]] &&
+             git cat-file -e "$BEFORE^{commit}" 2>/dev/null &&
+             git diff --quiet "$BEFORE" "$GITHUB_SHA" -- packages/backend/prisma/schema.prisma; then
+            changed=false
+          fi
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+
       - name: Sync schema to prod DB
+        if: steps.schema.outputs.changed != 'false'
         working-directory: packages/backend
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
@@ -108,6 +110,7 @@ jobs:
         run: |
           mkdir -p _staging
           cp -r packages/backend/dist _staging/dist
+          printf '%s\n' "$GITHUB_SHA" > _staging/dist/revision.txt
           cp -r packages/backend/prisma _staging/prisma
           cp packages/backend/package.json _staging/package.json
           cp package-lock.json _staging/package-lock.json
@@ -271,6 +274,20 @@ jobs:
           zip -rq ../backend-deploy.zip .
           ls -lh ../backend-deploy.zip
 
+      # Identify only a confirmed, pre-existing database outage. Never
+      # print a raw response from the previous version of the service.
+      - name: Record pre-deploy readiness
+        id: previous
+        if: steps.schema.outputs.changed == 'false'
+        env:
+          APP: ${{ vars.AZURE_WEBAPP_NAME }}
+        run: |
+          body="$RUNNER_TEMP/health-before.json"
+          code=$(curl --silent --max-time 15 -o "$body" -w '%{http_code}' "https://${APP}.azurewebsites.net/api/health" || true)
+          if [[ "$code" == 503 ]] && jq -e '.status == "degraded" and .db == "error"' "$body" >/dev/null 2>&1; then
+            echo "db_down=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Deploy to Azure App Service
         uses: azure/webapps-deploy@v3
         with:
@@ -278,25 +295,31 @@ jobs:
           publish-profile: ${{ secrets.AZURE_WEBAPP_PUBLISH_PROFILE }}
           package: backend-deploy.zip
 
-      # ── Post-deploy health check ───────────────────────────────────
-      # If health stays red 90s after Azure says "deployed", fail the
-      # job loudly so we know to roll back. Without this a bad deploy
-      # silently marks the workflow green even though /api/health is
-      # 500'ing.
-      - name: Health check
+      # Prove the exact revision is serving. Check database readiness
+      # independently and flag any regression or unexpected response.
+      - name: Verify deployed revision and database readiness
+        env:
+          APP: ${{ vars.AZURE_WEBAPP_NAME }}
+          DB_WAS_DOWN: ${{ steps.previous.outputs.db_down }}
         run: |
-          URL="https://${{ vars.AZURE_WEBAPP_NAME }}.azurewebsites.net/api/health"
-          echo "Probing $URL"
-          for i in 1 2 3 4 5 6 7 8 9 10; do
-            sleep 10
-            code=$(curl -s -o /tmp/resp.txt -w '%{http_code}' "$URL" || echo "000")
-            echo "  attempt $i: HTTP $code"
-            if [ "$code" = "200" ]; then
-              echo "✓ healthy"
-              cat /tmp/resp.txt
-              exit 0
+          base="https://${APP}.azurewebsites.net/api"
+          body="$RUNNER_TEMP/health-after.json"
+          for i in {1..10}; do
+            code=$(curl --silent --max-time 8 -o "$body" -w '%{http_code}' "$base/live" || true)
+            if [[ "$code" == 200 ]] && jq -e --arg sha "$GITHUB_SHA" '.status == "ok" and .revision == $sha' "$body" >/dev/null 2>&1; then
+              code=$(curl --silent --max-time 8 -o "$body" -w '%{http_code}' "$base/health" || true)
+              if [[ "$code" == 200 ]] && jq -e '.status == "ok" and .db == "ok"' "$body" >/dev/null 2>&1; then
+                echo "Verified $GITHUB_SHA and database readiness."
+                exit 0
+              fi
+              if [[ "$DB_WAS_DOWN" == true && "$code" == 503 ]] && jq -e '.status == "degraded" and .db == "error"' "$body" >/dev/null 2>&1; then
+                echo "::warning::Verified $GITHUB_SHA. The pre-existing database outage continues. Database-backed features remain unavailable."
+                echo "Database readiness is still degraded (HTTP 503)." >> "$GITHUB_STEP_SUMMARY"
+                exit 0
+              fi
             fi
+            echo "Verification pending (attempt $i, HTTP $code)."
+            sleep 10
           done
-          echo "✗ /api/health did not return 200 within 100s"
-          cat /tmp/resp.txt || true
+          echo "::error::Could not verify the new revision and required readiness."
           exit 1

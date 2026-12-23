@@ -70,10 +70,10 @@ interface ResultRow {
     ats: null | {
       book: string;
       homeSpread: number;
-      pickTeam: string;
-      pickLine: number;
+      pickTeam: string | null;
+      pickLine: number | null;
       edgePoints: number;
-      result: "won" | "lost" | "push";
+      result: "won" | "lost" | "push" | "no_pick";
     };
   };
   moneyline: null | {
@@ -414,8 +414,7 @@ export function AdminPage() {
 function SummaryStrip({ rows }: { rows: ResultRow[] }) {
   let totalWon = 0,
     totalLost = 0,
-    totalPush = 0,
-    totalNoPick = 0;
+    totalPush = 0;
   let mlWon = 0,
     mlLost = 0;
   let marginErrSum = 0;
@@ -424,7 +423,8 @@ function SummaryStrip({ rows }: { rows: ResultRow[] }) {
     atsLost = 0,
     atsPush = 0;
   let propsHit = 0,
-    propsMissed = 0;
+    propsMissed = 0,
+    propsPush = 0;
   // Per-tier prop tally so we can show "STRONG 12-3 (80%)" etc.
   const strongProps = { won: 0, lost: 0 };
   const modProps = { won: 0, lost: 0 };
@@ -434,7 +434,6 @@ function SummaryStrip({ rows }: { rows: ResultRow[] }) {
       if (r.total.result === "won") totalWon++;
       else if (r.total.result === "lost") totalLost++;
       else if (r.total.result === "push") totalPush++;
-      else totalNoPick++;
     }
     if (r.moneyline) {
       if (r.moneyline.result === "won") mlWon++;
@@ -446,7 +445,7 @@ function SummaryStrip({ rows }: { rows: ResultRow[] }) {
       if (r.spread.ats) {
         if (r.spread.ats.result === "won") atsWon++;
         else if (r.spread.ats.result === "lost") atsLost++;
-        else atsPush++;
+        else if (r.spread.ats.result === "push") atsPush++;
       }
     }
     for (const p of r.players) {
@@ -459,6 +458,7 @@ function SummaryStrip({ rows }: { rows: ResultRow[] }) {
       if (p.gradedAgainstBaseline && p.gradedAgainstBaseline.lineSource === "book") {
         if (p.gradedAgainstBaseline.result === "won") propsHit++;
         else if (p.gradedAgainstBaseline.result === "lost") propsMissed++;
+        else if (p.gradedAgainstBaseline.result === "push") propsPush++;
         const tier = p.gradedAgainstBaseline.strength;
         const slot = (
           tier === "strong" ? strongProps : tier === "moderate" ? modProps : leanProps
@@ -470,18 +470,18 @@ function SummaryStrip({ rows }: { rows: ResultRow[] }) {
   }
   if (rows.length === 0) return null;
   const marginMae = marginErrCount > 0 ? marginErrSum / marginErrCount : 0;
-  const hasAts = atsWon + atsLost + atsPush > 0;
+  const hasAts = rows.some(row => row.spread?.ats != null);
   return (
     <div
       style={{
         display: "grid",
-        gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+        gridTemplateColumns: "repeat(auto-fit, minmax(min(220px, 100%), 1fr))",
         gap: 12,
         marginBottom: 16,
       }}
     >
       <SummaryTile label="Moneyline" wins={mlWon} losses={mlLost} accent="var(--info)" />
-      <SummaryTile label="Total O/U" wins={totalWon} losses={totalLost} pushes={totalPush + totalNoPick} accent="var(--accent)" />
+      <SummaryTile label="Total O/U" wins={totalWon} losses={totalLost} pushes={totalPush} accent="var(--accent)" />
       {hasAts ? (
         <SummaryTile
           label="ATS (vs book)"
@@ -502,6 +502,7 @@ function SummaryStrip({ rows }: { rows: ResultRow[] }) {
         label="Player props"
         wins={propsHit}
         losses={propsMissed}
+        pushes={propsPush}
         accent="var(--success)"
         sublabel="vs live book lines"
         breakdown={[
@@ -562,7 +563,7 @@ function SummaryTile({
   sublabel?: string;
   breakdown?: { label: string; won: number; lost: number; color: string }[];
 }) {
-  const total = wins + losses + (pushes ?? 0);
+  const decided = wins + losses;
   const wp = wins + losses > 0 ? Math.round((wins / (wins + losses)) * 100) : 0;
   return (
     <div
@@ -607,7 +608,8 @@ function SummaryTile({
         {pushes ? `-${pushes}` : ""}
       </div>
       <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
-        {total > 0 ? `${wp}% · ${total} graded` : "no live-line picks graded yet"}
+        {decided > 0 ? `${wp}% · ${decided} decided` : "No decided picks"}
+        {pushes ? ` · ${pushes} ${pushes === 1 ? "push" : "pushes"}` : ""}
       </div>
       {breakdown && (
         <div
@@ -673,6 +675,9 @@ function GameCard({ row: r }: { row: ResultRow }) {
     timeZoneName: "short",
   });
   const homeWon = r.finalScore.home > r.finalScore.away;
+  const marginLabel = r.spread?.modelMargin
+    ? `${r.spread.favorite} by ${r.spread.modelMargin}`
+    : "Even";
   return (
     <div
       style={{
@@ -722,7 +727,7 @@ function GameCard({ row: r }: { row: ResultRow }) {
         <div
           style={{
             display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))",
+            gridTemplateColumns: "repeat(auto-fit, minmax(min(240px, 100%), 1fr))",
             gap: 12,
             marginBottom: 12,
           }}
@@ -749,14 +754,16 @@ function GameCard({ row: r }: { row: ResultRow }) {
           {r.spread && r.spread.ats ? (
             <PickTile
               label={`Spread / ATS · ${r.spread.ats.book}`}
-              pick={`${r.spread.ats.pickTeam} ${signedLine(r.spread.ats.pickLine)} · model: ${r.spread.favorite} by ${r.spread.modelMargin}`}
+              pick={r.spread.ats.pickLine != null && r.spread.ats.pickTeam
+                ? `${r.spread.ats.pickTeam} ${signedLine(r.spread.ats.pickLine)} · model ${marginLabel}`
+                : `Model ${marginLabel} (no lean)`}
               actualLabel={`Actual ${signedAbbr(r.spread.actualMargin, r.home.abbreviation, r.away.abbreviation)} · edge ${r.spread.ats.edgePoints} pts at pick time`}
               outcome={r.spread.ats.result}
             />
           ) : r.spread ? (
             <PickTile
               label="Margin (no line captured)"
-              pick={`Model: ${r.spread.favorite} by ${r.spread.modelMargin}`}
+              pick={`Model ${marginLabel}`}
               actualLabel={`Actual ${signedAbbr(r.spread.actualMargin, r.home.abbreviation, r.away.abbreviation)} · ${signed(r.spread.error)} model error`}
               outcome={accuracyToOutcome(r.spread.accuracy)}
               outcomeText={r.spread.accuracy.toUpperCase()}
@@ -772,7 +779,7 @@ function GameCard({ row: r }: { row: ResultRow }) {
         {r.players.length > 0 ? (
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
             {r.players.map((p) => (
-              <PlayerRow key={p.playerId} p={p} />
+              <PlayerRow key={`${p.playerId}:${p.stat}`} p={p} />
             ))}
           </div>
         ) : (
@@ -944,9 +951,9 @@ function PlayerRow({ p }: { p: PlayerResult }) {
   const statTint = statTints[p.stat] ?? statTints.points;
   return (
     <div
+      className="lfg-grade-row"
       style={{
         display: "grid",
-        gridTemplateColumns: "minmax(0, 1fr) 56px 60px 60px 110px 70px 180px",
         alignItems: "center",
         gap: 10,
         background: tierColor
@@ -1024,7 +1031,7 @@ function PlayerRow({ p }: { p: PlayerResult }) {
               fontWeight: 700,
               letterSpacing: 0.6,
             }}
-            title={`|actual - model| = ${Math.abs(error).toFixed(1)}; tier: tight ≤3, close ≤6, loose >6`}
+            title={`Absolute error ${Math.abs(error).toFixed(1)} ${p.statLabel}. Tight ≤${errCfg.tight}, close ≤${errCfg.close}, loose >${errCfg.close}.`}
           >
             {errorChip.label}
             <span style={{ opacity: 0.85, marginLeft: 5, fontWeight: 500 }}>
@@ -1047,7 +1054,7 @@ function PlayerRow({ p }: { p: PlayerResult }) {
               fontWeight: 800,
               letterSpacing: 0.7,
             }}
-            title={`Model deviated ${Math.abs(p.gradedAgainstBaseline.edge).toFixed(1)} pts from recent baseline (${p.gradedAgainstBaseline.line.toFixed(1)}). Tiers: STRONG ≥2 pts off baseline, MOD ≥1, LEAN <1.`}
+            title={`Model edge ${Math.abs(p.gradedAgainstBaseline.edge).toFixed(1)} ${p.statLabel} against the ${p.gradedAgainstBaseline.lineSource === "book" ? "captured line" : "baseline"} of ${p.gradedAgainstBaseline.line.toFixed(1)}. Strength thresholds vary by stat.`}
           >
             {strengthChip.label}
           </span>

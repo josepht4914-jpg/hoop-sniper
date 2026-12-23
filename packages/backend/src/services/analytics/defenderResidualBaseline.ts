@@ -42,14 +42,12 @@
 //    same filter applied at calibration ingest
 
 import type { PrismaClient } from "@prisma/client";
+import { effectHistory, eligibleEffectGame } from "./effectHistory";
 
-const LEAGUE_PACE = 99;
 const PAIR_MIN_SAMPLES = 30;
 const PER_GAME_CAP = 5;
 const MAX_COVERAGE_WEIGHT = 0.7;
-// Garbage-time and dust-matchup thresholds. Mirrored from
-// defenderEffects.ts so we don't apply neutralization using
-// the very rows we filter out at calibration time.
+// Baseline normalization keeps a separate, stricter minutes threshold.
 const MIN_MATCHUP_MINUTES = 4;
 const MIN_PARTIAL_POSSESSIONS = 3;
 const BLOWOUT_MARGIN = 20;
@@ -87,6 +85,7 @@ export async function loadNeutralizedPointsByGame(
   prisma: PrismaClient,
   playerId: string,
   games: InputGame[],
+  asOf: Date = new Date(),
 ): Promise<NeutralizationResult> {
   const empty: NeutralizationResult = {
     neutralizedByGame: new Map(),
@@ -105,6 +104,7 @@ export async function loadNeutralizedPointsByGame(
   const matchups = await prisma.playerDefenderMatchup.findMany({
     where: {
       gameId: { in: gameIds },
+      game: effectHistory(asOf),
       shooterId: playerId,
       partialPossessions: { gte: MIN_PARTIAL_POSSESSIONS },
       matchupMinutes: { gte: MIN_MATCHUP_MINUTES },
@@ -115,7 +115,7 @@ export async function loadNeutralizedPointsByGame(
       partialPossessions: true,
       matchupMinutes: true,
       game: {
-        select: { homeScore: true, awayScore: true },
+        select: { date: true, homeScore: true, awayScore: true },
       },
     },
   });
@@ -136,17 +136,10 @@ export async function loadNeutralizedPointsByGame(
   type DefRow = { defenderId: string; partialPossessions: number };
   const byGameRows = new Map<string, DefRow[]>();
   for (const m of matchups) {
-    const homeScore = m.game.homeScore ?? null;
-    const awayScore = m.game.awayScore ?? null;
-    const margin =
-      homeScore != null && awayScore != null
-        ? Math.abs(homeScore - awayScore)
-        : 0;
-    if (margin > BLOWOUT_MARGIN && m.matchupMinutes < BLOWOUT_MATCHUP_MIN) {
-      // Garbage-time matchup. Skip — same logic as calibration ingest
-      // so we don't neutralize using rows we don't even calibrate from.
-      continue;
-    }
+    if (!eligibleEffectGame(m.game, asOf)) continue;
+    const margin = Math.abs(m.game.homeScore! - m.game.awayScore!);
+    if ((margin > BLOWOUT_MARGIN && m.matchupMinutes < BLOWOUT_MATCHUP_MIN) ||
+        (margin > 25 && m.partialPossessions < 8)) continue;
     const arr = byGameRows.get(m.gameId) ?? [];
     arr.push({
       defenderId: m.defenderId,
@@ -155,14 +148,8 @@ export async function loadNeutralizedPointsByGame(
     byGameRows.set(m.gameId, arr);
   }
   // Sort each game's rows desc by PP and keep the top 2 for blending.
-  const dominantByGame = new Map<string, string>();
   const allDefenderIds = new Set<string>();
-  // Keep the per-game top-2 list available downstream so we can
-  // blend their deltas. Map<gameId, [{id, ppShare}, ...]>
-  const topDefendersByGame = new Map<
-    string,
-    Array<{ defenderId: string; share: number }>
-  >();
+  const topDefendersByGame = new Map<string, DefRow[]>();
   // Threshold for treating defender #2 as co-primary. If
   // top.pp / second.pp <= BLEND_RATIO, blend. Otherwise winner-
   // takes-all. 1.7× is empirical: in MIN-cross-match games the top-
@@ -175,24 +162,15 @@ export async function loadNeutralizedPointsByGame(
     const second = rows[1];
     if (!top) continue;
     allDefenderIds.add(top.defenderId);
-    // Always store the #1 dominant for transparency / labeling.
-    dominantByGame.set(gid, top.defenderId);
     if (
       second &&
       top.partialPossessions / second.partialPossessions <= BLEND_RATIO
     ) {
-      // Co-primary: blend by PP share.
-      const totalPP = top.partialPossessions + second.partialPossessions;
-      const topShare = top.partialPossessions / totalPP;
-      const secondShare = second.partialPossessions / totalPP;
-      topDefendersByGame.set(gid, [
-        { defenderId: top.defenderId, share: topShare },
-        { defenderId: second.defenderId, share: secondShare },
-      ]);
+      topDefendersByGame.set(gid, [top, second]);
       allDefenderIds.add(second.defenderId);
     } else {
       // Winner-takes-all.
-      topDefendersByGame.set(gid, [{ defenderId: top.defenderId, share: 1 }]);
+      topDefendersByGame.set(gid, [top]);
     }
   }
 
@@ -211,6 +189,7 @@ export async function loadNeutralizedPointsByGame(
       shooterId: playerId,
       defenderId: { in: [...allDefenderIds] },
       samples: { gte: PAIR_MIN_SAMPLES },
+      computedAt: { lte: asOf },
     },
     select: {
       defenderId: true,
@@ -229,60 +208,25 @@ export async function loadNeutralizedPointsByGame(
     });
   }
 
-  // 4. For each game, compute the neutralized points value:
-  //      personalPoss   = (game_minutes / 48) × LEAGUE_PACE × 0.9
-  //      blendedDelta   = Σ (defender_delta × defender_share)
-  //                       across the top 1-2 defenders for that game
-  //      deltaPg        = clamp(blendedDelta × personalPoss / 100,
-  //                              ±PER_GAME_CAP)
-  //      neutralized    = actual_points − deltaPg
-  //
-  //    Why subtract: shrunkPtsDelta is the per-100 swing the defender
-  //    produced (negative = suppressed). To "remove" that suppression
-  //    from the observed points, we subtract the per-game equivalent.
-  //    Result: what the player would have scored vs an average defender
-  //    that night.
-  //
-  //    The PP-share blend is the May 2026 fix for cross-matching
-  //    teams (e.g. MIN cross-matches McDaniels onto Murray for short
-  //    stints with DiVincenzo splitting the rest). Winner-take-all
-  //    by single-largest-PP misses those nuanced assignments — the
-  //    blend correctly weights both defenders' calibrated deltas.
+  // Apply each per-100 effect to its measured partial possessions.
+  // Extrapolating to all of the shooter's minutes credits a defender
+  // for possessions they never guarded. Unknown defenders add zero.
   const neutralizedByGame = new Map<string, number>();
   const adjustmentByGame = new Map<string, number>();
   const dominantNameByGame = new Map<string, string>();
   for (const g of games) {
     const tops = topDefendersByGame.get(g.gameId);
     if (!tops || tops.length === 0) continue;
-    // Compute share-weighted blended delta. Defenders without a
-    // calibrated effect are treated as "average" (delta=0) for that
-    // share — this prevents a single thin-data defender from getting
-    // 100% credit when their pair-effect isn't yet learned.
-    let blendedDelta = 0;
-    let totalCoveredShare = 0;
+    let deltaPgRaw = 0;
     let blendedName: string | null = null;
-    let topNameShare = 0;
     for (const t of tops) {
       const eff = deltaByDefender.get(t.defenderId);
-      if (!eff) continue;
-      // Dust-delta filter: defenders whose pair-effect on this
-      // shooter is below 0.4 per-100 contribute nothing — neither
-      // signal nor noise.
-      if (Math.abs(eff.delta) < 0.4) continue;
-      blendedDelta += eff.delta * t.share;
-      totalCoveredShare += t.share;
-      if (t.share > topNameShare) {
-        topNameShare = t.share;
-        blendedName = eff.name;
-      }
+      if (!eff || !Number.isFinite(eff.delta) || Math.abs(eff.delta) < 0.4) continue;
+      deltaPgRaw += eff.delta * t.partialPossessions / 100;
+      // Rows are sorted in descending order of observed coverage.
+      blendedName ??= eff.name;
     }
-    if (totalCoveredShare === 0 || !blendedName) continue;
-    // Renormalize the blended delta by total covered share — if only
-    // 1 of 2 top defenders had a calibrated effect, divide by that
-    // share so we don't dilute the signal we DO have.
-    blendedDelta = blendedDelta / totalCoveredShare;
-    const personalPoss = (g.minutes / 48) * LEAGUE_PACE * 0.9;
-    const deltaPgRaw = (blendedDelta * personalPoss) / 100;
+    if (!blendedName) continue;
     const deltaPg = Math.max(
       -PER_GAME_CAP,
       Math.min(PER_GAME_CAP, deltaPgRaw),

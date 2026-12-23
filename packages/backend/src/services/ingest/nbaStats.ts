@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import prisma from "../../db";
 
 /**
@@ -8,7 +9,7 @@ import prisma from "../../db";
  * and is updated shortly after each game final.
  *
  * Game statuses in the feed: 1 = scheduled, 2 = in-progress, 3 = final.
- * We only persist final games (status === 3) with both scores populated — those
+ * We only persist scores for final games (status === 3) — those
  * are the ones ELO / form / matchup engines actually consume.
  */
 
@@ -61,7 +62,7 @@ interface RawTeam {
   teamTricode: string;
   // NBA's CDN sometimes returns score as a string (contract drift seen
   // historically). Typed loosely + coerced at the upsert site via
-  // `coerceScore()` rather than `typeof === "number"` rejecting strings.
+  // `finalScore()` rather than `typeof === "number"` rejecting strings.
   score: number | string | null | undefined;
 }
 
@@ -118,6 +119,7 @@ export interface NbaIngestResult {
     nonNbaTeam: number;
     outOfDateRange: number;
     unresolvedTeam: number;
+    duplicateGame: number;
   };
   range: { from: string | null; to: string | null };
 }
@@ -140,6 +142,7 @@ export async function ingestNbaSchedule(
   // site flips it back to 200. May 2026 incident — scores stopped
   // ingesting for 24h until we caught the 403 on the manual force run.
   const res = await fetchImpl(SCHEDULE_URL, {
+    signal: AbortSignal.timeout(15_000),
     headers: {
       "User-Agent":
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -161,7 +164,8 @@ export async function ingestNbaSchedule(
 
   // Collect unique teams first.
   const teams = new Map<number, RawTeam>();
-  const games: RawGame[] = [];
+  const bestById = new Map<string, RawGame & { tip: Date; hasTip: boolean }>();
+  const conflicting = new Set<string>();
   const skip = {
     notYetPlayed: 0,
     noScores: 0,
@@ -169,39 +173,30 @@ export async function ingestNbaSchedule(
     nonNbaTeam: 0,
     outOfDateRange: 0,
     unresolvedTeam: 0,
+    duplicateGame: 0,
   };
   let earliest: string | null = null;
   let latest: string | null = null;
 
   for (const d of dates) {
     for (const g of d.games) {
-      const ts = new Date(g.gameDateEst).getTime();
-      if (!Number.isFinite(ts)) continue;
+      // Filter, sort and store the same instant. West-coast games often
+      // tip on the UTC date after gameDateEst's midnight placeholder.
+      const hasTip = !!g.gameDateTimeUTC && Number.isFinite(Date.parse(g.gameDateTimeUTC));
+      const tip = new Date(hasTip ? g.gameDateTimeUTC! : g.gameDateEst);
+      const ts = tip.getTime();
+      if (!Number.isFinite(ts)) {
+        skip.outOfDateRange++;
+        continue;
+      }
       if (ts < sinceMs || ts > untilMs) {
         skip.outOfDateRange++;
         continue;
       }
 
-      // A "played" game is one with both scores present + finite + > 0.
-      // NBA sometimes lags `gameStatus` → 3 for minutes after the final
-      // horn, so we trust the scores field rather than the flag alone.
-      //
-      // H5 (May 2026 audit): the prior implementation used
-      // `typeof score === "number" && score > 0`. If NBA's CDN ever
-      // returns scores as strings (contract drift — exactly the kind of
-      // thing this codepath needs to be robust against), `typeof`
-      // returned `"string"` and `hasScores` evaluated false, silently
-      // dropping the score on first ingest of a freshly-finished game.
-      // Coerce via Number() + Number.isFinite, accept >= 1 (a true
-      // final has both teams ≥ 50 anyway).
-      const homeScoreNum = coerceScore(g.homeTeam?.score);
-      const awayScoreNum = coerceScore(g.awayTeam?.score);
-      const hasScores =
-        homeScoreNum !== null &&
-        awayScoreNum !== null &&
-        homeScoreNum > 0 &&
-        awayScoreNum > 0;
-      const isFinal = g.gameStatus === 3 || hasScores;
+      // An in-progress game also has two positive scores. Wait for the
+      // official final before exposing a score to Elo or reconciliation.
+      const isFinal = isFinalStatus(g.gameStatus);
 
       if (!isFinal && !includeUpcoming) {
         skip.notYetPlayed++;
@@ -216,16 +211,34 @@ export async function ingestNbaSchedule(
         skip.nonNbaTeam++;
         continue;
       }
+      if (!g.gameId || g.homeTeam.teamId === g.awayTeam.teamId) {
+        skip.unresolvedTeam++;
+        continue;
+      }
       teams.set(g.homeTeam.teamId, g.homeTeam);
       teams.set(g.awayTeam.teamId, g.awayTeam);
 
       // Treat the game as final only when we have real scores to persist;
       // upcoming games get their scores left null (no ELO impact).
-      if (isFinal && !hasScores && !includeUpcoming) {
+      if (!includeUpcoming && !finalScore(g.gameStatus, g.homeTeam.score, g.awayTeam.score)) {
         skip.noScores++;
         continue;
       }
-      games.push(g);
+      // A duplicated ID must be resolved before writing. One official
+      // final supersedes a live entry. Two conflicting finals or pairs
+      // cannot be settled by array order, so hold the whole ID back.
+      const prev = bestById.get(g.gameId);
+      if (prev) {
+        skip.duplicateGame++;
+        const prevScore = finalScore(prev.gameStatus, prev.homeTeam.score, prev.awayTeam.score);
+        const nextScore = finalScore(g.gameStatus, g.homeTeam.score, g.awayTeam.score);
+        if (prev.homeTeam.teamId !== g.homeTeam.teamId || prev.awayTeam.teamId !== g.awayTeam.teamId ||
+            (prevScore && nextScore && (prevScore.homeScore !== nextScore.homeScore ||
+              prevScore.awayScore !== nextScore.awayScore))) conflicting.add(g.gameId);
+        if (prevScore && !nextScore) continue;
+        if (!!prevScore === !!nextScore && prev.hasTip && !hasTip) continue;
+      }
+      bestById.set(g.gameId, { ...g, tip, hasTip });
       if (!earliest || g.gameDateEst < earliest) earliest = g.gameDateEst;
       if (!latest || g.gameDateEst > latest) latest = g.gameDateEst;
     }
@@ -271,11 +284,9 @@ export async function ingestNbaSchedule(
   // ordering-dependent derivations (currently none, but defensive
   // against future ordering-sensitive consumers) see chronological
   // order. The existing per-game upsert is already idempotent.
-  games.sort((a, b) => {
-    const aMs = new Date(a.gameDateTimeUTC ?? a.gameDateEst).getTime();
-    const bMs = new Date(b.gameDateTimeUTC ?? b.gameDateEst).getTime();
-    return aMs - bMs;
-  });
+  const games = [...bestById.values()].filter(g => !conflicting.has(g.gameId));
+  skip.duplicateGame += conflicting.size;
+  games.sort((a, b) => a.tip.getTime() - b.tip.getTime());
   // Preload existing rows once so unchanged games skip the upsert
   // entirely. The score fast-poll re-runs this ingest every 5 minutes;
   // without the diff that was ~1,300 serial upserts per tick against
@@ -284,6 +295,8 @@ export async function ingestNbaSchedule(
     where: { externalId: { in: games.map((g) => `nbagame_${g.gameId}`) } },
     select: {
       externalId: true,
+      homeTeamId: true,
+      awayTeamId: true,
       date: true,
       season: true,
       homeScore: true,
@@ -300,23 +313,18 @@ export async function ingestNbaSchedule(
       skip.unresolvedTeam++;
       continue;
     }
-    // H5 (May 2026): coerce + finite-check rather than typeof. See
-    // coerceScore helper at end of file.
-    const homeScoreNum = coerceScore(g.homeTeam.score);
-    const awayScoreNum = coerceScore(g.awayTeam.score);
-    const hasScores =
-      homeScoreNum !== null &&
-      awayScoreNum !== null &&
-      homeScoreNum > 0 &&
-      awayScoreNum > 0;
+    const scores = finalScore(g.gameStatus, g.homeTeam.score, g.awayTeam.score);
     const externalId = `nbagame_${g.gameId}`;
-    // Prefer actual tipoff timestamp (gameDateTimeUTC) over calendar-day
-    // midnight (gameDateEst) so the UI can display real tip times. Fall back
-    // to gameDateEst when the feed omits it (rare / old historical rows).
-    const tipTime =
-      g.gameDateTimeUTC && Number.isFinite(new Date(g.gameDateTimeUTC).getTime())
-        ? new Date(g.gameDateTimeUTC)
-        : new Date(g.gameDateEst);
+    const existing = existingByExt.get(externalId);
+    // An external ID also anchors picks, logs and historical ratings.
+    // Don't attach new scores to old participants or silently relabel
+    // those dependent rows if the feed changes the pairing or venue.
+    if (existing && (existing.homeTeamId !== homeId || existing.awayTeamId !== awayId)) {
+      skip.unresolvedTeam++;
+      continue;
+    }
+    const tipTime = !g.hasTip && existing ? existing.date : g.tip;
+    const season = seasonYear === "unknown" && existing ? existing.season : seasonYear;
     // Fix (May 2026 review): NEVER overwrite a non-null score with null.
     // Previously the upsert wrote `homeScore: hasScores ? g.homeTeam.score
     // : null` on UPDATE — so a game that previously had a final 110-105
@@ -325,39 +333,58 @@ export async function ingestNbaSchedule(
     // colliding with elo-cron's heavier ingest) silently reset finals to
     // NULL. That broke reconciliation downstream. New behavior: only
     // include score fields in the UPDATE when we actually have scores.
-    const updatePayload: { date: Date; season: string | null; homeScore?: number; awayScore?: number } = {
+    const updatePayload: Prisma.GameUpdateInput = {
       date: tipTime,
-      season: seasonYear,
+      season,
     };
-    if (hasScores) {
-      updatePayload.homeScore = homeScoreNum;
-      updatePayload.awayScore = awayScoreNum;
+    if (scores) {
+      updatePayload.homeScore = scores.homeScore;
+      updatePayload.awayScore = scores.awayScore;
     }
     // Skip the write when the stored row already matches everything the
     // update would set. Score comparison mirrors the never-null-out
     // guard above: without feed scores, stored scores aren't touched,
     // so they can't make the row "changed".
-    const existing = existingByExt.get(externalId);
     if (
       existing &&
       existing.date.getTime() === tipTime.getTime() &&
-      existing.season === seasonYear &&
-      (!hasScores ||
-        (existing.homeScore === homeScoreNum && existing.awayScore === awayScoreNum))
+      existing.season === season &&
+      (!scores ||
+        (existing.homeScore === scores.homeScore && existing.awayScore === scores.awayScore))
     ) {
       gamesUnchanged++;
       continue;
     }
+    // Reconciliation normally visits pending forecasts only. On an official
+    // same-team correction, update the already graded outcome atomically
+    // with this game. Date the new grade now, so a historical calibration
+    // cannot train on a correction that had not arrived yet.
+    if (scores && existing && existing.homeScore != null && existing.awayScore != null &&
+        tipTime.getTime() < Date.now() &&
+        (existing.homeScore !== scores.homeScore || existing.awayScore !== scores.awayScore)) {
+      updatePayload.predictions = {
+        updateMany: {
+          where: { reconciledAt: { not: null }, predictedAt: { lt: tipTime } },
+          data: {
+            actualTotal: scores.homeScore + scores.awayScore,
+            actualHomeMargin: scores.homeScore - scores.awayScore,
+            actualHomeWon: scores.homeScore > scores.awayScore,
+            reconciledAt: new Date(),
+          },
+        },
+      };
+    }
     await prisma.game.upsert({
+      select: { id: true },
       where: { externalId },
       create: {
         externalId,
         date: tipTime,
         homeTeamId: homeId,
         awayTeamId: awayId,
-        homeScore: hasScores ? homeScoreNum : null,
-        awayScore: hasScores ? awayScoreNum : null,
-        season: seasonYear,
+        homeScore: scores?.homeScore ?? null,
+        awayScore: scores?.awayScore ?? null,
+        season,
       },
       update: updatePayload,
     });
@@ -373,6 +400,7 @@ export async function ingestNbaSchedule(
     skip.missingTeamId +
     skip.nonNbaTeam +
     skip.unresolvedTeam +
+    skip.duplicateGame +
     skip.outOfDateRange;
 
   return {
@@ -386,16 +414,19 @@ export async function ingestNbaSchedule(
   };
 }
 
-// Coerce a score field that the NBA CDN may return as either number or
-// string (contract drift) into a finite number, or null on anything
-// nonsensical (NaN, undefined, negative). The "never overwrite non-null
-// with null" guard at the upsert site covers already-persisted finals;
-// this coercion is what lets a FIRST-TIME ingest of a freshly-finished
-// game survive a string-typed payload.
-function coerceScore(v: unknown): number | null {
-  if (v === null || v === undefined) return null;
-  const n = typeof v === "number" ? v : Number(v);
-  if (!Number.isFinite(n)) return null;
-  if (n < 0) return null;
-  return n;
+function isFinalStatus(status: unknown): boolean {
+  return status === 3 || status === "3";
+}
+
+// The CDN can send decimal strings. Reject partial, tied and malformed scores.
+export function finalScore(status: unknown, home: unknown, away: unknown) {
+  if (!isFinalStatus(status)) return null;
+  const parse = (value: unknown) =>
+    typeof value === "number" ? value :
+      typeof value === "string" && /^\d+$/.test(value.trim()) ? Number(value) : NaN;
+  const homeScore = parse(home);
+  const awayScore = parse(away);
+  if (!Number.isSafeInteger(homeScore) || !Number.isSafeInteger(awayScore) ||
+      homeScore <= 0 || awayScore <= 0 || homeScore === awayScore) return null;
+  return { homeScore, awayScore };
 }

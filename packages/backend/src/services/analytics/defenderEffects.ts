@@ -16,6 +16,7 @@
 // `teammateOutEffects.ts`. Recompute is idempotent and cheap (~3s).
 
 import type { PrismaClient } from "@prisma/client";
+import { effectHistory, eligibleEffectGame } from "./effectHistory";
 
 // Bayesian shrinkage constant — number of (recency-weighted) partial
 // possessions before the shrunk delta is at ~50% of the raw observed
@@ -104,6 +105,7 @@ function clamp(v: number, lo: number, hi: number): number {
 
 export async function recomputeDefenderEffects(
   prisma: PrismaClient,
+  asOf: Date = new Date(),
 ): Promise<RecomputeDefenderEffectsResult> {
   const result: RecomputeDefenderEffectsResult = {
     pairsConsidered: 0,
@@ -126,6 +128,7 @@ export async function recomputeDefenderEffects(
   // as "the defender held the star scoreless" when really they
   // never overlapped during competitive minutes.
   const rows = await prisma.playerDefenderMatchup.findMany({
+    where: { game: effectHistory(asOf), partialPossessions: { gt: 0 } },
     select: {
       gameId: true,
       defenderId: true,
@@ -147,7 +150,7 @@ export async function recomputeDefenderEffects(
   // Recency weight reference point — "now" at recompute time. Per-row
   // weights are exp(-(now - gameDate)·ln2 / HALF_LIFE), so a game today
   // has weight 1.0, a game HALF_LIFE days ago has weight 0.5, etc.
-  const nowMs = Date.now();
+  const nowMs = asOf.getTime();
 
   // Aggregate per (defender, shooter) pair AND per shooter (baseline),
   // each row scaled by its recency weight. After this loop, the
@@ -156,34 +159,12 @@ export async function recomputeDefenderEffects(
   // weighted by the same per-row factor.
   const byPair = new Map<string, PairAggregate>();
   const byShooter = new Map<string, ShooterBaseline>();
-  // Garbage-time filtering thresholds. Tuned from the LaRavia/SGA
-  // audit (May 2026 v1) AND the over-aggressive-filter audit (May 2026
-  // v2): the v1 fix used `matchupMinutes < 4` as the bare floor, which
-  // dropped 96% of all pair-game rows because typical defender-shooter
-  // overlap is 1-3 minutes per game even for primary assignments.
-  // Concrete example: Brunson vs Oubre last night had 3.2 matchup
-  // minutes (~17.9 partial possessions, the highest of any defender
-  // that game) — and was getting filtered as garbage. The bare floor
-  // is now `< 1` (truly trivial 1-possession tags), with the real
-  // garbage-time filter being the blowout-margin combination.
-  // Filter rules:
-  //   - Drop rows with < 1 matchup minute regardless of margin
-  //     (these are single coincidental possession-tags, not coverage)
-  //   - Drop rows where the game blew out (margin > 20) AND the
-  //     matchup minutes are short (< 8) — Q4 garbage time on a
-  //     30-pt lead, both teams subbing, neither star really playing.
-  // We don't try to use period-by-period play-by-play here; final
-  // margin + matchup minutes is a strong-enough garbage-time proxy.
   let garbageTimeFiltered = 0;
   for (const r of rows) {
+    if (!eligibleEffectGame(r.game, asOf) || !(r.partialPossessions > 0)) continue;
     const matchupMinutes = r.matchupMinutes ?? 0;
     const partialPoss = r.partialPossessions;
-    const homeScore = r.game.homeScore ?? null;
-    const awayScore = r.game.awayScore ?? null;
-    const margin =
-      homeScore != null && awayScore != null
-        ? Math.abs(homeScore - awayScore)
-        : 0;
+    const margin = Math.abs(r.game.homeScore! - r.game.awayScore!);
     // Garbage-time filter (revised May 2026 Embiid audit). Prior rules
     // dropped any row where margin > 20 AND matchupMinutes < 8 — but
     // KAT vs Embiid in the 5/5/2026 NYK +39 game had 16 partial
@@ -305,6 +286,7 @@ export async function recomputeDefenderEffects(
     shrunkAstDelta: number;
     samples: number;
     gamesObserved: number;
+    computedAt: Date;
   }> = [];
 
   for (const [, p] of byPair) {
@@ -383,6 +365,7 @@ export async function recomputeDefenderEffects(
       shrunkAstDelta,
       samples: p.partialPossessions,
       gamesObserved: p.gameIds.size,
+      computedAt: asOf,
     });
   }
 
@@ -593,10 +576,12 @@ async function fetchPairCandidates(
   prisma: PrismaClient,
   shooterId: string,
   opponentTeamId: string,
+  asOf?: Date,
 ) {
   return prisma.defenderShooterEffect.findMany({
     where: {
       shooterId,
+      ...(asOf ? { computedAt: { lte: asOf } } : {}),
       defender: { teamId: opponentTeamId },
     },
     include: {
@@ -622,8 +607,9 @@ export async function loadDefenderEffectForShooter(
   // behavior — used by callers without position data).
   shooterPosition?: string | null,
   fallbackCache?: DefenderFallbackCache,
+  asOf?: Date,
 ): Promise<DefenderEffectLookup | null> {
-  const candidates = await fetchPairCandidates(prisma, shooterId, opponentTeamId);
+  const candidates = await fetchPairCandidates(prisma, shooterId, opponentTeamId, asOf);
   return deriveSingleDefenderFromCandidates(
     prisma,
     candidates,
@@ -633,6 +619,7 @@ export async function loadDefenderEffectForShooter(
     matchupPace,
     shooterPosition ?? null,
     fallbackCache,
+    asOf,
   );
 }
 
@@ -645,6 +632,7 @@ async function deriveSingleDefenderFromCandidates(
   matchupPace: number,
   shooterPosition: string | null,
   fallbackCache?: DefenderFallbackCache,
+  asOf?: Date,
 ): Promise<DefenderEffectLookup | null> {
   // Filter out OUT/DOUBTFUL defenders (lineup-awareness — see plan).
   // This is the user's specific concern: when Holiday is out, Murphy
@@ -684,6 +672,7 @@ async function deriveSingleDefenderFromCandidates(
       expectedPossessions,
       shooterPosition,
       fallbackCache,
+      asOf,
     );
   }
 
@@ -696,6 +685,7 @@ async function deriveSingleDefenderFromCandidates(
       expectedPossessions,
       shooterPosition,
       fallbackCache,
+      asOf,
     );
   }
 
@@ -803,8 +793,9 @@ export async function loadAllDefenderEffectsForShooter(
   outOpponentIds: Set<string>,
   shooterMinutesPerGame: number,
   matchupPace: number,
+  asOf?: Date,
 ): Promise<DefenderEffectLookup[]> {
-  const candidates = await fetchPairCandidates(prisma, shooterId, opponentTeamId);
+  const candidates = await fetchPairCandidates(prisma, shooterId, opponentTeamId, asOf);
   return deriveAllDefendersFromCandidates(
     candidates,
     outOpponentIds,
@@ -875,8 +866,9 @@ export async function loadDefenderEffectsForShooter(
   matchupPace: number,
   shooterPosition?: string | null,
   fallbackCache?: DefenderFallbackCache,
+  asOf?: Date,
 ): Promise<DefenderEffectsForShooter> {
-  const candidates = await fetchPairCandidates(prisma, shooterId, opponentTeamId);
+  const candidates = await fetchPairCandidates(prisma, shooterId, opponentTeamId, asOf);
   const single = await deriveSingleDefenderFromCandidates(
     prisma,
     candidates,
@@ -886,6 +878,7 @@ export async function loadDefenderEffectsForShooter(
     matchupPace,
     shooterPosition ?? null,
     fallbackCache,
+    asOf,
   );
   const all = deriveAllDefendersFromCandidates(
     candidates,
@@ -928,7 +921,7 @@ interface FallbackAggregate {
 }
 
 // Per-analyze cache for the fallback aggregate. The two queries behind
-// positionLevelFallback depend ONLY on opponentTeamId — the out-tonight,
+// positionLevelFallback depend on opponentTeamId and the projection cutoff — the out-tonight,
 // position, and minutes filters all run in memory afterwards — yet the
 // aggregate was re-queried for every shooter on the side (~7 shooters ×
 // 2 queries per team per analyze). Callers that loop over a roster
@@ -943,6 +936,7 @@ export function createDefenderFallbackCache(): DefenderFallbackCache {
 async function loadFallbackAggregate(
   prisma: PrismaClient,
   opponentTeamId: string,
+  asOf?: Date,
 ): Promise<FallbackAggregate> {
   // Pull all the opponent's defender effects with at least 30
   // possessions. Group by defender, average their pts deltas. Also
@@ -950,6 +944,7 @@ async function loadFallbackAggregate(
   const allEffects = await prisma.defenderShooterEffect.findMany({
     where: {
       defender: { teamId: opponentTeamId },
+      ...(asOf ? { computedAt: { lte: asOf } } : {}),
       samples: { gte: 30 },
     },
     select: {
@@ -991,13 +986,17 @@ async function loadFallbackAggregate(
   const mpgRows =
     candidateIds.length > 0
       ? await prisma.playerStats.findMany({
-          where: { playerId: { in: candidateIds }, scope: "season" },
+          where: {
+            playerId: { in: candidateIds }, scope: "season",
+            ...(asOf ? { fetchedAt: { lte: asOf } } : {}),
+          },
+          orderBy: { season: "desc" },
           select: { playerId: true, minutesPerGame: true },
         })
       : [];
   const mpgByDefender = new Map<string, number>();
   for (const r of mpgRows) {
-    mpgByDefender.set(r.playerId, r.minutesPerGame);
+    if (!mpgByDefender.has(r.playerId)) mpgByDefender.set(r.playerId, r.minutesPerGame);
   }
   return { defenders: [...agg.values()], mpgByDefender };
 }
@@ -1006,16 +1005,18 @@ function getFallbackAggregate(
   prisma: PrismaClient,
   opponentTeamId: string,
   cache?: DefenderFallbackCache,
+  asOf?: Date,
 ): Promise<FallbackAggregate> {
-  if (!cache) return loadFallbackAggregate(prisma, opponentTeamId);
-  let promise = cache.get(opponentTeamId);
+  const key = asOf ? `${opponentTeamId}:${asOf.getTime()}` : opponentTeamId;
+  if (!cache) return loadFallbackAggregate(prisma, opponentTeamId, asOf);
+  let promise = cache.get(key);
   if (!promise) {
-    promise = loadFallbackAggregate(prisma, opponentTeamId);
-    cache.set(opponentTeamId, promise);
+    promise = loadFallbackAggregate(prisma, opponentTeamId, asOf);
+    cache.set(key, promise);
     // Don't let one failed load poison every later shooter on this
     // side — evict so the next caller retries, matching the old
     // per-shooter query semantics where each attempt was independent.
-    void promise.catch(() => cache.delete(opponentTeamId));
+    void promise.catch(() => cache.delete(key));
   }
   return promise;
 }
@@ -1037,11 +1038,13 @@ async function positionLevelFallback(
   // guards because his aggregate shrunkPtsDelta is most negative.
   shooterPosition: string | null,
   fallbackCache?: DefenderFallbackCache,
+  asOf?: Date,
 ): Promise<DefenderEffectLookup | null> {
   const { defenders, mpgByDefender } = await getFallbackAggregate(
     prisma,
     opponentTeamId,
     fallbackCache,
+    asOf,
   );
   // Filter to playing defenders, then pick the most-suppressing one
   // (most-negative average pts delta). When a shooter position is

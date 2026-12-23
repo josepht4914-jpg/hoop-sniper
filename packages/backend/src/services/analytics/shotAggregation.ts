@@ -57,12 +57,12 @@ function classifyZone(x: number, y: number): string {
   // Paint (non-restricted): within the lane, y < 190 and |x| < 80
   if (Math.abs(x) < 80 && y < 190 && y >= 0) return "Paint (Non-RA)";
 
-  // Three-point line is approximately 237 units (23.75 feet) from basket
-  // Corner threes: y < 92.5 and |x| > 220
-  if (y < 92 && Math.abs(x) > 220) return x > 0 ? "Right Corner 3" : "Left Corner 3";
+  // All inputs are tenths of feet. The straight sideline meets the arc
+  // at the intersection of x = ±220 and r = 237.5.
+  if (y <= Math.sqrt(237.5 ** 2 - 220 ** 2) && Math.abs(x) > 220) return x > 0 ? "Right Corner 3" : "Left Corner 3";
 
   // Above the break 3: beyond arc
-  if (dist > 237) {
+  if (dist > 237.5) {
     if (x > 80) return "Right Wing 3";
     if (x < -80) return "Left Wing 3";
     return "Center 3";
@@ -85,15 +85,20 @@ function hexBinKey(x: number, y: number, size: number): { key: string; cx: numbe
   return { key: `${col},${row}`, cx: Math.round(cx), cy: Math.round(cy) };
 }
 
+export function isFreeThrow(shotType: string): boolean {
+  return /(?:\bfree[ _-]*throw\b|^\s*ft\b)/i.test(shotType);
+}
+
 function pointsForShot(shotType: string, made: boolean): number {
   if (!made) return 0;
-  if (shotType.includes("3") || shotType.toLowerCase().includes("three")) return 3;
-  if (shotType.toLowerCase().includes("free")) return 1;
-  return 2;
+  if (isFreeThrow(shotType)) return 1;
+  return /^\s*(?:3|three)\s*$/i.test(shotType) ||
+    /\b(?:3|three)[ _-]*(?:pts?|points?|pointer)\b/i.test(shotType) ? 3 : 2;
 }
 
 export function getShotAggregation(shots: ShotInput[], options: AggregationOptions): AggregationResult {
   const { mode, minAttempts, binSize = 30 } = options;
+  shots = shots.filter(s => !isFreeThrow(s.shotType));
 
   if (mode === "zone") {
     const zoneMap = new Map<string, { attempts: number; makes: number; totalExpectedPts: number }>();

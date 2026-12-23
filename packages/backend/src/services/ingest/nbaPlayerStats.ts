@@ -9,6 +9,7 @@
 // scopes: season, last 15, last 5.
 
 import prisma from "../../db";
+import { readStatsTable, toFloat } from "./nbaStatsFeed";
 
 const STATS_URL = "https://stats.nba.com/stats/leaguedashplayerstats";
 
@@ -23,14 +24,6 @@ const STATS_HEADERS: Record<string, string> = {
   "x-nba-stats-token": "true",
   Connection: "keep-alive",
 };
-
-interface StatsResponse {
-  resultSets: Array<{
-    name: string;
-    headers: string[];
-    rowSet: Array<Array<string | number | null>>;
-  }>;
-}
 
 export interface PlayerStatsResult {
   scope: string;
@@ -97,6 +90,13 @@ function buildParams(season: string, lastN: number, measureType: "Base" | "Advan
   });
 }
 
+// Standard shooting and usage rates are fractions. Missing and invalid
+// optional measurements should both use the consumer's null fallback.
+function optionalStat(value: unknown, maximum = Infinity): number | null {
+  const n = toFloat(value);
+  return n !== null && n >= 0 && n <= maximum ? n : null;
+}
+
 // Fetch the Advanced MeasureType for a scope and return a map of
 // PLAYER_ID → usagePct (0..100). Best-effort: a failure here returns
 // an empty map and the Base ingest still runs without usagePct rather
@@ -111,13 +111,13 @@ async function fetchAdvancedUsage(
   const url = `${STATS_URL}?${params.toString()}`;
   const res = await fetchWithTimeout(url, fetchImpl, 15_000);
   if (!res || !res.ok) return out;
-  let json: StatsResponse;
+  let json: unknown;
   try {
-    json = (await res.json()) as StatsResponse;
+    json = await res.json();
   } catch {
     return out;
   }
-  const dash = json.resultSets?.find((s) => s.name === "LeagueDashPlayerStats");
+  const dash = readStatsTable(json, "LeagueDashPlayerStats");
   if (!dash) return out;
   const playerIdIdx = dash.headers.indexOf("PLAYER_ID");
   const usgIdx = dash.headers.indexOf("USG_PCT");
@@ -125,8 +125,8 @@ async function fetchAdvancedUsage(
   for (const row of dash.rowSet) {
     const pid = String(row[playerIdIdx] ?? "");
     if (!pid) continue;
-    const raw = Number(row[usgIdx]);
-    if (!Number.isFinite(raw)) continue;
+    const raw = optionalStat(row[usgIdx], 1);
+    if (raw === null) continue;
     // NBA returns USG_PCT as a fraction (0..1). The archetype gates
     // and downstream consumers expect a percentage (0..100), so scale
     // here once at the ingest boundary.
@@ -146,7 +146,9 @@ async function fetchAndStoreScope(
   // Base fetch. usagePct is a Tier-1 archetype gate (alpha-volume-scorer
   // requires usagePct ≥ 30) so leaving it null had pushed every star
   // into `role` / `defensive-wing` fallbacks.
-  const usageByPlayerIdPromise = fetchAdvancedUsage(fetchImpl, season, lastN);
+  // Observe failures immediately, including when the Base request exits early.
+  const usageByPlayerIdPromise = fetchAdvancedUsage(fetchImpl, season, lastN)
+    .catch(() => new Map<string, number>());
   const params = buildParams(season, lastN, "Base");
   const url = `${STATS_URL}?${params.toString()}`;
   const res = await fetchWithTimeout(url, fetchImpl, 15_000);
@@ -158,14 +160,14 @@ async function fetchAndStoreScope(
     errors.push(`${scope}: NBA Stats ${res.status}`);
     return { scope, playersUpdated: 0, errors };
   }
-  let json: StatsResponse;
+  let json: unknown;
   try {
-    json = (await res.json()) as StatsResponse;
+    json = await res.json();
   } catch (err) {
     errors.push(`${scope}: parse error ${(err as Error).message}`);
     return { scope, playersUpdated: 0, errors };
   }
-  const dash = json.resultSets?.find((s) => s.name === "LeagueDashPlayerStats");
+  const dash = readStatsTable(json, "LeagueDashPlayerStats");
   if (!dash) {
     errors.push(`${scope}: no LeagueDashPlayerStats result set`);
     return { scope, playersUpdated: 0, errors };
@@ -188,7 +190,7 @@ async function fetchAndStoreScope(
     fg3Pct: idx("FG3_PCT"),
     ftPct: idx("FT_PCT"),
   };
-  if (i.playerId < 0 || i.pts < 0) {
+  if ([i.playerId, i.gp, i.min, i.pts, i.reb, i.ast].some((index) => index < 0)) {
     errors.push(`${scope}: missing required columns`);
     return { scope, playersUpdated: 0, errors };
   }
@@ -196,6 +198,7 @@ async function fetchAndStoreScope(
   // Same prefix dance as nbaAdvancedStats — our players table uses
   // `nba_player_<id>`, but the API returns raw IDs.
   const rawIds = dash.rowSet.map((r) => String(r[i.playerId] ?? "")).filter(Boolean);
+  if (!rawIds.length) return { scope, playersUpdated: 0, errors };
   const externalIds = rawIds.map((id) => `nba_player_${id}`);
   const ourPlayers = await prisma.player.findMany({
     where: { externalId: { in: externalIds } },
@@ -208,32 +211,36 @@ async function fetchAndStoreScope(
     const rawId = String(row[i.playerId] ?? "");
     const playerId = playerIdByExternal.get(`nba_player_${rawId}`);
     if (!playerId) continue;
-    // M6 (May 2026 audit): use `toFloat` (which returns null for
-    // non-finite / undefined / missing) for every numeric so we can
-    // distinguish "field absent" from "actual 0". Then drop only when
-    // the row is unusable (gp missing or 0; pts missing). Previously
-    // `Number(row[i.gp]) || 0` mapped both undefined and "0" to 0 and
-    // the `gamesPlayed === 0` filter kicked the row — but a real 0
-    // (e.g. DNP-CD season totals row) is ALSO a legitimate skip; the
-    // problem was just that we couldn't tell them apart for logging.
-    const gpRaw = toFloat(row[i.gp]);
-    const ptsRaw = toFloat(row[i.pts]);
-    if (gpRaw === null || gpRaw === 0 || ptsRaw === null) continue;
+    // Skip incomplete rows so missing measurements cannot replace a usable
+    // snapshot with invented zeros. Actual scoreless appearances are valid.
+    const gamesPlayed = toFloat(row[i.gp]);
+    const minutesPerGame = toFloat(row[i.min]);
+    const pointsPerGame = toFloat(row[i.pts]);
+    const reboundsPerGame = toFloat(row[i.reb]);
+    const assistsPerGame = toFloat(row[i.ast]);
+    if (
+      gamesPlayed === null || !Number.isInteger(gamesPlayed) || gamesPlayed <= 0 ||
+      minutesPerGame === null || minutesPerGame < 0 ||
+      pointsPerGame === null || pointsPerGame < 0 ||
+      reboundsPerGame === null || reboundsPerGame < 0 ||
+      assistsPerGame === null || assistsPerGame < 0
+    ) continue;
     const data = {
-      gamesPlayed: Math.round(gpRaw),
-      minutesPerGame: toFloat(row[i.min]) ?? 0,
-      pointsPerGame: ptsRaw,
-      reboundsPerGame: toFloat(row[i.reb]) ?? 0,
-      assistsPerGame: toFloat(row[i.ast]) ?? 0,
-      threesMadePerGame: i.fg3m >= 0 ? toFloat(row[i.fg3m]) : null,
-      fieldGoalPct: i.fgPct >= 0 ? toFloat(row[i.fgPct]) : null,
-      threePct: i.fg3Pct >= 0 ? toFloat(row[i.fg3Pct]) : null,
-      freeThrowPct: i.ftPct >= 0 ? toFloat(row[i.ftPct]) : null,
+      gamesPlayed,
+      minutesPerGame,
+      pointsPerGame,
+      reboundsPerGame,
+      assistsPerGame,
+      threesMadePerGame: optionalStat(row[i.fg3m]),
+      fieldGoalPct: optionalStat(row[i.fgPct], 1),
+      threePct: optionalStat(row[i.fg3Pct], 1),
+      freeThrowPct: optionalStat(row[i.ftPct], 1),
       // usagePct comes from the Advanced MeasureType fetch above —
       // already scaled to 0..100 by fetchAdvancedUsage().
       usagePct: usageByPlayerId.get(rawId) ?? null,
     };
     await prisma.playerStats.upsert({
+      select: { id: true },
       where: { playerId_season_scope: { playerId, season, scope } },
       create: { playerId, season, scope, ...data, fetchedAt: new Date() },
       update: { ...data, fetchedAt: new Date() },
@@ -241,12 +248,6 @@ async function fetchAndStoreScope(
     updated++;
   }
   return { scope, playersUpdated: updated, errors };
-}
-
-function toFloat(v: string | number | null): number | null {
-  if (v == null) return null;
-  const n = Number(v);
-  return Number.isFinite(n) ? n : null;
 }
 
 function currentSeason(now = new Date()): string {
@@ -262,13 +263,10 @@ async function fetchWithTimeout(
   fetchImpl: typeof fetch,
   timeoutMs: number,
 ): Promise<Response | null> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  // Keep the deadline active through body consumption, even after headers arrive.
   try {
-    return await fetchImpl(url, { headers: STATS_HEADERS, signal: controller.signal });
+    return await fetchImpl(url, { headers: STATS_HEADERS, signal: AbortSignal.timeout(timeoutMs) });
   } catch {
     return null;
-  } finally {
-    clearTimeout(timer);
   }
 }

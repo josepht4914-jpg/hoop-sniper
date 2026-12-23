@@ -12,11 +12,17 @@ async function getScores(day) {
   if (!response.ok) throw new Error("Unavailable");
   const { events } = await response.json();
   if (!Array.isArray(events)) throw new Error("Invalid response");
-  return { events: events.map(({ id, date, competitions, status }) => ({
-    id, date, status: { type: status?.type },
-    competitions: [{ competitors: competitions?.[0]?.competitors?.map(({ homeAway, score, team }) =>
-      ({ homeAway, score, team: { abbreviation: team?.abbreviation } })) }],
-  })) };
+  // Preserve one row per input event. A malformed neighbour must not hide
+  // good games, and an entirely invalid slate must not look like a day off.
+  return { events: events.map(event => {
+    const competitors = event?.competitions?.[0]?.competitors;
+    return {
+      id: event?.id, date: event?.date, status: { type: event?.status?.type },
+      competitions: [{ competitors: Array.isArray(competitors) ? competitors.map(team => ({
+        homeAway: team?.homeAway, score: team?.score, team: { abbreviation: team?.team?.abbreviation },
+      })) : [] }],
+    };
+  }) };
 }
 
 export default async function scoreboard(req, res) {

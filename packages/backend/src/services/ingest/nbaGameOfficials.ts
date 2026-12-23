@@ -135,6 +135,7 @@ async function ingestOneGameOfficials(opts: {
     const r = refs[i];
     try {
       const official = await prisma.official.upsert({
+        select: { id: true },
         where: { externalId: r.externalId },
         create: { externalId: r.externalId, name: r.name },
         update: { name: r.name },

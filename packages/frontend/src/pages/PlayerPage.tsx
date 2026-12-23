@@ -28,6 +28,10 @@ import { ShareButton } from "../components/ShareButton";
 // the full season game-by-game.
 const RECENT_GAMES_PAGE_SIZE = 20;
 
+function opponentLabel(game: PlayerRecentGame): string {
+  return game.isHome == null ? "—" : `${game.isHome ? "vs" : "@"} ${game.opponent}`;
+}
+
 // Averaging-window options for the Hero summary stats (FG%, 3P%, FT%,
 // PPG, RPG, etc). Different concern from the games table — this
 // controls how many recent games feed the AVERAGES card, not how
@@ -103,7 +107,7 @@ function PlayerProfile({ id }: { id: string }) {
       const dateLabel = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" }).format(
         new Date(game.date),
       );
-      setIsolatedTitle(`${game.isHome ? "vs" : "@"} ${game.opponent} · ${dateLabel}`);
+      setIsolatedTitle(`${opponentLabel(game)} · ${dateLabel}`);
     }
   }, [selectedGameId, recentGames]);
 
@@ -530,20 +534,20 @@ function PlayerProfile({ id }: { id: string }) {
               }}
             >
               <ImpactCard
-                label="On-court Net Rtg"
+                label="On court · per 100 stints"
                 value={onOff.on.netRatingPer100.toFixed(1)}
                 sub={`${onOff.on.stints} stints`}
               />
               <ImpactCard
-                label="Off-court Net Rtg"
-                value={onOff.off.netRatingPer100.toFixed(1)}
+                label="Off court · per 100 stints"
+                value={onOff.off.stints ? onOff.off.netRatingPer100.toFixed(1) : "—"}
                 sub={`${onOff.off.stints} stints`}
               />
               <ImpactCard
                 label="Delta"
-                value={`${onOff.delta > 0 ? "+" : ""}${onOff.delta.toFixed(1)}`}
+                value={onOff.off.stints && onOff.on.stints ? `${onOff.delta > 0 ? "+" : ""}${onOff.delta.toFixed(1)}` : "—"}
                 sub={`${onOff.sampleSize} total stints`}
-                accent={onOff.delta > 0 ? "var(--success)" : "var(--danger)"}
+                accent={!onOff.off.stints || !onOff.on.stints || !onOff.delta ? undefined : onOff.delta > 0 ? "var(--success)" : "var(--danger)"}
               />
             </div>
           </div>
@@ -609,9 +613,9 @@ function Hero({
       />
 
       <div
+        className="lfg-player-hero-grid"
         style={{
           display: "grid",
-          gridTemplateColumns: "auto minmax(0, 1fr) auto",
           alignItems: "flex-start",
           gap: "1.3rem",
           position: "relative",
@@ -629,6 +633,7 @@ function Hero({
           <h1
             style={{
               margin: 0,
+              overflowWrap: "anywhere",
               fontSize: "1.85rem",
               lineHeight: 1.1,
               letterSpacing: "-0.01em",
@@ -736,10 +741,10 @@ function Hero({
             the user can always see what averaging window is in
             effect. */}
         <div
+          className="lfg-player-window"
           style={{
             display: "flex",
             flexDirection: "column",
-            alignItems: "flex-end",
             gap: 8,
             paddingTop: 4,
           }}
@@ -760,6 +765,7 @@ function Hero({
             aria-label="Recent-games averaging window"
             style={{
               display: "flex",
+              flexWrap: "wrap",
               gap: 4,
               padding: 3,
               background: "var(--surface)",
@@ -806,7 +812,7 @@ function Hero({
                 maxWidth: 130,
               }}
             >
-              Only {summary.windowSize} games logged
+              Only {summary.windowSize} {summary.windowSize === 1 ? "game" : "games"} logged
             </span>
           )}
         </div>
@@ -945,7 +951,7 @@ function SplitsRow({ summary }: { summary: PlayerWindowSummary | null }) {
         style={{
           marginTop: 10,
           display: "grid",
-          gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
+          gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 128px), 1fr))",
           gap: "0.65rem",
         }}
       >
@@ -1045,6 +1051,7 @@ function SplitCard({
       : "—";
   return (
     <div
+      className="lfg-shooting-split"
       style={{
         background: "var(--surface-alt)",
         border: "1px solid var(--surface-border)",
@@ -1287,7 +1294,7 @@ function Row({
   const dateLabel = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" }).format(
     new Date(game.date),
   );
-  const oppLabel = `${game.isHome ? "vs" : "@"} ${game.opponent}`;
+  const oppLabel = opponentLabel(game);
   const resultColor =
     game.result === "W" ? "var(--success)" : game.result === "L" ? "var(--danger)" : "var(--text-muted)";
   const fgStr = `${game.fgMade}/${game.fgAttempted}`;

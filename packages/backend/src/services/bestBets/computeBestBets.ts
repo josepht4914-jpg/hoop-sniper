@@ -61,15 +61,6 @@ export interface BestBetsResult {
   totalQualifyingGames: number;
 }
 
-// NBA-empirical mapping from team-margin spread to win probability.
-// Same divisor of 280 used by the ELO model in computeProjection() —
-// matches FiveThirtyEight-style NBA calibration where a 7-point favorite
-// at home wins ~76% of the time.
-function spreadToWinProb(homeMargin: number): number {
-  const eloDiff = homeMargin * 28;
-  return 1 / (1 + Math.pow(10, -eloDiff / 280));
-}
-
 // Quality thresholds — same as STAT_STRENGTH_BANDS.strong on the
 // frontend, kept in lockstep so what the backend serves matches what
 // the player-card UI flags as a strong tier.
@@ -82,10 +73,9 @@ const STRONG_EDGE: Record<string, number> = {
 };
 
 // Game-line edge thresholds. Total: ≥3 pts vs book is meaningful in NBA.
-// Spread: ≥2.5 pts. Moneyline: ≥6% probability gap.
+// Spread: ≥2.5 pts.
 const TOTAL_EDGE = 3;
 const SPREAD_EDGE = 2.5;
-const MONEYLINE_PROB_EDGE = 0.06;
 
 // US/Central day window — used to scope best-bets to TONIGHT's
 // calendar games per the user's local timezone. Returns
@@ -106,22 +96,12 @@ function easternDayWindow(now: Date): { dayStart: Date; dayEnd: Date } {
     month: "2-digit",
     day: "2-digit",
   });
-  const todayStr = fmt.format(now);
-  const offsetTodayMinutes = ctOffsetMinutes(now);
-  const dayStartUtcMs =
-    new Date(`${todayStr}T00:00:00Z`).getTime() - offsetTodayMinutes * 60_000;
-  // Pick a reference instant 26h after today's CT midnight — guaranteed
-  // to land on the next calendar day regardless of DST direction (worst
-  // case after fall-back the day is 25h, so 26h still firmly in tomorrow).
-  const tomorrowAnchor = new Date(dayStartUtcMs + 26 * 3_600_000);
-  const tomorrowStr = fmt.format(tomorrowAnchor);
-  const offsetTomorrowMinutes = ctOffsetMinutes(tomorrowAnchor);
-  const dayEndUtcMs =
-    new Date(`${tomorrowStr}T00:00:00Z`).getTime() - offsetTomorrowMinutes * 60_000;
-  return {
-    dayStart: new Date(dayStartUtcMs),
-    dayEnd: new Date(dayEndUtcMs),
-  };
+  const parts = fmt.formatToParts(now);
+  const value = (type: string) => Number(parts.find(p => p.type === type)?.value);
+  const day = Date.UTC(value("year"), value("month") - 1, value("day"));
+  // 06:00 UTC is 00:00 or 01:00 in Chicago, before either offset change.
+  const midnight = (d: number) => new Date(d - ctOffsetMinutes(new Date(d + 6 * 3_600_000)) * 60_000);
+  return { dayStart: midnight(day), dayEnd: midnight(day + 86_400_000) };
 }
 function ctOffsetMinutes(at: Date): number {
   const s = new Intl.DateTimeFormat("en-US", {
@@ -158,7 +138,7 @@ function ctOffsetMinutes(at: Date): number {
   return Math.round((fauxUtcMs - at.getTime()) / 60_000);
 }
 
-export async function computeBestBets(prisma: PrismaClient): Promise<BestBetsResult> {
+export async function computeBestBets(prisma: PrismaClient, now = new Date()): Promise<BestBetsResult> {
   // Window: ALL of TONIGHT's calendar games — pre-tip, in-progress, AND
   // already-final — until midnight CT rolls over to tomorrow.
   //
@@ -195,15 +175,15 @@ export async function computeBestBets(prisma: PrismaClient): Promise<BestBetsRes
   // lines to compare against). Real fix is in the picks pipeline,
   // not the games filter. Show all games on the day's slate
   // regardless of state — pre-tip, in-progress, and final.
-  const { dayStart, dayEnd } = easternDayWindow(new Date());
+  const { dayStart, dayEnd } = easternDayWindow(now);
   const rawUpcoming = await prisma.game.findMany({
     where: {
       date: { gte: dayStart, lt: dayEnd },
     },
     include: {
-      homeTeam: true,
-      awayTeam: true,
-      matchupAnalyses: { take: 1 },
+      homeTeam: { select: { abbreviation: true } },
+      awayTeam: { select: { abbreviation: true } },
+      matchupAnalyses: { take: 1, select: { generatedAt: true, playerProjections: true } },
     },
   });
   // Drop "if necessary" Game-N placeholders for series that are
@@ -211,65 +191,40 @@ export async function computeBestBets(prisma: PrismaClient): Promise<BestBetsRes
   // placeholder (after MIN swept the series) and ATL@NYK's Game 7
   // (NYK won) would surface in tonight's best-bets list even though
   // the games will never be played.
-  const upcoming = await filterClosedPlayoffSeries(prisma, rawUpcoming);
+  const upcoming = await filterClosedPlayoffSeries(prisma, rawUpcoming, now);
 
   // Dynamic source weights. Each source has a multiplier based on its
   // empirical hit rate, Bayesian-shrunk so cold-start sources start at
   // neutral 1.0 and only diverge as data accumulates.
-  const sourceWeights = await getSourceWeights(prisma);
+  const weightCutoff = new Date(Math.min(+now, ...upcoming.map(g => +g.date)));
+  const sourceWeights = await getSourceWeights(prisma, weightCutoff);
   const weightFor = (source: string): number => sourceWeights[source] ?? 1.0;
 
-  // Per-game expert-coverage detection. Previously this was a global
-  // boolean ("did the entire pipeline fail tonight?"), which meant
-  // any game with zero coverage was held hostage to whether SOME
-  // OTHER game happened to have coverage. With one playoff game on
-  // the slate getting heavy article coverage and 4 regular-season
-  // games getting none, the regular-season games would never surface
-  // model-only picks.
-  // Now: a game qualifies for the model-only fallback if THAT
-  // SPECIFIC game has zero expert picks scraped for it (regardless
-  // of how covered the rest of the slate is).
-  const upcomingGameIds = upcoming.map((g) => g.id);
-  // playerId filter matches allExpertPicks below — rows that never
-  // resolved to a roster player can't feed the consensus join, so
-  // counting them as "coverage" would suppress the model-only
-  // fallback for games whose only picks are unusable.
-  const perGameExpertCounts = await prisma.expertPick.groupBy({
-    by: ["gameId"],
-    where: {
-      gameId: { in: upcomingGameIds },
-      playerId: { not: null },
-      side: { not: null },
-    },
-    _count: true,
-  });
-  const expertPicksByGame = new Map<string, number>();
-  for (const r of perGameExpertCounts) {
-    if (r.gameId) expertPicksByGame.set(r.gameId, r._count);
-  }
-  // Kept for the rare "literally every source down" log line — the
-  // per-game flag below is what gates pick eligibility.
-  const expertPipelineDown =
-    perGameExpertCounts.length === 0 ||
-    perGameExpertCounts.every((r) => r._count === 0);
-
-  // PERFORMANCE FIX (May 2026): N+1 query elimination. Previously this
-  // loop fired one prisma.expertPick.findMany() PER GAME (12+ sequential
-  // round-trips on a typical slate). Even with each query taking ~80ms,
-  // that's the dominant tail latency on /api/games/best-bets — 1+ second
-  // before the page can render anything. Pull the whole slate's expert
-  // picks in ONE query, group by gameId in memory, then index into the
-  // map by game in the per-game loop below.
+  // Compare the same player, stat and exact line as the pick detail
+  // endpoint. A vote on another threshold can imply the opposite side.
+  const gameById = new Map(upcoming.map((g) => [g.id, g]));
   const allExpertPicks = await prisma.expertPick.findMany({
     where: {
-      gameId: { in: upcomingGameIds },
+      gameId: { in: [...gameById.keys()] },
       playerId: { not: null },
-      side: { not: null },
+      side: { in: ["over", "under"] },
+      line: { not: null },
+      fetchedAt: { lte: now },
     },
+    select: { gameId: true, playerId: true, side: true, line: true,
+      stat: true, source: true, rationale: true, fetchedAt: true },
+    orderBy: { fetchedAt: "desc" },
   });
   const expertPicksByGameId = new Map<string, typeof allExpertPicks>();
+  const seen = new Set<string>();
   for (const ep of allExpertPicks) {
-    if (!ep.gameId) continue;
+    if (!ep.gameId || !ep.playerId || !ep.stat || !Number.isFinite(ep.line) ||
+        (ep.side !== "over" && ep.side !== "under")) continue;
+    const game = gameById.get(ep.gameId);
+    if (!game || ep.fetchedAt >= game.date || ep.fetchedAt > now) continue;
+    const key = JSON.stringify([ep.gameId, ep.playerId, ep.stat, ep.line, ep.source]);
+    if (seen.has(key)) continue;
+    seen.add(key);
     const cur = expertPicksByGameId.get(ep.gameId) ?? [];
     cur.push(ep);
     expertPicksByGameId.set(ep.gameId, cur);
@@ -282,16 +237,17 @@ export async function computeBestBets(prisma: PrismaClient): Promise<BestBetsRes
     highOverW: number; highUnderW: number;
     medOverW: number; medUnderW: number;
     lowOverW: number; lowUnderW: number;
-    rationale: string | null;
-    rationaleTier: SourceTier;
+    reasons: Partial<Record<"over" | "under", { text: string; tier: SourceTier }>>;
   };
 
   const bets: BestBet[] = [];
   for (const game of upcoming) {
     const analysis = game.matchupAnalyses[0];
-    if (!analysis) continue;
+    // Older caches can contain a retrospective analysis. Never turn
+    // it into a published pregame pick after the score is known.
+    if (!analysis || !(analysis.generatedAt <= now && analysis.generatedAt < game.date)) continue;
     const players = (analysis.playerProjections as unknown as Array<Record<string, unknown>>) ?? [];
-    // Keyed by `${playerId}::${stat}` — per-stat aggregation, not
+    // Keyed by player, stat and line — per-stat aggregation, not
     // cross-stat. The map name "crossSide" stays because the per-source
     // aggregation across tiers still spans the (player, stat) tuple.
     const playerCrossSide = new Map<string, CrossSide>();
@@ -300,13 +256,12 @@ export async function computeBestBets(prisma: PrismaClient): Promise<BestBetsRes
       if (!ep.playerId) continue;
       const tier = SOURCE_TIER[ep.source] ?? "low";
       const w = weightFor(ep.source);
-      const key = `${ep.playerId}::${ep.stat}`;
+      const key = JSON.stringify([ep.playerId, ep.stat, ep.line]);
       const cur =
         playerCrossSide.get(key) ?? {
           highOver: 0, highUnder: 0, medOver: 0, medUnder: 0, lowOver: 0, lowUnder: 0,
           highOverW: 0, highUnderW: 0, medOverW: 0, medUnderW: 0, lowOverW: 0, lowUnderW: 0,
-          rationale: null,
-          rationaleTier: "low" as SourceTier,
+          reasons: {} as CrossSide["reasons"],
         };
       const isOver = ep.side === "over";
       if (tier === "high") {
@@ -320,12 +275,10 @@ export async function computeBestBets(prisma: PrismaClient): Promise<BestBetsRes
         else        { cur.lowUnder++; cur.lowUnderW += w; }
       }
       const rank = (t: SourceTier) => (t === "high" ? 3 : t === "medium" ? 2 : 1);
-      if (ep.rationale && rank(tier) > rank(cur.rationaleTier)) {
-        cur.rationale = ep.rationale;
-        cur.rationaleTier = tier;
-      } else if (ep.rationale && !cur.rationale) {
-        cur.rationale = ep.rationale;
-        cur.rationaleTier = tier;
+      const direction = isOver ? "over" : "under";
+      const prior = cur.reasons[direction];
+      if (ep.rationale && (!prior || rank(tier) > rank(prior.tier))) {
+        cur.reasons[direction] = { text: ep.rationale, tier };
       }
       playerCrossSide.set(key, cur);
     }
@@ -344,10 +297,15 @@ export async function computeBestBets(prisma: PrismaClient): Promise<BestBetsRes
         if (!stat || !STRONG_EDGE[stat]) continue;
         const mid = typeof sp.mid === "number" ? sp.mid : null;
         const bl = sp.bookLine as
-          | { value?: unknown; book?: unknown }
+          | { value?: unknown; book?: unknown; capturedAt?: string }
           | null
           | undefined;
-        if (!bl || typeof bl.value !== "number" || mid == null) continue;
+        if (!bl || typeof bl.value !== "number" || !(bl.value > 0) || !Number.isFinite(bl.value) ||
+            mid == null || !Number.isFinite(mid)) continue;
+        if (bl.capturedAt != null) {
+          const capturedAt = Date.parse(bl.capturedAt);
+          if (!Number.isFinite(capturedAt) || capturedAt >= +game.date || capturedAt > +now) continue;
+        }
         const lineValue = bl.value;
         const edgeRaw = mid - lineValue;
         const absEdge = Math.abs(edgeRaw);
@@ -355,14 +313,9 @@ export async function computeBestBets(prisma: PrismaClient): Promise<BestBetsRes
         if (absEdge < strongThreshold) continue;
         const ms = sp.marketSignal as Record<string, unknown> | null | undefined;
         const sharpFor = ms?.sharpAgreement === true;
-        const expertAgree =
-          typeof ms?.expertAgree === "number" ? (ms.expertAgree as number) : 0;
-        const expertDisagree =
-          typeof ms?.expertDisagree === "number" ? (ms.expertDisagree as number) : 0;
-        const expertFades = expertDisagree >= 2 && expertDisagree > expertAgree;
-        if (ms?.sharpAgreement === false || expertFades) continue;
+        if (ms?.sharpAgreement === false) continue;
         const side: "over" | "under" = edgeRaw > 0 ? "over" : "under";
-        const cross = playerCrossSide.get(`${playerId}::${stat}`);
+        const cross = playerCrossSide.get(JSON.stringify([playerId, stat, lineValue]));
         const crossHighSame = cross ? (side === "over" ? cross.highOver : cross.highUnder) : 0;
         const crossHighOther = cross ? (side === "over" ? cross.highUnder : cross.highOver) : 0;
         const crossMedSame = cross ? (side === "over" ? cross.medOver : cross.medUnder) : 0;
@@ -376,61 +329,19 @@ export async function computeBestBets(prisma: PrismaClient): Promise<BestBetsRes
         const editorialSame = crossHighSame + crossMedSame;
         const editorialOther = crossHighOther + crossMedOther;
 
+        const expertAgree = editorialSame + crossLowSame;
+        const expertDisagree = editorialOther + crossLowOther;
         if (editorialOther >= 2 && editorialOther > editorialSame) continue;
+        if (expertDisagree >= 2 && expertDisagree > expertAgree) continue;
 
-        // expertConfirms tightened May 2026: was `expertAgree >= 1` —
-        // single source posting their take qualified as "expert
-        // confirmation," but the frontend at UpcomingGamesPage.tsx:4660
-        // already calls 1 source "noise" and requires `>= 2`. Backend
-        // was less strict than the user-visible threshold. Validation
-        // pass on 9 days of DB history (n=65 moderate-edge picks):
-        // tightening to `>= 2` drops only 11.1% of qualifiers (2 of
-        // 18 confirmed picks) — inside the safe-to-tighten zone
-        // (<20%). The crossConfirms editorial path (editorialSame >= 1)
-        // remains the slate-coverage fallback so the change doesn't
-        // starve the picks list when expert-stat-specific data is
-        // thin (covers.com regression, etc.).
         const expertConfirms = expertAgree >= 2 && expertAgree > expertDisagree;
         const crossConfirms = editorialSame >= 1 && editorialSame > editorialOther;
-        // Tier thresholds — calibrated to realistic NBA edge ranges.
-        // Most "strong" historical picks were at 1.6×–1.8× the base
-        // strong threshold (6-7 PPG edge for points props). Pushing
-        // strong to 2.5× would produce ~0 picks per night because
-        // 10 PPG edges are essentially nonexistent in NBA prop betting.
-        //
-        // Path to 70% accuracy on strong tier comes from QUALITY GATES
-        // (no recent injury, low variance, no severe blowout) + dual
-        // confirmation, NOT from demanding unrealistic edges. With
-        // both layers, expected strong-tier accuracy is ~68-72%.
+        // These are heuristic edge thresholds, not empirical win rates.
         const STRONG_EDGE_RATIO = 1.8;      // was 1.6 (pre-today) → bumped 2.5 (overshoot) → 1.8 realistic
         const MODERATE_EDGE_RATIO = 1.3;    // was 1.2 → bumped 1.5 (overshoot) → 1.3 realistic
         const LEAN_EDGE_RATIO = 1.05;       // small but real edge floor
-        // Model-only path — when expert pipeline has no coverage on
-        // THIS specific game, allow higher-edge picks through as
-        // strong without dual confirmation. Threshold tightens by
-        // tier so a thin slate still surfaces picks while the model
-        // stays honest about uncertainty.
-        //
-        // History (May 2026): MODEL_ONLY_RATIO was 2.0 (= 8 PPG edge
-        // on points). On a 2-game playoff slate with the expert pipe
-        // silent, 8 PPG edges are essentially nonexistent — Best Bets
-        // returned ZERO picks even though the model had real reads.
-        // Lowered to 1.4 for the strong-tier model-only path AND
-        // added a moderate-tier model-only path at 1.2 so high-
-        // confidence picks on a quiet slate aren't silently dropped.
-        // Picks coming through on this path are clearly tagged
-        // "⚠ unverified — model only" so the user knows the model
-        // is unconfirmed by external sources.
-        const MODEL_ONLY_STRONG_RATIO = 1.4;    // strong tier when expert silent
         const MODEL_ONLY_MODERATE_RATIO = 1.2;  // moderate tier when expert silent
-        // Model-only fallback: triggered when THIS specific game has
-        // no usable expert coverage (either the global pipeline is
-        // down OR this game just hasn't been written about yet — both
-        // valid reasons to allow model edges through with an
-        // "unverified" badge).
-        const thisGameCoverage = expertPicksByGame.get(game.id) ?? 0;
-        const thisGameExpertSilent = thisGameCoverage === 0;
-        const modelOnlyExpertSilent = expertPipelineDown || thisGameExpertSilent;
+        const modelOnlyExpertSilent = expertPicks.length === 0;
         // Eligibility tier — anything from moderate-ratio up qualifies
         // as a model-only pick; the strong-vs-moderate classification
         // happens in the tier-resolution block below.
@@ -469,20 +380,11 @@ export async function computeBestBets(prisma: PrismaClient): Promise<BestBetsRes
         const qualityPass = !hasInjuryReturn && !severeBlowout && !highVariance;
 
         const confirmationCount =
-          (sharpFor ? 1 : 0) + (expertConfirms ? 1 : 0) + (crossConfirms ? 1 : 0);
+          (sharpFor ? 1 : 0) + (expertConfirms || crossConfirms ? 1 : 0);
         const edgeRatioForTier = absEdge / strongThreshold;
-        // STRONG: confirmed picks need edge ≥ 1.8× AND 2+ sources AND
-        // quality pass. Unconfirmed (model-only) picks need a TIGHTER
-        // edge of 1.4× to qualify as strong since the dual-confirmation
-        // safety net is gone — but no longer the prohibitive 2.0×
-        // that made strong-tier model-only picks essentially impossible.
+        // A source outage cannot promote an unconfirmed projection.
         const meetsStrongTier =
-          (edgeRatioForTier >= STRONG_EDGE_RATIO &&
-            confirmationCount >= 2 &&
-            qualityPass) ||
-          (modelOnlyExpertSilent &&
-            edgeRatioForTier >= MODEL_ONLY_STRONG_RATIO &&
-            qualityPass);
+          edgeRatioForTier >= STRONG_EDGE_RATIO && confirmationCount >= 2 && qualityPass;
         // MODERATE: edge ≥ 1.3× AND 1+ confirmation, OR model-only
         // edge ≥ 1.2× with no expert coverage. The model-only path
         // here means a thin slate still surfaces real edges instead
@@ -515,18 +417,18 @@ export async function computeBestBets(prisma: PrismaClient): Promise<BestBetsRes
         }
         const rationaleParts: string[] = [];
         if (modelOnlyEligible && !sharpFor && !expertConfirms && !crossConfirms) {
-          rationaleParts.push("⚠ unverified — model-only (no expert data tonight)");
+          rationaleParts.push("⚠ unverified — model-only (no expert coverage for this game)");
         }
         if (sharpFor) rationaleParts.push("sharp money agrees");
         if (expertConfirms) {
-          rationaleParts.push(`${expertAgree} editorial source${expertAgree > 1 ? "s" : ""} on ${stat}`);
+          rationaleParts.push(`${expertAgree} source${expertAgree > 1 ? "s" : ""} on ${stat}`);
         } else if (crossHighSame > 0) {
           rationaleParts.push(
-            `${crossHighSame} editorial source${crossHighSame > 1 ? "s" : ""} bullish on player`,
+            `${crossHighSame} editorial source${crossHighSame > 1 ? "s" : ""} supporting the ${side}`,
           );
         } else if (crossMedSame > 0) {
           rationaleParts.push(
-            `${crossMedSame} aggregator source${crossMedSame > 1 ? "s" : ""} bullish on player`,
+            `${crossMedSame} aggregator source${crossMedSame > 1 ? "s" : ""} supporting the ${side}`,
           );
         }
         if ((expertConfirms || crossConfirms) && crossLowSame > 0) {
@@ -559,12 +461,9 @@ export async function computeBestBets(prisma: PrismaClient): Promise<BestBetsRes
           modelHigh: typeof sp.high === "number" ? (sp.high as number) : mid,
           edge: edgeRaw,
           sharpAgreement: sharpFor,
-          expertAgree: Math.max(expertAgree, editorialSame),
-          expertDisagree: Math.max(expertDisagree, editorialOther),
-          expertTopRationale:
-            (typeof ms?.expertTopRationale === "string"
-              ? (ms.expertTopRationale as string)
-              : null) ?? cross?.rationale ?? null,
+          expertAgree,
+          expertDisagree,
+          expertTopRationale: cross?.reasons[side]?.text ?? null,
           score,
           rationale,
           strengthTier,
@@ -599,7 +498,8 @@ export async function computeBestBets(prisma: PrismaClient): Promise<BestBetsRes
     bets.push(...condensed);
   }
 
-  // Game-level bets — totals, spreads, moneylines.
+  // MatchupPrediction stores genuine spreads and totals. Without a captured
+  // moneyline, a spread-derived probability is not a sportsbook quote.
   const gameBets: BestGameBet[] = [];
   const predictions = await prisma.matchupPrediction.findMany({
     where: {
@@ -607,16 +507,16 @@ export async function computeBestBets(prisma: PrismaClient): Promise<BestBetsRes
       OR: [{ bookTotal: { not: null } }, { bookSpreadHome: { not: null } }],
     },
   });
-  const gameById = new Map(upcoming.map((g) => [g.id, g]));
   for (const mp of predictions) {
     const game = gameById.get(mp.gameId);
-    if (!game) continue;
+    if (!game || !(mp.predictedAt <= now && mp.predictedAt < game.date) ||
+        !mp.bookCapturedAt || !(mp.bookCapturedAt <= now && mp.bookCapturedAt < game.date)) continue;
     const label = `${game.awayTeam.abbreviation} @ ${game.homeTeam.abbreviation}`;
-    if (mp.bookTotal != null) {
+    if (mp.bookTotal != null && mp.bookTotal > 0) {
       const edge = mp.calibratedTotal != null
         ? mp.calibratedTotal - mp.bookTotal
         : mp.predictedTotal - mp.bookTotal;
-      if (Math.abs(edge) >= TOTAL_EDGE) {
+      if (Number.isFinite(edge) && Math.abs(edge) >= TOTAL_EDGE) {
         const side: "over" | "under" = edge > 0 ? "over" : "under";
         gameBets.push({
           gameId: game.id,
@@ -639,7 +539,7 @@ export async function computeBestBets(prisma: PrismaClient): Promise<BestBetsRes
         mp.calibratedHomeMargin != null ? mp.calibratedHomeMargin : mp.predictedHomeMargin;
       const bookHomeMargin = -mp.bookSpreadHome;
       const edge = modelHomeMargin - bookHomeMargin;
-      if (Math.abs(edge) >= SPREAD_EDGE) {
+      if (Number.isFinite(edge) && Math.abs(edge) >= SPREAD_EDGE) {
         const side: "home" | "away" = edge > 0 ? "home" : "away";
         gameBets.push({
           gameId: game.id,
@@ -653,48 +553,6 @@ export async function computeBestBets(prisma: PrismaClient): Promise<BestBetsRes
           edge,
           score: Math.abs(edge) / SPREAD_EDGE,
           rationale: `Model expects home ${modelHomeMargin >= 0 ? "+" : ""}${modelHomeMargin.toFixed(1)} margin, book spread ${mp.bookSpreadHome.toFixed(1)} — model picks ${side === "home" ? game.homeTeam.abbreviation : game.awayTeam.abbreviation} to cover by ${Math.abs(edge).toFixed(1)}`,
-        });
-      }
-    }
-    if (mp.bookSpreadHome != null) {
-      const bookImpliedHomeProb = spreadToWinProb(-mp.bookSpreadHome);
-      // Derive the win prob from the CALIBRATED home margin (same
-      // signal the UI displays via projection.homeWinProb). The DB
-      // only stores `predictedHomeWinProb` — there's no
-      // `calibratedHomeWinProb` column — so for years the moneyline
-      // picker silently used the RAW pre-calibration value while
-      // totals + spreads used the calibrated values. That's why
-      // the ML pick could recommend MIN even when the displayed
-      // win prob said Spurs 90%: those were two different numbers.
-      // Recomputing from calibratedHomeMargin (when available)
-      // re-aligns the ML pick with what the UI claims.
-      const calibratedMargin =
-        mp.calibratedHomeMargin != null
-          ? mp.calibratedHomeMargin
-          : mp.predictedHomeMargin;
-      const modelHomeProb =
-        mp.calibratedHomeMargin != null
-          ? spreadToWinProb(calibratedMargin)
-          : mp.predictedHomeWinProb;
-      const probEdge = modelHomeProb - bookImpliedHomeProb;
-      if (Math.abs(probEdge) >= MONEYLINE_PROB_EDGE) {
-        const side: "home" | "away" = probEdge > 0 ? "home" : "away";
-        const modelChosenProb =
-          side === "home" ? modelHomeProb : 1 - modelHomeProb;
-        const bookChosenProb =
-          side === "home" ? bookImpliedHomeProb : 1 - bookImpliedHomeProb;
-        gameBets.push({
-          gameId: game.id,
-          gameLabel: label,
-          gameDate: game.date.toISOString(),
-          market: "moneyline",
-          side,
-          bookLine: bookChosenProb,
-          bookSource: mp.bookSpreadBook ?? "implied",
-          modelValue: modelChosenProb,
-          edge: probEdge,
-          score: Math.abs(probEdge) / MONEYLINE_PROB_EDGE,
-          rationale: `Model gives ${side === "home" ? game.homeTeam.abbreviation : game.awayTeam.abbreviation} ${(modelChosenProb * 100).toFixed(0)}% win prob vs spread-implied ${(bookChosenProb * 100).toFixed(0)}%`,
         });
       }
     }

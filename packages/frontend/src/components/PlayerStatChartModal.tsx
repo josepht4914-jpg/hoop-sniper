@@ -4,9 +4,9 @@
 // click on any "Over/Under X.X PRA" pops up the same chart.
 //
 // The bars are colored: green when the game would have hit the
-// model's recommended side (over/under), red when it missed. The
+// model's recommended side, red for misses and amber for pushes. The
 // dashed amber line marks the prop number. A summary line below
-// reports "N of M games would have hit".
+// reports hits out of decided games, listing pushes separately.
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -44,10 +44,15 @@ export function PlayerStatChartModal({
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
+    setGames(null);
     setErr(null);
     fetchPlayerRecentGames(target.playerId, windowSize)
       .then((r) => {
-        if (!cancelled) setGames(r.data.games);
+        const recent = r?.data?.games;
+        if (!Array.isArray(recent) || recent.some(g => !g || typeof g !== "object")) {
+          throw new Error("Recent game data is unavailable.");
+        }
+        if (!cancelled) setGames(recent);
       })
       .catch((e) => {
         if (!cancelled) setErr((e as Error).message);
@@ -86,14 +91,14 @@ export function PlayerStatChartModal({
 
   // Hit/miss summary: how many games would have covered the
   // model's recommended side at the displayed line.
-  let hits = 0;
-  if (games) {
-    for (const g of games) {
-      const v = statValue(g);
-      if (target.side === "over" && v > target.line) hits++;
-      if (target.side === "under" && v < target.line) hits++;
-    }
-  }
+  const eligible = (games ?? []).filter(g =>
+    Number.isFinite(g.minutes) && g.minutes > 0 && Number.isFinite(statValue(g)),
+  );
+  const pushes = eligible.filter(g => statValue(g) === target.line).length;
+  const decided = eligible.length - pushes;
+  const hits = eligible.filter(g =>
+    target.side === "over" ? statValue(g) > target.line : statValue(g) < target.line,
+  ).length;
 
   // Render via portal so the modal escapes any ancestor that creates
   // a new containing block (e.g. an animated parent with `transform`).
@@ -112,6 +117,9 @@ export function PlayerStatChartModal({
     >
       <div
         className="lfg-modal-panel"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`${target.playerName} recent ${STAT_LABEL[target.stat].toLowerCase()}`}
         onClick={(e) => e.stopPropagation()}
         style={{ maxWidth: 540, padding: "22px 24px" }}
       >
@@ -119,6 +127,8 @@ export function PlayerStatChartModal({
           style={{
             display: "flex",
             justifyContent: "space-between",
+            flexWrap: "wrap",
+            overflowWrap: "anywhere",
             alignItems: "flex-start",
             marginBottom: 12,
             gap: 12,
@@ -226,7 +236,7 @@ export function PlayerStatChartModal({
             Couldn&apos;t load recent games: {err}
           </div>
         )}
-        {games && games.length === 0 && !loading && (
+        {games && eligible.length === 0 && !loading && !err && (
           <div
             style={{ color: "var(--text-secondary)", fontSize: 13, padding: "20px 0" }}
           >
@@ -234,10 +244,10 @@ export function PlayerStatChartModal({
             have run yet for the current window.
           </div>
         )}
-        {games && games.length > 0 && (
+        {eligible.length > 0 && !loading && !err && (
           <>
             <RecentGamesChart
-              games={games}
+              games={eligible}
               line={target.line}
               side={target.side}
               statValue={statValue}
@@ -246,12 +256,16 @@ export function PlayerStatChartModal({
             <div
               style={{ marginTop: 12, fontSize: 12, color: "var(--text-secondary)" }}
             >
-              <strong style={{ color: "var(--text-primary)" }}>{hits}</strong> of{" "}
-              {games.length} recent games would have hit{" "}
-              <strong>
-                {target.side === "over" ? "Over" : "Under"} {target.line.toFixed(1)}
-              </strong>
-              .
+              {decided > 0 ? (
+                <>
+                  <strong style={{ color: "var(--text-primary)" }}>{hits}</strong> of{" "}
+                  {decided} decided games would have hit{" "}
+                  <strong>
+                    {target.side === "over" ? "Over" : "Under"} {target.line.toFixed(1)}
+                  </strong>.
+                </>
+              ) : "No decided games."}
+              {pushes > 0 && ` ${pushes} ${pushes === 1 ? "push" : "pushes"} at the line.`}
             </div>
           </>
         )}
@@ -378,10 +392,10 @@ function RecentGamesChart({
         const y = yFor(v);
         const h = innerH - (y - PAD_T);
         const covers = side === "over" ? v > line : v < line;
-        const fill = covers ? "var(--success)" : "var(--danger)";
+        const fill = v === line ? "var(--warn)" : covers ? "var(--success)" : "var(--danger)";
         const labelCenterX = x + barWidth / 2;
         const labelTopY = H - PAD_B + 6;
-        const opponent = `${g.isHome ? "vs" : "@"} ${g.opponent}`;
+        const opponent = g.isHome == null ? "—" : `${g.isHome ? "vs" : "@"} ${g.opponent}`;
         const dateStr = new Date(g.date).toLocaleDateString("en-US", {
           month: "short",
           day: "numeric",
@@ -394,7 +408,7 @@ function RecentGamesChart({
               y={y - 4}
               fontSize={isDense ? 9 : 11}
               fontWeight={700}
-              fill={covers ? "var(--success)" : "var(--danger)"}
+              fill={fill}
               textAnchor="middle"
             >
               {v}

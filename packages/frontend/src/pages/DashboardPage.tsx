@@ -1,6 +1,7 @@
 import { Link } from "react-router-dom";
-import { BestBet, UpcomingGame, fetchBestBets } from "../api";
-import { useBoardFeed, fetchBoardGames } from "../hooks/useBoardFeed";
+import { BestBet, UpcomingGame } from "../api";
+import { useBestBetsFeed, useGameBoardFeed } from "../hooks/useBoardFeed";
+import { useMinuteClock } from "../hooks/useMinuteClock";
 import { ScoreboardFallback } from "../components/ScoreboardFallback";
 import { FeedFailure } from "../components/FeedFailure";
 import { readableTeamColor } from "../lib/teamColors";
@@ -17,12 +18,13 @@ const STAT_LABEL: Record<string, string> = {
 };
 
 export function DashboardPage() {
-  const props = useBoardFeed(fetchBestBets);
-  const schedule = useBoardFeed(fetchBoardGames, 450);
+  const now = useMinuteClock();
+  const props = useBestBetsFeed(now);
+  const schedule = useGameBoardFeed(now);
+  const usesBackup = schedule.status === "unavailable" || (schedule.status === "loading" && schedule.delayed);
   const picks = props.value?.data ?? [];
   const upcoming = schedule.value?.data ?? [];
   const { theme } = useTheme();
-  const backup = schedule.status === "unavailable" || (schedule.status === "loading" && schedule.delayed);
   const finalCount = upcoming.filter((g) => g.isFinal).length;
 
   // Top 4 picks, prioritized by strength tier then edge magnitude.
@@ -47,20 +49,18 @@ export function DashboardPage() {
       <header className="dash-hero">
         <div className="dash-hero-content">
           <span className="dash-hero-eyebrow">
-            {new Date().toLocaleDateString("en-US", {
-              weekday: "long", month: "long", day: "numeric", timeZone: backup ? "America/New_York" : undefined,
-            })}{backup && " ET"}
+            {now.toLocaleDateString("en-US", {
+              weekday: "long", month: "long", day: "numeric",
+              timeZone: usesBackup ? "America/New_York" : "America/Chicago",
+            })}{usesBackup ? " · ET" : " · CT"}
           </span>
           <h1 className="dash-hero-title">NBA game board</h1>
-          <p className="dash-hero-sub" role="status">
-            {backup
-              ? "NBA scores and tip times in Eastern time"
-              : schedule.status === "loading"
-                ? "Checking the schedule…"
-                : upcoming.length === 0
-                  ? "No games listed in the current schedule."
-                  : `${upcoming.length} ${upcoming.length === 1 ? "game" : "games"} · ${finalCount} final · Times shown in your time zone`}
-          </p>
+          {!usesBackup && (schedule.status === "loading" || upcoming.length > 0) && (
+            <p className="dash-hero-sub" role="status">
+              {schedule.status === "loading" ? "Checking the schedule…"
+                : `${upcoming.length} ${upcoming.length === 1 ? "game" : "games"} · ${finalCount} final · Times shown in your time zone`}
+            </p>
+          )}
         </div>
       </header>
 
@@ -72,7 +72,7 @@ export function DashboardPage() {
             View all games →
           </Link>
         </div>
-        {backup ? (
+        {usesBackup ? (
           <ScoreboardFallback retry={schedule.status === "unavailable" ? schedule.retry : undefined} />
         ) : schedule.status === "loading" ? (
           <div className="dash-game-list">
@@ -106,9 +106,11 @@ export function DashboardPage() {
           <FeedFailure label="player props" retry={props.retry} />
         ) : props.status === "loading" ? (
           <>
-            {props.delayed ? <p role="status">Still checking player projections against available lines…</p> : (
-              <div className="dash-pick-grid">
-                {[0, 1, 2, 3].map((i) => <PickSkeleton key={i} />)}
+            {props.delayed ? <p role="status" className="dash-hero-sub">Checking projections against available lines…</p> : (
+              <div className="dash-pick-grid" aria-hidden>
+                {[0, 1, 2, 3].map((i) => (
+                  <PickSkeleton key={i} />
+                ))}
               </div>
             )}
           </>
@@ -237,13 +239,8 @@ function PickCard({ pick, theme }: { pick: BestBet; theme: "light" | "dark" }) {
       <div className="dash-pick-head">
         <span className={`dash-pick-tier dash-pick-tier--${pick.strengthTier}`}>
           {tierLabel}
-          <span className="dash-pick-edge">
-            {/* Defensive: backend SHOULD always set edge, but a malformed
-                row from a partial reconciliation has previously crashed
-                this whole card with "Cannot read properties of undefined".
-                Fallback to 0.0 keeps the card rendering. */}
-            {(pick.edge ?? 0) > 0 ? "+" : ""}
-            {(pick.edge ?? 0).toFixed(1)}
+          <span className="dash-pick-edge" title="Model advantage for the displayed side">
+            +{Math.abs(pick.edge).toFixed(1)}
           </span>
         </span>
         <span className="dash-pick-game" style={{ color: teamColor }}>

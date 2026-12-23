@@ -33,6 +33,7 @@
 
 import type { PrismaClient } from "@prisma/client";
 import { ridgeFit } from "./ridgeRegression";
+import { effectHistory, eligibleEffectGame, playedForSide } from "./effectHistory";
 
 // How many recent days of game logs to include. Longer = more
 // samples per pair, but rosters change so very old data can mislead.
@@ -108,16 +109,14 @@ export async function recomputeTeammateOutEffects(
 
   for (const team of teams) {
     try {
-      // All player logs for this team in the lookback window. The
-      // `homeScore: { not: null }` filter is defense-in-depth: even
-      // though our ingest only writes PlayerGameLog rows for finished
-      // games, an explicit query-level filter prevents accidental
-      // contamination if a future ingest path ever writes mid-game
-      // partial state.
-      const logs = await prisma.playerGameLog.findMany({
+      // Keep current teammates only for games involving this team.
+      const history = await prisma.playerGameLog.findMany({
         where: {
           player: { teamId: team.id },
-          game: { date: { gte: cutoff }, homeScore: { not: null } },
+          game: {
+            ...effectHistory(asOf, cutoff),
+            OR: [{homeTeamId: team.id}, {awayTeamId: team.id}],
+          },
         },
         select: {
           playerId: true,
@@ -127,25 +126,20 @@ export async function recomputeTeammateOutEffects(
           rebounds: true,
           assists: true,
           threesMade: true,
+          game: { select: {
+            date: true, homeScore: true, awayScore: true, homeTeamId: true, awayTeamId: true,
+          } },
         },
       });
+      const logs = history.filter(l =>
+        eligibleEffectGame(l.game, asOf, cutoff) && playedForSide(l.game, team.id));
       if (logs.length === 0) continue;
 
-      // Pull each game's date so we can build per-player active
-      // windows and decide who was on the active roster on each date.
-      // PlayerGameLog often omits DNPs entirely (player didn't play =
-      // no log row at all), so we can't use "log row with minutes=0"
-      // alone. Instead we infer active-roster from log activity: a
-      // player is "active for game G" if they have at least one logged
-      // appearance within ±20 days of G. That window catches players
-      // returning from short injuries while excluding traded-away or
-      // not-yet-arrived players.
+      // Infer activity over a short window, never before the first
+      // appearance with this team. Zero-minute DNP rows are evidence
+      // of roster membership, but do not count toward a player's MPG.
       const ACTIVE_WINDOW_DAYS = 20;
-      const gameDates = await prisma.game.findMany({
-        where: { id: { in: [...new Set(logs.map((l) => l.gameId))] } },
-        select: { id: true, date: true },
-      });
-      const dateById = new Map(gameDates.map((g) => [g.id, g.date]));
+      const dateById = new Map(logs.map(l => [l.gameId, l.game.date]));
 
       // For each player, compute their list of game dates they have
       // logs for (= recent activity stamps) AND average minutes when
@@ -182,7 +176,7 @@ export async function recomputeTeammateOutEffects(
 
       const isActiveOnDate = (playerId: string, date: Date): boolean => {
         const dates = playerLogDates.get(playerId);
-        if (!dates || dates.length === 0) return false;
+        if (!dates || dates.length === 0 || dates[0] > date) return false;
         const t = date.getTime();
         const window = ACTIVE_WINDOW_DAYS * 86400000;
         // Binary-search-friendly linear pass — typical len ~70-100.

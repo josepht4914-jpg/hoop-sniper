@@ -1,4 +1,5 @@
 import { PrismaClient, Prisma } from "@prisma/client";
+import { databaseConnectionCode } from "./services/observability/databaseAvailability";
 
 // Transient-error retry layer for Postgres connections.
 //
@@ -38,7 +39,14 @@ const TRANSIENT_ERROR_CODES = new Set([
   "P2024", // Timed out fetching a new connection from the pool (burst load)
 ]);
 
-function isTransientPrismaError(err: unknown): boolean {
+// Only transport failures justify briefly pausing other database reads.
+// A slow query or a full connection pool is not proof of an unreachable host.
+export function isDatabaseUnreachable(err: unknown): boolean {
+  const code = databaseConnectionCode(err);
+  return code === "P1001" || code === "P1002";
+}
+
+export function isTransientPrismaError(err: unknown): boolean {
   if (err instanceof Prisma.PrismaClientKnownRequestError) {
     return TRANSIENT_ERROR_CODES.has(err.code);
   }
@@ -69,6 +77,7 @@ export async function withRetry<T>(
 ): Promise<T> {
   const attempts = options.attempts ?? 3;
   const baseDelay = options.baseDelayMs ?? 200;
+  const started = Date.now();
   let lastErr: unknown;
   for (let i = 0; i < attempts; i++) {
     try {
@@ -76,6 +85,9 @@ export async function withRetry<T>(
     } catch (err) {
       lastErr = err;
       if (!isTransientPrismaError(err)) throw err;
+      // Do not multiply a multi-second connection timeout by three. Keep
+      // the existing short retry path for immediate cold-start failures.
+      if (isDatabaseUnreachable(err) && Date.now() - started >= 1_500) throw err;
       if (i === attempts - 1) break;
       const delay = baseDelay * Math.pow(2, i); // 200ms, 400ms, 800ms…
       // eslint-disable-next-line no-console

@@ -85,67 +85,43 @@ export interface HomeCourtResidualsResult {
   computedAt: Date;
 }
 
-// Compute opponent-adjusted home-court residuals for every team with
-// games in the lookback window. Pure function — pulls from Game and
-// EloRating only. Caller is expected to cache the result for ~1 day
-// (this is stable; recomputing per-request would be wasteful).
+// Use one pregame rating pair per matchup. Today's Elo includes the very
+// results being evaluated and therefore biases the residuals.
 export async function computeHomeCourtResiduals(
   prisma: PrismaClient,
+  asOf: Date = new Date(),
 ): Promise<HomeCourtResidualsResult> {
-  const since = new Date(Date.now() - LOOKBACK_DAYS * 86_400_000);
-  // Pull finished games + each team's CURRENT ELO. Per-game pre-tipoff
-  // ELO would be more precise, but EloRating only stores the latest
-  // snapshot, not history. Using current ELO biases residuals toward
-  // 0 for teams whose strength has changed mid-window (e.g., late-
-  // season risers); the bias is small and washes out in aggregate.
-  const games = await prisma.game.findMany({
-    where: {
-      date: { gte: since },
-      homeScore: { not: null },
-      awayScore: { not: null },
-    },
+  const cutoff = new Date(Math.min(asOf.getTime(), Date.now()));
+  const since = new Date(cutoff.getTime() - LOOKBACK_DAYS * 86_400_000);
+  const games = await prisma.eloHistory.findMany({
+    where: { isHome: true, gameDate: { gte: since, lt: cutoff } },
     select: {
-      homeTeamId: true,
-      awayTeamId: true,
-      homeScore: true,
-      awayScore: true,
+      preRating: true,
+      opponentRating: true,
+      marginOfVictory: true,
+      game: { select: { homeTeamId: true, awayTeamId: true } },
     },
   });
-  if (games.length === 0) {
-    return {
-      byTeam: new Map(),
-      leagueAvgHomeBoost: 0,
-      leagueAvgRoadDelta: 0,
-      totalGames: 0,
-      computedAt: new Date(),
-    };
-  }
-  const elos = await prisma.eloRating.findMany({
-    select: { teamId: true, rating: true },
-  });
-  const eloByTeam = new Map(elos.map((e) => [e.teamId, e.rating]));
   // Per-team residual accumulators.
   const homeResiduals = new Map<string, number[]>();
   const roadResiduals = new Map<string, number[]>();
   let leagueResidualSum = 0;
   let leagueCount = 0;
   for (const g of games) {
-    const homeElo = eloByTeam.get(g.homeTeamId);
-    const awayElo = eloByTeam.get(g.awayTeamId);
-    if (homeElo == null || awayElo == null) continue;
+    const { homeTeamId, awayTeamId } = g.game;
     // Expected margin assuming NEUTRAL court — no HCA boost. Diff
     // matches the prediction formula's pre-HCA team strength delta.
-    const expectedNeutral = (homeElo - awayElo) / ELO_PER_POINT;
-    const actualMargin = (g.homeScore ?? 0) - (g.awayScore ?? 0);
+    const expectedNeutral = (g.preRating - g.opponentRating) / ELO_PER_POINT;
+    const actualMargin = g.marginOfVictory;
     const residual = actualMargin - expectedNeutral;
     leagueResidualSum += residual;
     leagueCount++;
-    if (!homeResiduals.has(g.homeTeamId)) homeResiduals.set(g.homeTeamId, []);
-    homeResiduals.get(g.homeTeamId)!.push(residual);
+    if (!homeResiduals.has(homeTeamId)) homeResiduals.set(homeTeamId, []);
+    homeResiduals.get(homeTeamId)!.push(residual);
     // Road perspective: from the AWAY team's view, the residual is
     // sign-flipped (positive home residual = away under-performed).
-    if (!roadResiduals.has(g.awayTeamId)) roadResiduals.set(g.awayTeamId, []);
-    roadResiduals.get(g.awayTeamId)!.push(-residual);
+    if (!roadResiduals.has(awayTeamId)) roadResiduals.set(awayTeamId, []);
+    roadResiduals.get(awayTeamId)!.push(-residual);
   }
   const leagueAvgHomeBoost = leagueCount > 0 ? leagueResidualSum / leagueCount : 0;
   // League average road delta is the negation by symmetry — every home
@@ -208,22 +184,33 @@ export async function computeHomeCourtResiduals(
 // hundreds of redundant ~1500-row queries. TTL = 6 hours; refresh
 // happens lazily on the next call after expiry. For a forced
 // recompute (after schedule re-ingest, etc.), call invalidate().
-let cached: HomeCourtResidualsResult | null = null;
+type Entry = { cached?: HomeCourtResidualsResult; pending?: Promise<HomeCourtResidualsResult> };
+let cache = new WeakMap<PrismaClient, Entry>();
 const CACHE_TTL_MS = 6 * 3600 * 1000;
 
 export async function getHomeCourtResiduals(
   prisma: PrismaClient,
+  asOf?: Date,
 ): Promise<HomeCourtResidualsResult> {
   const now = Date.now();
-  if (cached && now - cached.computedAt.getTime() < CACHE_TTL_MS) {
-    return cached;
+  // Historical calls must never consume or replace the live cache.
+  if (asOf && asOf.getTime() <= now) return computeHomeCourtResiduals(prisma, asOf);
+  const entry = cache.get(prisma) ?? {};
+  if (entry.cached && now - entry.cached.computedAt.getTime() < CACHE_TTL_MS) {
+    return entry.cached;
   }
-  cached = await computeHomeCourtResiduals(prisma);
-  return cached;
+  if (entry.pending) return entry.pending;
+  cache.set(prisma, entry);
+  entry.pending = computeHomeCourtResiduals(prisma)
+    .then(result => entry.cached = result)
+    .finally(() => { entry.pending = undefined; });
+  return entry.pending;
 }
 
 export function invalidateHomeCourtCache(): void {
-  cached = null;
+  // A scan begun before a successful Elo write can still finish. Isolate
+  // it from new readers rather than letting it replace the fresh values.
+  cache = new WeakMap();
 }
 
 // Helper: combined home-court adjustment for a specific matchup.

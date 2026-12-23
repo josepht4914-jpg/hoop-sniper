@@ -46,6 +46,19 @@ it("distinguishes stale or malformed responses from a valid empty list", () => {
   expect(parseScoreboard({ events: [] }, day)).toEqual([]);
 });
 
+it("rejects impossible NBA finals while preserving in-progress ties and other usable games", () => {
+  const scores = (home: string, away: string) => ({
+    ...game, id:"403", competitions:[{competitors:game.competitions[0].competitors.map(t =>
+      ({...t, score:t.homeAway === "home" ? home : away}))}],
+  });
+  for (const invalid of [scores("0","0"), scores("101","101"), scores("0","98"), scores("104","0")]) {
+    expect(() => parseScoreboard({events:[invalid]}, day)).toThrow("No current scoreboard data");
+    expect(parseScoreboard({events:[invalid,game]}, day).map(g => g.id)).toEqual([game.id]);
+  }
+  const inProgress = {...scores("109","109"), status:{type:{state:"in",completed:false,shortDetail:"OT"}}};
+  expect(parseScoreboard({events:[inProgress]}, day)[0]).toMatchObject({homeScore:109,awayScore:109,status:"OT"});
+});
+
 it("moves between calendar days across short, long and year-end Eastern days", () => {
   // Spring and autumn clock changes make adding 24 hours unreliable.
   expect(scoreboardDay(new Date("2026-03-08T05:10Z"), -1)).toBe("20260307");

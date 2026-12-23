@@ -1,6 +1,8 @@
+import { lineupDates, loadLineups } from "./lineupData";
+import { priorFinals, hasDecidedScore } from "../services/analytics/scoreEligibility";
 import { FastifyInstance } from "fastify";
 import prisma from "../db";
-import { getShotAggregation } from "../services/analytics/shotAggregation";
+import { getShotAggregation, isFreeThrow, pointsForShot } from "../services/analytics/shotAggregation";
 import { computeOnOff } from "../services/analytics/onoff";
 import { ingestGamePlayByPlay } from "../services/ingest/nbaPlayByPlay";
 
@@ -12,7 +14,7 @@ export async function playerRoutes(app: FastifyInstance): Promise<void> {
       limit?: string;
       search?: string;
     };
-    const take = Math.min(parseInt(limit, 10) || 25, 1000);
+    const take = Math.min(Math.max(1, parseInt(limit, 10) || 25), 1000);
     const skip = (Math.max(parseInt(page, 10) || 1, 1) - 1) * take;
 
     // Tokenize on whitespace so "santi al" matches "Santi Aldama"
@@ -63,63 +65,78 @@ export async function playerRoutes(app: FastifyInstance): Promise<void> {
   app.get<{ Params: { id: string } }>("/:id", async (request, reply) => {
     const { id } = request.params;
 
-    const player = await prisma.player.findUnique({
+    const finals = priorFinals(new Date());
+    const record = await prisma.player.findUnique({
       where: { id },
       include: {
         team: true,
+        gameLogs: {
+          where: { minutes: { gt: 0 }, game: finals },
+          orderBy: [{ game: { date: "desc" } }, { gameId: "asc" }],
+          take: 1,
+          select: { game: { select: { season: true } } },
+        },
       },
     });
 
-    if (!player) {
+    if (!record) {
       return reply.status(404).send({ error: true, message: "Player not found", statusCode: 404 });
     }
 
-    // Season totals — three sources, in priority order:
-    //   1. PlayerGameLog box-score rows (sum of actual game-by-game
-    //      points/rebs/ast — includes free throws, the real number)
-    //   2. PlayerStats.season scope (NBA.com per-game averages × games)
-    //   3. Shot-table fallback (only meaningful for FG points; misses FTs)
-    //
-    // The shot-table fallback was the original implementation but it
-    // shipped with a bug: shot_type values are "2PT Field Goal" /
-    // "3PT Field Goal" in the DB, not "2PT" / "3PT", so the exact-match
-    // filters always returned 0. Even with that fixed, shots-derived
-    // points exclude free throws (about 6+ PPG for many stars). Real
-    // game logs are the right source when we have them.
-    const [logAgg, seasonStat, madeCount, totalShots, made2pt, made3pt] = await Promise.all([
-      prisma.playerGameLog.aggregate({
-        where: { playerId: id, minutes: { gt: 0 } },
+    // Anchor to the last logged season. Mixing career totals into a single
+    // season made the profile inconsistent after a season change.
+    const { gameLogs, ...player } = record;
+    const seasonStat = gameLogs.length ? null : await prisma.playerStats.findFirst({
+      where: { playerId: id, scope: "season", gamesPlayed: { gt: 0 } },
+      orderBy: [{ season: "desc" }, { fetchedAt: "desc" }],
+      select: { season: true, gamesPlayed: true, pointsPerGame: true, reboundsPerGame: true, assistsPerGame: true, threesMadePerGame: true },
+    });
+    const shotAnchor = gameLogs.length || seasonStat ? null : await prisma.shot.findFirst({
+      where: { playerId: id, game: finals },
+      orderBy: [{ game: { date: "desc" } }, { gameId: "asc" }],
+      select: { game: { select: { season: true } } },
+    });
+    const season = gameLogs[0]?.game.season ?? seasonStat?.season ?? shotAnchor?.game.season ?? null;
+    const scope = { ...finals, season };
+    const [logAgg, groups] = await Promise.all([
+      gameLogs.length ? prisma.playerGameLog.aggregate({
+        where: { playerId: id, minutes: { gt: 0 }, game: scope },
         _sum: { points: true, rebounds: true, assists: true, threesMade: true },
         _count: true,
+      }) : null,
+      prisma.shot.groupBy({
+        by: ["made", "shotType"],
+        where: { playerId: id, game: scope },
+        _count: { _all: true },
       }),
-      prisma.playerStats.findFirst({
-        where: { playerId: id, scope: "season" },
-        select: { gamesPlayed: true, pointsPerGame: true, reboundsPerGame: true, assistsPerGame: true, threesMadePerGame: true },
-      }),
-      prisma.shot.count({ where: { playerId: id, made: true } }),
-      prisma.shot.count({ where: { playerId: id } }),
-      prisma.shot.count({ where: { playerId: id, made: true, shotType: { startsWith: "2PT" } } }),
-      prisma.shot.count({ where: { playerId: id, made: true, shotType: { startsWith: "3PT" } } }),
     ]);
-
-    const logGames = logAgg._count ?? 0;
-    const logPoints = logAgg._sum.points ?? 0;
-    const logRebounds = logAgg._sum.rebounds ?? 0;
-    const logAssists = logAgg._sum.assists ?? 0;
-    const logThrees = logAgg._sum.threesMade ?? 0;
+    let totalShots = 0, made2pt = 0, made3pt = 0;
+    for (const row of groups) {
+      if (isFreeThrow(row.shotType)) continue;
+      totalShots += row._count._all;
+      if (!row.made) continue;
+      if (pointsForShot(row.shotType, true) === 3) made3pt += row._count._all;
+      else made2pt += row._count._all;
+    }
+    const madeCount = made2pt + made3pt;
+    const logGames = logAgg?._count ?? 0;
+    const logPoints = logAgg?._sum.points ?? 0;
+    const logRebounds = logAgg?._sum.rebounds ?? 0;
+    const logAssists = logAgg?._sum.assists ?? 0;
+    const logThrees = logAgg?._sum.threesMade ?? 0;
 
     let totalPoints: number;
     let totalRebounds: number;
     let totalAssists: number;
     let totalThrees: number;
     let pointsSource: "game_logs" | "season_avg" | "shots_fallback";
-    if (logGames > 0 && logPoints > 0) {
+    if (logGames > 0) {
       totalPoints = logPoints;
       totalRebounds = logRebounds;
       totalAssists = logAssists;
       totalThrees = logThrees;
       pointsSource = "game_logs";
-    } else if (seasonStat && seasonStat.gamesPlayed > 0 && seasonStat.pointsPerGame > 0) {
+    } else if (seasonStat && seasonStat.gamesPlayed > 0 && seasonStat.pointsPerGame >= 0) {
       totalPoints = Math.round(seasonStat.pointsPerGame * seasonStat.gamesPlayed);
       totalRebounds = Math.round(seasonStat.reboundsPerGame * seasonStat.gamesPlayed);
       totalAssists = Math.round(seasonStat.assistsPerGame * seasonStat.gamesPlayed);
@@ -139,6 +156,7 @@ export async function playerRoutes(app: FastifyInstance): Promise<void> {
       data: {
         ...player,
         seasonTotals: {
+          season,
           totalShots,
           shotsMade: madeCount,
           fgPct: totalShots > 0 ? madeCount / totalShots : 0,
@@ -251,14 +269,14 @@ export async function playerRoutes(app: FastifyInstance): Promise<void> {
       };
     }
 
-    const shots = await prisma.shot.findMany({
+    const shots = (await prisma.shot.findMany({
       where: {
         playerId: id,
         ...(season ? { game: { season } } : {}),
         ...(gameIdFilter ? { gameId: { in: gameIdFilter } } : {}),
       },
       select: { x: true, y: true, made: true, shotType: true, shotZone: true, shotDistance: true },
-    });
+    })).filter(s => !isFreeThrow(s.shotType));
 
     const result = getShotAggregation(shots, {
       mode: zone as "hex" | "zone",
@@ -332,7 +350,7 @@ export async function playerRoutes(app: FastifyInstance): Promise<void> {
       },
     });
     reply.header("Cache-Control", "public, max-age=300");
-    return { data: { gameId, shots } };
+    return { data: { gameId, shots: shots.filter(s => !isFreeThrow(s.shotType)) } };
   });
 
   // POST /api/players/:id/game-shots/fetch — on-demand shot ingest
@@ -368,7 +386,7 @@ export async function playerRoutes(app: FastifyInstance): Promise<void> {
       select: { x: true, y: true, made: true, shotType: true, shotZone: true, shotDistance: true },
     });
     if (existing.length > 0) {
-      return { data: { gameId, shots: existing, source: "db" as const } };
+      return { data: { gameId, shots: existing.filter(s => !isFreeThrow(s.shotType)), source: "db" as const } };
     }
     // Trigger the ingest. Errors here typically mean NBA.com returned
     // a 404/410 (older games purged from their stats endpoint) or a
@@ -392,7 +410,7 @@ export async function playerRoutes(app: FastifyInstance): Promise<void> {
       where: { playerId: id, gameId },
       select: { x: true, y: true, made: true, shotType: true, shotZone: true, shotDistance: true },
     });
-    return { data: { gameId, shots: fresh, source: "fetched" as const } };
+    return { data: { gameId, shots: fresh.filter(s => !isFreeThrow(s.shotType)), source: "fetched" as const } };
   });
 
   // GET /api/players/:id/recent-games — per-game stat breakdown for the
@@ -424,10 +442,7 @@ export async function playerRoutes(app: FastifyInstance): Promise<void> {
       const filter = {
         playerId: id,
         minutes: { gt: 0 },
-        game: {
-          homeScore: { not: null },
-          awayScore: { not: null },
-        },
+        game: priorFinals(new Date()),
       };
       const total = await prisma.playerGameLog.count({ where: filter });
       const logs = await prisma.playerGameLog.findMany({
@@ -444,7 +459,7 @@ export async function playerRoutes(app: FastifyInstance): Promise<void> {
         //     (which are full-game totals). Better to hide the
         //     in-progress game entirely and re-add once it ends.
         where: filter,
-        orderBy: { game: { date: "desc" } },
+        orderBy: [{ game: { date: "desc" } }, { gameId: "asc" }],
         take,
         skip,
         select: {
@@ -560,7 +575,9 @@ export async function playerRoutes(app: FastifyInstance): Promise<void> {
       const medTov = medianOptional((l) => l.turnovers);
       const medPf = medianOptional((l) => l.personalFouls);
       const medPlusMinus = medianOptional((l) => l.plusMinus);
-      const med3pm = medianOf((l) => l.threesMade);
+      const med3pm = medianOf((l) => sum3pa.count === 0 || l.threesAttempted != null ? l.threesMade : null);
+      const med2pm = medianOptional((l) => l.threesAttempted == null ? null : l.fgMade - l.threesMade);
+      const med2pa = medianOptional((l) => l.threesAttempted == null ? null : l.fgAttempted - l.threesAttempted);
       const med3pa = medianOptional((l) => l.threesAttempted);
       const medFgm = medianOf((l) => l.fgMade);
       const medFga = medianOf((l) => l.fgAttempted);
@@ -617,10 +634,8 @@ export async function playerRoutes(app: FastifyInstance): Promise<void> {
         // match the "X/Y over N games" displayed on the splits cards.
         threesMadePerGame: med3pm,
         threesAttPerGame: have3pa ? med3pa.value : null,
-        twosMadePerGame:
-          have3pa && typeof med3pa.value === "number" ? medFgm - med3pm : null,
-        twosAttPerGame:
-          have3pa && typeof med3pa.value === "number" ? medFga - med3pa.value : null,
+        twosMadePerGame: med2pm.value,
+        twosAttPerGame: med2pa.value,
         fgMadePerGame: medFgm,
         fgAttPerGame: medFga,
         ftMadePerGame: medFtm,
@@ -671,11 +686,11 @@ export async function playerRoutes(app: FastifyInstance): Promise<void> {
       // order via the array index, so order at the source matters.
       // Frontend can still reverse if it wants chronological.
       const games = logs.map((l) => {
-        const isHome = l.game.homeTeamId === player.teamId;
-        const opponent = isHome ? l.game.awayTeam.abbreviation : l.game.homeTeam.abbreviation;
+        const isHome = l.game.homeTeamId === player.teamId ? true : l.game.awayTeamId === player.teamId ? false : null;
+        const opponent = isHome == null ? "—" : isHome ? l.game.awayTeam.abbreviation : l.game.homeTeam.abbreviation;
         // Win/loss: compare the player's team score to the opponent's.
         let result: "W" | "L" | null = null;
-        if (l.game.homeScore != null && l.game.awayScore != null) {
+        if (isHome != null && hasDecidedScore(l.game) && l.game.homeScore != null && l.game.awayScore != null) {
           const playerTeamScore = isHome ? l.game.homeScore : l.game.awayScore;
           const opponentScore = isHome ? l.game.awayScore : l.game.homeScore;
           result = playerTeamScore > opponentScore ? "W" : "L";
@@ -686,8 +701,8 @@ export async function playerRoutes(app: FastifyInstance): Promise<void> {
           opponent,
           isHome,
           result,
-          teamScore: isHome ? l.game.homeScore : l.game.awayScore,
-          opponentScore: isHome ? l.game.awayScore : l.game.homeScore,
+          teamScore: isHome == null ? null : isHome ? l.game.homeScore : l.game.awayScore,
+          opponentScore: isHome == null ? null : isHome ? l.game.awayScore : l.game.homeScore,
           minutes: l.minutes,
           points: l.points,
           rebounds: l.rebounds,
@@ -740,8 +755,11 @@ export async function playerRoutes(app: FastifyInstance): Promise<void> {
   // GET /api/players/:id/onoff — on/off plus/minus metrics
   app.get<{ Params: { id: string } }>("/:id/onoff", async (request, reply) => {
     const { id } = request.params;
-    const { from, to } = request.query as { from?: string; to?: string };
-
+    const parsed = lineupDates.safeParse(request.query);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: true, message: "Invalid lineup dates", statusCode: 400 });
+    }
+    const { from, to } = parsed.data;
     const player = await prisma.player.findUnique({ where: { id } });
     if (!player) {
       return reply.status(404).send({ error: true, message: "Player not found", statusCode: 404 });
@@ -751,44 +769,7 @@ export async function playerRoutes(app: FastifyInstance): Promise<void> {
     if (from) dateFilter.date = { ...dateFilter.date, gte: new Date(from) };
     if (to) dateFilter.date = { ...dateFilter.date, lte: new Date(to) };
 
-    // Filter in Postgres, not JS (July 2026 perf audit). This used to
-    // load the ENTIRE lineup_snapshots table per request and let
-    // computeOnOff walk it — tens of thousands of rows over the wire
-    // to use a few hundred. "On" stints are any snapshot whose CSV
-    // lineup contains the player (the `contains` arms — also covers
-    // pre-trade stints with an old team). "Off" stints only make sense
-    // within the player's team's games, so we scope to those rather
-    // than counting every league-wide game the player sat (which the
-    // old full-table scan silently did, from the home team's
-    // perspective — pure noise in the off-court denominator).
-    // Most-recent-first + cap bounds the worst case; one team plays
-    // ~2.5k stints a season, so the cap only bites on multi-season
-    // backfills, and drops the oldest data first when it does.
-    const SNAPSHOT_CAP = 25_000;
-    const snapshots = await prisma.lineupSnapshot.findMany({
-      where: {
-        game: dateFilter,
-        OR: [
-          ...(player.teamId
-            ? [
-                { game: { homeTeamId: player.teamId } },
-                { game: { awayTeamId: player.teamId } },
-              ]
-            : []),
-          { homePlayers: { contains: id } },
-          { awayPlayers: { contains: id } },
-        ],
-      },
-      select: {
-        homePlayers: true,
-        awayPlayers: true,
-        homePoints: true,
-        awayPoints: true,
-      },
-      orderBy: { game: { date: "desc" } },
-      take: SNAPSHOT_CAP,
-    });
-
+    const snapshots = await loadLineups([id], dateFilter);
     const result = computeOnOff(id, snapshots);
 
     reply.header("Cache-Control", "public, max-age=60");

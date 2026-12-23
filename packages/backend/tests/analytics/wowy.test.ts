@@ -6,15 +6,15 @@ describe("computeWowy", () => {
 
   const snapshots: LineupSnapshotInput[] = [
     // Both A and B on home side
-    { homePlayers: "pA,pB,pC,pD,pE", awayPlayers: "pF,pG,pH,pI,pJ", homePoints: 12, awayPoints: 8 },
+    { gameId: "g1", homePlayers: "pA,pB,pC,pD,pE", awayPlayers: "pF,pG,pH,pI,pJ", homePoints: 12, awayPoints: 8 },
     // A on, B off (home side)
-    { homePlayers: "pA,pC,pD,pE,pX", awayPlayers: "pF,pG,pH,pI,pJ", homePoints: 5, awayPoints: 7 },
+    { gameId: "g1", homePlayers: "pA,pC,pD,pE,pX", awayPlayers: "pF,pG,pH,pI,pJ", homePoints: 5, awayPoints: 7 },
     // A off, B on (home side)
-    { homePlayers: "pB,pC,pD,pE,pX", awayPlayers: "pF,pG,pH,pI,pJ", homePoints: 6, awayPoints: 6 },
+    { gameId: "g1", homePlayers: "pB,pC,pD,pE,pX", awayPlayers: "pF,pG,pH,pI,pJ", homePoints: 6, awayPoints: 6 },
     // Both off
-    { homePlayers: "pC,pD,pE,pX,pY", awayPlayers: "pF,pG,pH,pI,pJ", homePoints: 3, awayPoints: 5 },
+    { gameId: "g1", homePlayers: "pC,pD,pE,pX,pY", awayPlayers: "pF,pG,pH,pI,pJ", homePoints: 3, awayPoints: 5 },
     // Both on (away side)
-    { homePlayers: "pF,pG,pH,pI,pJ", awayPlayers: "pA,pB,pC,pD,pE", homePoints: 4, awayPoints: 10 },
+    { gameId: "g2", homePlayers: "pF,pG,pH,pI,pJ", awayPlayers: "pA,pB,pC,pD,pE", homePoints: 4, awayPoints: 10 },
   ];
 
   it("should split stints into correct buckets", () => {
@@ -53,6 +53,7 @@ describe("computeWowy", () => {
     expect(result.bothOn.stints).toBe(0);
     expect(result.aOnBOff.stints).toBe(0);
     expect(result.aOffBOn.stints).toBe(0);
-    expect(result.bothOff.stints).toBe(5);
+    // Games without either participant do not count as bench stints.
+    expect(result.bothOff.stints).toBe(0);
   });
 });

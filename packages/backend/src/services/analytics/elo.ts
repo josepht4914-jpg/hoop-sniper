@@ -65,7 +65,10 @@ export function expectedScore(selfRating: number, oppRating: number, homeAdj = 0
 
 export function movMultiplier(marginOfVictory: number, winnerEloDiff: number): number {
   const absMov = Math.abs(marginOfVictory);
-  const denom = 7.5 + 0.006 * winnerEloDiff;
+  // Beyond a 1,250-point upset the linear denominator changes sign.
+  // Bound the extrapolation so an underdog win never deducts Elo. The
+  // replay engine still applies its existing 50-point per-game cap.
+  const denom = Math.max(1, 7.5 + 0.006 * winnerEloDiff);
   return Math.pow(absMov + 3, 0.8) / denom;
 }
 
