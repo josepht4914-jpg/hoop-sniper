@@ -19,6 +19,15 @@ const LandingPage = lazy(() =>
 const PlayersPage = lazy(() =>
   import("./pages/PlayersPage").then((m) => ({ default: m.PlayersPage })),
 );
+const NbaRosterPage = lazy(() =>
+  import("./components/NbaDirectory").then((m) => ({ default: m.NbaRosterPage })),
+);
+const NbaPlayerPage = lazy(() =>
+  import("./pages/NbaPlayerPage").then((m) => ({ default: m.NbaPlayerPage })),
+);
+const NbaGamePage = lazy(() =>
+  import("./pages/NbaGamePage").then((m) => ({ default: m.NbaGamePage })),
+);
 const PlayerPage = lazy(() =>
   import("./pages/PlayerPage").then((m) => ({ default: m.PlayerPage })),
 );
@@ -174,6 +183,9 @@ function AppShell() {
               <Route path="/games/:id" element={<GameMatchupPage />} />
               <Route path="/players" element={<PlayersPage />} />
               <Route path="/players/:id" element={<PlayerPage />} />
+              <Route path="/nba/games/:id" element={<NbaGamePage />} />
+              <Route path="/nba/players/:id" element={<NbaPlayerPage />} />
+              <Route path="/nba/rosters/:id" element={<NbaRosterPage />} />
               <Route path="/matchups" element={<MatchupExplorer />} />
               <Route path="/admin" element={<AdminPage />} />
               <Route path="/feedback" element={<FeedbackInboxPage />} />

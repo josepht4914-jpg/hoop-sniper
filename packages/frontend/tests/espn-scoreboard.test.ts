@@ -20,7 +20,7 @@ it("uses Eastern dates across midnight in both winter and summer", () => {
 
 it("keeps away/home scores, rejects invalid IDs and wrong dates, and deduplicates", () => {
   const rows = parseScoreboard({ events: [
-    game, game, null, { ...game, id: "1?redirect" },
+    game, game, null, { ...game, id: "1?redirect" }, { ...game, id: "1234567890123" },
     { ...game, id: "2", date: "2026-12-23T05:00Z" },
   ] }, day);
   expect(rows).toHaveLength(1);
@@ -44,4 +44,13 @@ it("distinguishes stale or malformed responses from a valid empty list", () => {
   expect(() => parseScoreboard({ events: [{ ...game, competitions: [] }] }, day)).toThrow();
   expect(() => parseScoreboard({}, day)).toThrow();
   expect(parseScoreboard({ events: [] }, day)).toEqual([]);
+});
+
+it("moves between calendar days across short, long and year-end Eastern days", () => {
+  // Spring and autumn clock changes make adding 24 hours unreliable.
+  expect(scoreboardDay(new Date("2026-03-08T05:10Z"), -1)).toBe("20260307");
+  expect(scoreboardDay(new Date("2026-03-09T03:50Z"), 1)).toBe("20260309");
+  expect(scoreboardDay(new Date("2026-11-01T04:10Z"), 1)).toBe("20261102");
+  expect(scoreboardDay(new Date("2026-11-02T04:30Z"), -1)).toBe("20261031");
+  expect(scoreboardDay(new Date("2027-01-01T01:00Z"), 1)).toBe("20270101");
 });

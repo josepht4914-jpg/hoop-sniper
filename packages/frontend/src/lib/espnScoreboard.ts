@@ -14,9 +14,13 @@ const easternDate = new Intl.DateTimeFormat("en-US", {
   timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit",
 });
 
-export function scoreboardDay(date: Date): string {
+export type DayOffset = -1 | 0 | 1;
+
+export function scoreboardDay(date: Date, offset: DayOffset = 0): string {
   const parts = easternDate.formatToParts(date);
-  return ["year", "month", "day"].map(type => parts.find(p => p.type === type)?.value).join("");
+  const [year, month, day] = ["year", "month", "day"].map(type =>
+    Number(parts.find(p => p.type === type)?.value));
+  return new Date(Date.UTC(year, month - 1, day + offset)).toISOString().slice(0, 10).replace(/-/g, "");
 }
 
 type Team = { homeAway?: string; team?: { abbreviation?: string }; score?: string };
@@ -36,7 +40,7 @@ export function parseScoreboard(body: unknown, day: string): ScoreboardGame[] {
   const games = new Map<string, ScoreboardGame>();
   for (const event of events) {
     const id = event?.id;
-    if (typeof id !== "string" || !/^[1-9]\d{0,14}$/.test(id)) continue;
+    if (typeof id !== "string" || !/^[1-9]\d{0,11}$/.test(id)) continue;
     if (typeof event.date !== "string" || !event.date.endsWith("Z")) continue;
     const tip = new Date(event.date);
     if (!Number.isFinite(+tip) || scoreboardDay(tip) !== day) continue;
@@ -66,8 +70,8 @@ export function parseScoreboard(body: unknown, day: string): ScoreboardGame[] {
   return [...games.values()].sort((a, b) => +a.tip - +b.tip);
 }
 
-export async function loadScoreboard(signal: AbortSignal) {
-  const day = scoreboardDay(new Date());
+export async function loadScoreboard(signal: AbortSignal, offset: DayOffset = 0) {
+  const day = scoreboardDay(new Date(), offset);
   const response = await fetch(
     `/scores/nba?dates=${day}`,
     { signal, cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer" },
@@ -75,6 +79,6 @@ export async function loadScoreboard(signal: AbortSignal) {
   if (!response.ok) throw new Error("ESPN scoreboard unavailable");
   const games = parseScoreboard(await response.json(), day);
   const checked = new Date();
-  if (scoreboardDay(checked) !== day) throw new Error("Scoreboard date changed");
-  return { games, checked };
+  if (scoreboardDay(checked, offset) !== day) throw new Error("Scoreboard date changed");
+  return { games, checked, day };
 }

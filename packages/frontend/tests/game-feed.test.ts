@@ -1,6 +1,6 @@
 // Run from packages/frontend with bun test tests/game-feed.test.ts
 import { afterEach, expect, it, mock, setSystemTime } from "bun:test";
-import { fetchGameLines, fetchGameMatchup } from "../src/api";
+import { fetchElo, fetchEloHistory, fetchGameLines, fetchGameMatchup } from "../src/api";
 
 const originalFetch = globalThis.fetch;
 afterEach(() => {
@@ -58,4 +58,19 @@ it("keeps private 5xx messages out of the UI and retries clean empty markets", a
   expect((await fetchGameLines("d")).data?.playerProps.p).toHaveLength(1);
   await fetchGameLines("d");
   expect(fetch).toHaveBeenCalledTimes(3);
+});
+
+it("does not show expired Elo ratings or history as current during an outage", async () => {
+  const now = Date.now();
+  const fetch = mock()
+    .mockResolvedValueOnce(Response.json({ data: [{ teamId: "qa-elo", rating: 1500 }] }))
+    .mockResolvedValueOnce(Response.json({ data: { history: [] } }))
+    .mockImplementation(async () => Response.json({ error: true }, { status: 503 }));
+  globalThis.fetch = fetch as unknown as typeof globalThis.fetch;
+  await fetchElo();
+  await fetchEloHistory("qa-elo");
+  setSystemTime(now + 61_000);
+  await expect(fetchElo()).rejects.toThrow("Data temporarily unavailable.");
+  await expect(fetchEloHistory("qa-elo")).rejects.toThrow("Data temporarily unavailable.");
+  expect(fetch).toHaveBeenCalledTimes(4);
 });

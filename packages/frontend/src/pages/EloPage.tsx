@@ -1,5 +1,6 @@
 import { useBoardFeed } from "../hooks/useBoardFeed";
-import { FeedFailure } from "../components/FeedFailure";
+import { NbaStandings } from "../components/NbaStandings";
+import { ModelNotice } from "../components/NbaShared";
 import { Link } from "react-router-dom";
 import { fetchElo } from "../api";
 import { readableTeamColor } from "../lib/teamColors";
@@ -8,7 +9,8 @@ import { TeamLogo } from "../components/TeamLogo";
 import { DocumentHead } from "../components/DocumentHead";
 
 export function EloPage() {
-  const feed = useBoardFeed(fetchElo);
+  const feed = useBoardFeed(fetchElo, 450);
+  const backup = feed.status === "unavailable" || (feed.status === "loading" && feed.delayed);
   const rows = feed.value?.data ?? [];
   const { theme } = useTheme();
 
@@ -30,13 +32,14 @@ export function EloPage() {
         >
           ELO Ratings
         </h1>
-        <p className="lfg-page-lead">
-          Every team&apos;s current ELO, sorted from best to worst. Each row links to a per-team breakdown.
-        </p>
+        {backup ? (
+          <ModelNotice label="Hoop Sniper Elo ratings are" retry={feed.status === "unavailable" ? feed.retry : undefined} />
+        ) : (
+          <p className="lfg-page-lead">Teams ranked by Elo. Select a team for its rating history.</p>
+        )}
       </header>
 
-      {feed.status === "loading" && <EloTableSkeleton />}
-      {feed.status === "unavailable" && <FeedFailure label="team ratings" retry={feed.retry} />}
+      {backup ? <NbaStandings /> : feed.status === "loading" && <EloTableSkeleton />}
       {feed.status === "ready" && rows.length === 0 && (
         <div className="lfg-empty">
           <div className="lfg-empty-title">No ELO ratings yet.</div>

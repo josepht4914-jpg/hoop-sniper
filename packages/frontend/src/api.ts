@@ -195,8 +195,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     }
     const body = await res.json();
     // A 200 error envelope must never be cached as a successful empty board.
-    if (isBoard && (body?.error || !Array.isArray(body?.data))) {
-      throw new Error("Invalid game feed");
+    if ((isBoard || path === "/elo" || path.startsWith("/players?")) &&
+        (body?.error || !Array.isArray(body?.data))) {
+      throw new Error("Invalid data feed");
     }
     if (isMatchup && (!body?.data?.game || typeof body.data.summary !== "string")) {
       throw new Error("Matchup unavailable");
@@ -277,9 +278,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     return cached.value as T;
   }
 
-  // A stale game schedule or prop list can present yesterday's results
+  // A stale schedule, Elo rating or prop list can present yesterday's results
   // as current, and silently mask an outage. Wait for the latest response.
-  if (cached && !isBoard && !isMatchup && !isLines && !path.startsWith("/players")) {
+  if (cached && !isBoard && !isMatchup && !isLines && !path.startsWith("/players") && !path.startsWith("/elo")) {
     // Stale-while-revalidate: serve the stale value NOW, kick off a
     // background refetch so the next caller sees fresh data.
     void revalidate().catch(() => undefined);

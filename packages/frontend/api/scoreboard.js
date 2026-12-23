@@ -1,13 +1,13 @@
 // A database-independent, read-only feed. No browser credentials or arbitrary
-// query parameters are forwarded. Only today's Eastern slate can be fetched.
+// query parameters are forwarded. Limit dates to the three surrounding Eastern days.
 const eastern = new Intl.DateTimeFormat("en-CA", {
   timeZone: "America/New_York", month: "2-digit", day: "2-digit", year: "numeric",
 });
-let pending;
+const pending = new Map();
 async function getScores(day) {
   const response = await fetch(
     "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates=" + day,
-    { signal: AbortSignal.timeout(3500), redirect: "error" },
+    { signal: AbortSignal.timeout(2800), redirect: "error", credentials: "omit" },
   );
   if (!response.ok) throw new Error("Unavailable");
   const { events } = await response.json();
@@ -27,13 +27,21 @@ export default async function scoreboard(req, res) {
     return res.end('{"error":"GET only"}');
   }
   const parts = eastern.formatToParts(new Date());
-  const day = ["year", "month", "day"].map(k => parts.find(p => p.type === k).value).join("");
+  const [year, month, date] = ["year", "month", "day"].map(k => Number(parts.find(p => p.type === k).value));
+  // Calendar arithmetic on the ET year/month/day avoids shifts at DST.
+  const days = [-1, 0, 1].map(offset =>
+    new Date(Date.UTC(year, month - 1, date + offset)).toISOString().slice(0, 10).replaceAll("-", ""));
+  const params = new URLSearchParams((req.url || "").split("?", 2)[1]);
+  const day = params.get("dates") ?? days[1];
+  if (!days.includes(day) || params.getAll("dates").length > 1) {
+    res.statusCode = 400;
+    return res.end('{"error":"Unsupported scoreboard date"}');
+  }
   try {
-    if (!pending || pending.day !== day) {
-      const promise = getScores(day).finally(() => { if (pending?.day === day) pending = null; });
-      pending = { day, promise };
+    if (!pending.has(day)) {
+      pending.set(day, getScores(day).finally(() => pending.delete(day)));
     }
-    const result = await pending.promise;
+    const result = await pending.get(day);
     res.setHeader("Cache-Control", "public, max-age=0, s-maxage=15");
     res.end(JSON.stringify(result));
   } catch {

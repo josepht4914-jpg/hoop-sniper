@@ -18,10 +18,11 @@ const STAT_LABEL: Record<string, string> = {
 
 export function DashboardPage() {
   const props = useBoardFeed(fetchBestBets);
-  const schedule = useBoardFeed(fetchBoardGames);
+  const schedule = useBoardFeed(fetchBoardGames, 450);
   const picks = props.value?.data ?? [];
   const upcoming = schedule.value?.data ?? [];
   const { theme } = useTheme();
+  const backup = schedule.status === "unavailable" || (schedule.status === "loading" && schedule.delayed);
   const finalCount = upcoming.filter((g) => g.isFinal).length;
 
   // Top 4 picks, prioritized by strength tier then edge magnitude.
@@ -46,53 +47,22 @@ export function DashboardPage() {
       <header className="dash-hero">
         <div className="dash-hero-content">
           <span className="dash-hero-eyebrow">
-            {new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })}
+            {new Date().toLocaleDateString("en-US", {
+              weekday: "long", month: "long", day: "numeric", timeZone: backup ? "America/New_York" : undefined,
+            })}{backup && " ET"}
           </span>
           <h1 className="dash-hero-title">NBA game board</h1>
           <p className="dash-hero-sub" role="status">
-            {schedule.status === "loading"
-              ? "Checking the schedule…"
-              : schedule.status === "unavailable"
-                ? "Schedule temporarily unavailable"
+            {backup
+              ? "NBA scores and tip times in Eastern time"
+              : schedule.status === "loading"
+                ? "Checking the schedule…"
                 : upcoming.length === 0
                   ? "No games listed in the current schedule."
                   : `${upcoming.length} ${upcoming.length === 1 ? "game" : "games"} · ${finalCount} final · Times shown in your time zone`}
           </p>
         </div>
       </header>
-
-      {/* ─── Best Bets — the main event ───────────────────────── */}
-      <section className="dash-section">
-        <div className="dash-section-head">
-          <h2>Player props</h2>
-          <Link to="/best-bets" className="dash-section-link">
-            See all picks →
-          </Link>
-        </div>
-        {props.status === "unavailable" ? (
-          <FeedFailure label="player props" retry={props.retry} />
-        ) : props.status === "loading" ? (
-          <>
-            {props.delayed && <p role="status">Still checking player projections against available lines…</p>}
-            <div className="dash-pick-grid">
-              {[0, 1, 2, 3].map((i) => (
-                <PickSkeleton key={i} />
-              ))}
-            </div>
-          </>
-        ) : heroPicks.length === 0 ? (
-          <EmptyState
-            title="No player props listed"
-            body="When a projection qualifies, you’ll see the player, the line and the model estimate here."
-          />
-        ) : (
-          <div className="dash-pick-grid">
-            {heroPicks.map((pick) => (
-              <PickCard key={`${pick.gameId}-${pick.playerId}-${pick.stat}-${pick.side}`} pick={pick} theme={theme} />
-            ))}
-          </div>
-        )}
-      </section>
 
       {/* ─── Tonight's Slate ──────────────────────────────────── */}
       <section className="dash-section">
@@ -102,7 +72,7 @@ export function DashboardPage() {
             View all games →
           </Link>
         </div>
-        {schedule.status === "unavailable" || (schedule.status === "loading" && schedule.delayed) ? (
+        {backup ? (
           <ScoreboardFallback retry={schedule.status === "unavailable" ? schedule.retry : undefined} />
         ) : schedule.status === "loading" ? (
           <div className="dash-game-list">
@@ -119,6 +89,38 @@ export function DashboardPage() {
           <div className="dash-game-list">
             {upcoming.slice(0, 6).map((g) => (
               <GameRow key={g.id} g={g} theme={theme} />
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* ─── Best Bets — the main event ───────────────────────── */}
+      <section className="dash-section">
+        <div className="dash-section-head">
+          <h2>Player props</h2>
+          <Link to="/best-bets" className="dash-section-link">
+            See all picks →
+          </Link>
+        </div>
+        {props.status === "unavailable" ? (
+          <FeedFailure label="player props" retry={props.retry} />
+        ) : props.status === "loading" ? (
+          <>
+            {props.delayed ? <p role="status">Still checking player projections against available lines…</p> : (
+              <div className="dash-pick-grid">
+                {[0, 1, 2, 3].map((i) => <PickSkeleton key={i} />)}
+              </div>
+            )}
+          </>
+        ) : heroPicks.length === 0 ? (
+          <EmptyState
+            title="No player props listed"
+            body="When a projection qualifies, you’ll see the player, the line and the model estimate here."
+          />
+        ) : (
+          <div className="dash-pick-grid">
+            {heroPicks.map((pick) => (
+              <PickCard key={`${pick.gameId}-${pick.playerId}-${pick.stat}-${pick.side}`} pick={pick} theme={theme} />
             ))}
           </div>
         )}

@@ -50,13 +50,16 @@ export function EloTeamPage() {
       <>
         <DocumentHead title="Team ELO" canonical={`/elo/${teamId ?? ""}`} />
         <FeedFailure label="the rating history" retry={feed.retry} />
+        <Link to="/elo">Browse NBA teams</Link>
       </>
     );
   if (!data)
     return (
       <>
         <DocumentHead title="Team ELO" canonical={`/elo/${teamId ?? ""}`} />
-        <EloTeamSkeleton />
+        {feed.status === "loading" && feed.delayed ? (
+          <p role="status">Team history is still loading. <Link to="/elo">Browse NBA teams</Link></p>
+        ) : <EloTeamSkeleton />}
       </>
     );
 

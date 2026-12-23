@@ -1,0 +1,114 @@
+/* Public NBA reference data. Reuse the score and table styles of the game board. */
+.nba {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.15rem;
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+}
+.nba h1, .nba h2, .nba h3 { margin: 0 0 .45rem; line-height: 1.15; }
+.nba h1 { font-size: clamp(1.6rem, 4vw, 2.2rem); }
+.nba h2 { font-size: 1.25rem; }
+.nba h3 { font-size: 1rem; }
+.nba h3 small { color: var(--app-text-2); font-weight: 500; }
+.nba a { color: var(--app-text); text-decoration-color: var(--app-border-strong); text-underline-offset: .2em; }
+.nba a:hover { text-decoration-color: var(--app-accent); }
+.nba-source, .nba-note {
+  margin: .3rem 0;
+  color: var(--app-text-2);
+  font-size: .86rem;
+  line-height: 1.55;
+}
+.nba-bar, .nba-note, .nba-profile {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: .65rem;
+}
+.nba-note { margin-block: 1rem; padding: .6rem .85rem; background: var(--app-surface-2); border-radius: var(--app-radius); }
+.nba-note button { min-height: 38px; }
+.nba-profile { justify-content: flex-start; gap: 1rem; }
+.nba-columns, .nba-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 500px), 1fr));
+  gap: 1rem;
+}
+.nba-list { grid-template-columns: repeat(auto-fill, minmax(min(100%, 275px), 1fr)); gap: .5rem; }
+.nba-columns > * { min-width: 0; }
+.nba-picker { display: grid; gap: .35rem; color: var(--app-text-2); font-size: .85rem; max-width: 100%; }
+.nba-picker select, .nba-picker input { max-width: 100%; min-width: 0; min-height: 44px; font-size: 1rem; }
+.nba-player, .nba-team { display: flex; align-items: center; gap: .65rem; }
+.nba-player {
+  width: 100%;
+  padding: .55rem .8rem;
+  text-decoration: none;
+  text-align: left;
+  font-family: inherit;
+  font-size: .92rem;
+  cursor: pointer;
+  background: var(--app-surface);
+  color: var(--app-text);
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius);
+}
+.nba-player:hover { background: var(--app-surface-2); border-color: var(--app-border-strong); }
+.nba-player strong { overflow-wrap: anywhere; }
+.nba-meta { margin-left: auto; font-size: .8rem; color: var(--app-text-2); white-space: nowrap; }
+.nba-photo {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--app-surface-2);
+  font-weight: 700;
+  color: var(--app-text-2);
+}
+.nba-photo-lg { width: 90px; height: 90px; }
+.nba-photo img { width: 100%; height: 100%; object-fit: cover; }
+.nba-more { justify-self: center; }
+.nba .lfg-table :is(th,td) { text-align: right; white-space: nowrap; padding: .7rem .6rem; }
+.nba .lfg-table td { font-size: .9rem; }
+.nba .lfg-table :is(th,td):first-child { text-align: left; }
+.nba .nba-score td:last-child { font-size: 1.15rem; }
+.nba-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--app-border);
+  border: 1px solid var(--app-border);
+  margin: .8rem 0;
+  border-radius: var(--app-radius);
+  overflow: hidden;
+}
+.nba-stats div { background: var(--app-surface); text-align: center; padding: 1rem .15rem; }
+.nba-stats dt { color: var(--app-text-2); font: .75rem var(--app-font-mono); }
+.nba-stats dd { font: 700 clamp(1.1rem, 3vw, 1.65rem) var(--app-font-display); margin: .25rem 0 0; }
+.nba-comparison { display: grid; grid-template-columns: minmax(0,1fr); gap: .5rem; align-content: start; }
+@media (max-width: 600px) {
+  .nba .lfg-table :is(th,td) { padding: .65rem .45rem; }
+  .nba .lfg-table td { font-size: .82rem; }
+  .nba .nba-team { white-space: normal; min-width: 135px; }
+  .nba-picker { width: 100%; }
+}
+.nba-days { display: flex; gap: .35rem; flex-wrap: wrap; margin-bottom: 1rem; }
+.nba-days button {
+  color: var(--app-text-2);
+  background: var(--app-surface);
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius);
+  font-size: .87rem;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  min-height: 44px;
+  padding: .5rem .8rem;
+}
+.nba-days button[aria-pressed="true"] {
+  border-color: var(--app-text);
+  color: var(--app-bg);
+  background: var(--app-text);
+}

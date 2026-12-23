@@ -6,6 +6,10 @@
       "destination": "/api/scoreboard"
     },
     {
+      "source": "/scores/data",
+      "destination": "/api/nba"
+    },
+    {
       "source": "/sitemap.xml",
       "destination": "https://propedge-api-k9p03.azurewebsites.net/sitemap.xml"
     },

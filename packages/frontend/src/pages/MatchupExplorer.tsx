@@ -1,6 +1,8 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { fetchPlayers, fetchMatchup, fetchShotChart, Player, MatchupData, ShotBin, RawShot } from "../api";
 import { useBoardFeed } from "../hooks/useBoardFeed";
+import { NbaComparison } from "../components/NbaStats";
+import { ModelNotice } from "../components/NbaShared";
 import { FeedFailure } from "../components/FeedFailure";
 import { ShotChart } from "../components/ShotChart";
 import { DocumentHead } from "../components/DocumentHead";
@@ -15,7 +17,8 @@ export function MatchupExplorer() {
   useEffect(() => {
     track("matchup_explored");
   }, []);
-  const roster = useBoardFeed(fetchRoster);
+  const roster = useBoardFeed(fetchRoster, 450);
+  const [keepComparison, setKeepComparison] = useState(false);
   const players = roster.value?.data ?? [];
   const [offPlayerId, setOffPlayerId] = useState("");
   const [defPlayerId, setDefPlayerId] = useState("");
@@ -179,6 +182,26 @@ export function MatchupExplorer() {
     lastComparedRef.current = null;
   };
 
+  // A delayed recovery must not silently discard an active comparison.
+  if (keepComparison || roster.status === "unavailable" || (roster.status === "loading" && roster.delayed)) {
+    return (
+      <>
+        <DocumentHead title="Compare NBA players" />
+        {roster.status === "ready" ? (
+          <div className="nba-note" role="status">
+            <span>The tracking roster is ready.</span>
+            <button type="button" className="dash-refresh" onClick={() => setKeepComparison(false)}>
+              Switch to head-to-head
+            </button>
+          </div>
+        ) : (
+          <ModelNotice label="Head-to-head tracking stats are" retry={roster.status === "unavailable" ? roster.retry : undefined} />
+        )}
+        <NbaComparison onInteract={() => setKeepComparison(true)} />
+      </>
+    );
+  }
+
   const noMatchupData = matchup != null && matchup.totalContestedShots === 0;
 
   return (
@@ -255,7 +278,6 @@ export function MatchupExplorer() {
             paddingTop: "1.25rem",
           }}
         >
-          {roster.status === "unavailable" && <FeedFailure label="the roster" retry={roster.retry} />}
           {roster.status === "loading" && (
             <p style={{ color: "var(--text-muted)", margin: "0 0 0.75rem" }} aria-live="polite">
               Loading players…

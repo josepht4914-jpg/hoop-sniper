@@ -35,7 +35,7 @@ import { STAT_UNIT, STAT_LABEL } from "../lib/betDisplay";
 import { teamColor, readableTeamColor } from "../lib/teamColors";
 
 export function UpcomingGamesPage() {
-  const feed = useBoardFeed(fetchBoardGames);
+  const feed = useBoardFeed(fetchBoardGames, 450);
   const rows = feed.value?.data ?? [];
   const finalCount = rows.filter((g) => g.isFinal).length;
 
@@ -59,7 +59,7 @@ export function UpcomingGamesPage() {
       </header>
 
       {(feed.status === "unavailable" || (feed.status === "loading" && feed.delayed)) && (
-        <ScoreboardFallback retry={feed.status === "unavailable" ? feed.retry : undefined} />
+        <ScoreboardFallback chooseDay retry={feed.status === "unavailable" ? feed.retry : undefined} />
       )}
       {feed.status === "loading" && !feed.delayed && (
         <div
@@ -554,7 +554,7 @@ function GameDetail({ id }: { id: string }) {
         {data?.game && (
           <ShareButton
             text={seoDescription ?? `${data.game.awayTeam.name} at ${data.game.homeTeam.name} — Hoop Sniper`}
-            url={`https://hoopsniper.app/games/${id}`}
+            url={`${window.location.origin}/games/${id}`}
             title={matchupTitle}
           />
         )}

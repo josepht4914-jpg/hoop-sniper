@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useBoardFeed } from "../hooks/useBoardFeed";
+import "../components/nba.css";
 import { FeedFailure } from "../components/FeedFailure";
 import { Link } from "react-router-dom";
 import {
@@ -55,7 +56,7 @@ export function BestBetsPage(): JSX.Element {
               const unit = STAT_UNIT[top.stat] ?? top.stat;
               return `Tonight's top Hoop Sniper pick: ${top.playerName} ${top.side.toUpperCase()} ${top.bookLine.toFixed(1)} ${unit} (model ${top.modelMid.toFixed(1)}, ${top.strengthTier} edge).`;
             })()}
-            url="https://hoopsniper.app/best-bets"
+            url={`${window.location.origin}/best-bets`}
             title="Hoop Sniper — Today's Best Bets"
           />
         )}
@@ -65,7 +66,14 @@ export function BestBetsPage(): JSX.Element {
       {feed.status === "loading" && feed.delayed && (
         <p role="status">Still comparing player projections with posted lines…</p>
       )}
-      {feed.status === "loading" && <BetsLoadingSkeleton />}
+      {feed.status === "loading" && !feed.delayed && <BetsLoadingSkeleton />}
+      {(feed.status === "unavailable" || (feed.status === "loading" && feed.delayed)) && (
+        <div className="nba-note">
+          <span>Explore NBA data while picks are unavailable.</span>
+          <Link className="lfg-btn" to="/upcoming">Schedule</Link>
+          <Link className="lfg-btn" to="/players">Player stats</Link>
+        </div>
+      )}
 
       {bets && bets.length === 0 && (
         <div className="lfg-empty">

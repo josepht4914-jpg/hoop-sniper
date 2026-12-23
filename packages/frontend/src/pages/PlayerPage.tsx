@@ -125,10 +125,17 @@ function PlayerProfile({ id }: { id: string }) {
     return () => { active = false; };
   }, [id, selectedGameId]);
 
-  if (profile.status === "loading") return <PlayerPageSkeleton />;
+  if (profile.status === "loading") return profile.delayed ? (
+    <p role="status">This profile is still loading. <Link to="/players">Browse NBA players</Link></p>
+  ) : <PlayerPageSkeleton />;
   if (profile.status === "unavailable" &&
       !(profile.reason instanceof Error && profile.reason.message === "Player not found")) {
-    return <FeedFailure label="the player profile" retry={profile.retry} />;
+    return (
+      <>
+        <FeedFailure label="the player profile" retry={profile.retry} />
+        <Link to="/players">Browse NBA players</Link>
+      </>
+    );
   }
   if (!player) {
     return (
@@ -265,7 +272,7 @@ function PlayerProfile({ id }: { id: string }) {
         </Link>
         <ShareButton
           text={seoDescription}
-          url={`https://hoopsniper.app/players/${player.id}`}
+          url={`${window.location.origin}/players/${player.id}`}
           title={`${playerName} — Hoop Sniper`}
           tColor={tColor}
         />

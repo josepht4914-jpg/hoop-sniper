@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { fetchUpcomingGames } from "../api";
 
 type Feed<T> =
@@ -12,7 +12,7 @@ export const fetchBoardGames = () => fetchUpcomingGames(30);
 
 // Each feed can resolve, fail and retry independently. Pass a stable
 // module-level function so a render doesn't trigger another request.
-export function useBoardFeed<T>(load: () => Promise<T>) {
+export function useBoardFeed<T>(load: () => Promise<T>, delayMs = 1200) {
   const [result, setResult] = useState<{ load: typeof load; feed: Feed<T> }>();
   // A new player, search or page must never show the previous response,
   // even during the render before React runs the cleanup effect.
@@ -23,7 +23,7 @@ export function useBoardFeed<T>(load: () => Promise<T>) {
     const setFeed = (next: Feed<T>) => setResult({ load, feed: next });
     const timer = window.setTimeout(() => {
       if (active) setFeed({ status: "loading", delayed: true });
-    }, 1200);
+    }, delayMs);
     load().then(
       (value) => {
         window.clearTimeout(timer);
@@ -35,11 +35,11 @@ export function useBoardFeed<T>(load: () => Promise<T>) {
       },
     );
     return () => { active = false; window.clearTimeout(timer); };
-  }, [attempt, load]);
+  }, [attempt, load, delayMs]);
 
-  const retry = () => {
+  const retry = useCallback(() => {
     setResult(undefined);
     setAttempt((n) => n + 1);
-  };
+  }, []);
   return { ...feed, retry };
 }

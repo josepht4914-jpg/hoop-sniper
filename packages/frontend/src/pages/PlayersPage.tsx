@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useState } from "react";
 import { useBoardFeed } from "../hooks/useBoardFeed";
-import { FeedFailure } from "../components/FeedFailure";
+import { NbaDirectory } from "../components/NbaDirectory";
+import { ModelNotice } from "../components/NbaShared";
 import { Link } from "react-router-dom";
 import { fetchPlayers, Player } from "../api";
 import { nbaHeadshotUrl } from "../components/PlayerAvatar";
@@ -11,21 +12,23 @@ export function PlayersPage() {
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
+  const feed = useBoardFeed(useCallback(
+    () => fetchPlayers(page, debouncedSearch || undefined, 102), [page, debouncedSearch],
+  ), 450);
+  const backup = feed.status === "unavailable" || (feed.status === "loading" && feed.delayed);
   useEffect(() => {
-    if (search === debouncedSearch) return;
+    // On the public directory, search locally without retrying the database per keystroke.
+    if (backup || search === debouncedSearch) return;
     const handle = setTimeout(() => {
       // Batch both changes to avoid requesting page N of a new query.
       setPage(1);
       setDebouncedSearch(search);
     }, 200);
     return () => clearTimeout(handle);
-  }, [search, debouncedSearch]);
+  }, [search, debouncedSearch, backup]);
 
-  const feed = useBoardFeed(useCallback(
-    () => fetchPlayers(page, debouncedSearch || undefined, 102), [page, debouncedSearch],
-  ));
   const players = feed.value?.data ?? [];
-  const totalPages = feed.value?.pagination.totalPages ?? 1;
+  const totalPages = feed.value?.pagination?.totalPages ?? 1;
 
   return (
     <div>
@@ -62,8 +65,11 @@ export function PlayersPage() {
         <SearchInput value={search} onChange={setSearch} />
       </div>
 
-      {feed.status === "unavailable" ? (
-        <FeedFailure label="players" retry={feed.retry} />
+      {backup ? (
+        <>
+          <ModelNotice label="Hoop Sniper player profiles are" retry={feed.status === "unavailable" ? feed.retry : undefined} />
+          <NbaDirectory query={search} />
+        </>
       ) : feed.status === "loading" ? (
         <SkeletonGrid />
       ) : players.length === 0 ? (

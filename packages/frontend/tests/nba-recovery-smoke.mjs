@@ -1,0 +1,131 @@
+// Run after npm run build. Vite serves the real NBA handlers. Both the
+// unavailable model and the upstream ESPN responses are intercepted.
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import { preview } from "vite";
+
+const require = createRequire(import.meta.url);
+const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
+const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH });
+const server = await preview({
+  root: fileURLToPath(new URL("../", import.meta.url)),
+  preview: { host: "127.0.0.1", port: 4298 },
+});
+const baseURL = server.resolvedUrls.local[0];
+const originalFetch = globalThis.fetch;
+const errors = [];
+const date = new Date().toISOString();
+const teams = [
+  { id: "1", abbreviation: "ATL", displayName: "Atlanta Hawks" },
+  { id: "2", abbreviation: "BOS", displayName: "Boston Celtics" },
+];
+const items = [
+  { id: "111", displayName: "Alex Sample", active: true, jersey: "0" },
+  { id: "112", displayName: "Sam Example", active: true, jersey: "22" },
+];
+const competitors = teams.map((team, i) => ({
+  team, homeAway: i ? "home" : "away", score: i ? "101" : "92",
+  record: [{ type: "total", displayValue: "6-6" }],
+}));
+const status = { type: { name: "STATUS_FINAL", state: "post", completed: true, shortDetail: "Final" } };
+const event = { id: "901", date, competitions: [{ competitors }], status };
+globalThis.fetch = async (input, options) => {
+  const url = new URL(input);
+  const path = url.pathname;
+  if (options.headers || options.redirect !== "error") errors.push("Unexpected upstream options");
+  if (path.endsWith("/athletes")) return Response.json({ items, count: 2, pageCount: 1 });
+  if (path.endsWith("/teams")) return Response.json({ sports: [{ leagues: [{ teams: teams.map(team => ({team})) }] }] });
+  if (path.endsWith("/standings")) return Response.json({
+    children: [{ isConference: true, name: "Eastern Conference", standings: {
+      entries: teams.map(team => ({team, stats: [{ name: "wins", displayValue: "6" }, { name: "losses", displayValue: "6" }]})),
+    } }],
+  });
+  if (path.endsWith("/teams/2/roster")) return Response.json({ team: teams[1], athletes: items });
+  if (path.endsWith("/overview")) return Response.json({
+    statistics: { labels: ["GP", "PTS"], splits: [{ displayName: "Regular Season", stats: ["13", "18.5"] }] },
+    gameLog: {
+      statistics: [{ displayName: "totals", labels: ["PTS"], events: [{ eventId: "901", stats: ["14"] }] }],
+      events: { "901": { id: "901", gameDate: date, opponent: teams[0], gameResult: "W", atVs: "vs" } },
+    },
+  });
+  if (path.endsWith("/scoreboard")) return Response.json({ events: [event] });
+  if (path.endsWith("/summary")) {
+    const id = url.searchParams.get("event");
+    const gameStatus = id === "902" ? { type:{ name: "STATUS_SCHEDULED", state: "pre" } } : status;
+    return Response.json({
+      header: { id, competitions: [{ id, date, status: gameStatus, competitors }] },
+      boxscore: { players: [{ team: teams[1], statistics: [{
+        labels: ["PTS"], athletes: [{ athlete: items[0], stats: ["14"] }],
+      }] }] },
+    });
+  }
+  errors.push("Unexpected provider path " + path);
+  return Response.json({}, {status: 503});
+};
+
+try {
+  for (const width of [320, 390, 768, 1024, 1440]) {
+    const page = await browser.newPage({ baseURL, viewport: { width, height: 900 }, timeZoneId: "America/Denver" });
+    page.setDefaultTimeout(5000);
+    page.on("pageerror", error => errors.push(error.message));
+    const requests = [];
+    await page.route("**/*", route => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (url.pathname.startsWith("/api/")) {
+        requests.push(url.pathname + url.search);
+        return route.fulfill({status: 503, json: { error: "private diagnostic" }});
+      }
+      if (url.pathname.startsWith("/scores/") && request.headers()["x-admin-token"]) errors.push("Credential leaked");
+      return url.origin === new URL(baseURL).origin ? route.continue() : route.abort();
+    });
+    async function layout(label) {
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0, label + " overflow at " + width);
+      assert.doesNotMatch(await page.locator("main").innerText(), /private diagnostic|NaN|undefined/);
+      if (process.env.QA_SHOTS && [390, 1440].includes(width)) {
+        await page.screenshot({path: process.env.QA_SHOTS + "/nba-" + label + width + ".png", fullPage: true});
+      }
+    }
+    await page.goto("/dashboard");
+    await page.locator('a[href="/nba/games/901"]').click();
+    await page.getByRole("table", {name: "Boston Celtics box score"}).waitFor();
+    await layout("box");
+    await page.locator('a[href="/nba/players/111"]').click();
+    await page.getByRole("heading", {name: "Alex Sample"}).waitFor();
+    await page.getByText("18.5", {exact: true}).waitFor();
+    await page.locator('a[href="/nba/games/901"]').waitFor();
+    await layout("profile");
+    await page.goto("/players");
+    await page.getByText("NBA player directory").waitFor();
+    await page.locator('a[href="/nba/players/111"]').waitFor();
+    await page.getByPlaceholder(/Search players/).fill("Sample");
+    await page.locator('a[href="/nba/players/112"]').waitFor({ state: "hidden" });
+    await page.locator('a[href="/nba/players/111"]').waitFor();
+    await layout("search");
+    await page.getByLabel("Browse by team").selectOption("2");
+    await page.getByRole("heading", {name: "Boston Celtics"}).waitFor();
+    await layout("roster");
+    await page.goto("/elo");
+    await page.getByText("NBA standings", {exact:false}).waitFor();
+    await page.locator('a[href="/nba/rosters/2"]').waitFor();
+    await layout("standings");
+    await page.goto("/nba/games/902");
+    await page.getByText(/Player stats appear after tipoff/).waitFor();
+    assert.equal(await page.getByRole("cell", {name:"101"}).count(), 0);
+    await layout("pregame");
+    await page.goto("/matchups");
+    await page.getByRole("button", {name:"Alex Sample"}).first().click();
+    await page.getByRole("button", {name:"Sam Example"}).click();
+    await page.getByText("18.5", {exact:true}).nth(1).waitFor();
+    await layout("comparison");
+    assert.ok(!requests.some(url => /search=|\/players\/11[12]|\/games\/90[12]|\/elo\/2|\/matchups\?/.test(url)));
+    await page.close();
+    console.log("Database outage flows passed at " + width + "px");
+  }
+  assert.deepEqual(errors, []);
+} finally {
+  globalThis.fetch = originalFetch;
+  await browser.close();
+  server.httpServer.close();
+}
