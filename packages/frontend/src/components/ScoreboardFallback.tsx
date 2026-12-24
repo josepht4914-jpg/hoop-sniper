@@ -1,3 +1,4 @@
+import { useSeasonRatings } from "./SeasonRatings";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import type { DayOffset } from "../lib/espnScoreboard";
@@ -10,10 +11,12 @@ import { ModelNotice } from "./NbaShared";
 export function ScoreboardFallback({ retry, chooseDay, hasForecasts }: {
   retry?: () => void; chooseDay?: boolean; hasForecasts?: boolean;
 }) {
+  const ratings = useSeasonRatings();
+  const available = !!ratings.value?.forecasts.length && !ratings.value.stale;
   const [offset, setOffset] = useState<DayOffset>(0);
   return (
     <>
-      <ModelNotice label={hasForecasts ? "Game spreads and totals are" : "Game projections are"} retry={retry} />
+      <ModelNotice label={available || hasForecasts ? "Game spreads and totals are" : "Game projections are"} retry={retry} />
       <section aria-label="ESPN scoreboard" className="scoreboard-backup">
         {chooseDay && (
           <div className="nba-days" role="group" aria-label="Game date in Eastern time">

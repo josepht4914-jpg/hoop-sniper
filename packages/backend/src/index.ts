@@ -12,6 +12,7 @@ dotenv.config({ override: true });
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { clearGameCaches } from "./routes/games";
+import { SeasonRatings } from "./services/analytics/seasonElo";
 import { SlateService } from "./services/slates/slateService";
 import { readModelBatch } from "./services/slates/slateInputs";
 import prisma from "./db";
@@ -58,8 +59,12 @@ async function main() {
     file: join(dataDir, "slate-v1.json"),
     warn: message => console.warn("[slate]", message),
   });
-  const server = buildServer(database, slates);
-  await slates.restore();
+  const ratings = new SeasonRatings({
+    file: join(dataDir, "season-elo-v1.json"),
+    warn: message => console.warn("[ratings]", message),
+  });
+  const server = buildServer(database, slates, ratings);
+  await Promise.all([slates.restore(), ratings.restore()]);
 
   try {
     await server.listen({ port: PORT, host: HOST });
@@ -68,8 +73,9 @@ async function main() {
     // Independent public feed stays available when an operator pauses
     // ingestion or Neon is offline. The minute timer normally does no I/O.
     const updating = process.env.PUBLIC_SLATE_ENABLED !== "false";
-    if (updating) void slates.tick();
-    const timer = updating ? setInterval(() => void slates.tick(), 60_000) : undefined;
+    const refreshPublicData = () => { void slates.tick(); void ratings.tick(); };
+    if (updating) refreshPublicData();
+    const timer = updating ? setInterval(refreshPublicData, 60_000) : undefined;
     const scheduler = process.env.SCHEDULER_ENABLED === "false" ? undefined :
       startScheduler(prisma, {
         info: (...args) => server.log.info(args),

@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { ForecastPicker, GameForecasts } from "../components/SeasonRatings";
 import { Link } from "react-router-dom";
 import { BestBet, UpcomingGame } from "../api";
 import { useBestBetsFeed, useGameBoardFeed } from "../hooks/useBoardFeed";
@@ -23,7 +25,8 @@ export function DashboardPage() {
   const now = useMinuteClock();
   const props = useBestBetsFeed(now);
   const slate = useSlate();
-  const forecast = slate.games[0];
+  const [choice, setChoice] = useState("");
+  const forecast = slate.games.find(g=>g.id===choice) ?? slate.games[0];
   const schedule = useGameBoardFeed(now);
   const usesBackup = schedule.status === "unavailable" || (schedule.status === "loading" && schedule.delayed);
   const picks = props.value?.data ?? [];
@@ -68,6 +71,7 @@ export function DashboardPage() {
         </div>
       </header>
 
+      {usesBackup && <GameForecasts/>}
       <div className="forecast-split">
         <section className="dash-section">
           <div className="dash-section-head">
@@ -77,7 +81,7 @@ export function DashboardPage() {
             </Link>
           </div>
           {usesBackup ? (
-            <ScoreboardFallback hasForecasts={!!forecast} retry={schedule.status === "unavailable" ? schedule.retry : undefined} />
+            <ScoreboardFallback chooseDay hasForecasts={!!forecast} retry={schedule.status === "unavailable" ? schedule.retry : undefined} />
           ) : schedule.status === "loading" ? (
             <div className="dash-game-list">
               {[0, 1, 2].map((i) => (
@@ -97,7 +101,10 @@ export function DashboardPage() {
             </div>
           )}
         </section>
-        {forecast && <Projections game={forecast} failed={slate.failed} view="preview" />}
+        {forecast && <div>
+          <ForecastPicker games={slate.games} value={forecast.id} onChange={setChoice}/>
+          <Projections key={forecast.id} game={forecast} failed={slate.failed} view="preview" />
+        </div>}
       </div>
 
       {/* ─── Best Bets — the main event ───────────────────────── */}

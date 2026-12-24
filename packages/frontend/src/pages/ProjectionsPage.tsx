@@ -13,10 +13,11 @@ export function ProjectionsPage() {
   const [params, setParams] = useSearchParams();
   const [query, setQuery] = useState("");
   const term = clean(query);
-  const selected = games.find(g => g.id === params.get("game")) ?? games[0];
+  const selected = games.find(g => g.id === params.get("game"));
   const visible = term ? games.map(game => ({
     ...game, players: game.players.filter(p => clean(p.name).includes(term) || clean(p.team) === term),
-  })).filter(game => game.players.length) : selected ? [selected] : [];
+  })).filter(game => game.players.length) : selected ? [selected] : games;
+  const playerCount = visible.reduce((sum, game) => sum + game.players.length, 0);
   return (
     <div className="forecast-board">
       <DocumentHead title="NBA player projections" canonical="/projections"
@@ -24,7 +25,7 @@ export function ProjectionsPage() {
       <header className="dash-hero">
         <div className="dash-hero-content">
           <h1 className="dash-hero-title">Player projections</h1>
-          <p className="dash-hero-sub">Estimated totals if a player takes the court. For comparisons with posted lines, see <Link to="/best-bets">Best Bets</Link>.</p>
+          <p className="dash-hero-sub">Projected points, rebounds and assists if a player takes the court. Select a player to see how the forecast was calculated.</p>
         </div>
       </header>
       {loading && <p role="status">Loading player projections…</p>}
@@ -34,11 +35,11 @@ export function ProjectionsPage() {
         <>
           <div className="forecast-controls">
             <label>Game
-              <select value={term ? "" : selected.id} onChange={event => {
+              <select value={term ? "" : selected?.id ?? ""} onChange={event => {
                 setQuery("");
-                setParams({ game: event.target.value }, { replace: true });
+                setParams(event.target.value ? { game: event.target.value } : {}, { replace: true });
               }}>
-                {term && <option value="" disabled>All games</option>}
+                <option value="">All games ({games.length})</option>
                 {games.map(game => <option key={game.id} value={game.id}>
                   {game.away} at {game.home} · {new Date(game.tip).toLocaleDateString("en-US", { month: "short", day: "numeric" })}
                   {game.phase === "locked" ? " · Locked" : ""}
@@ -49,14 +50,20 @@ export function ProjectionsPage() {
               <input type="search" value={query} placeholder="Player or team code" onChange={e => setQuery(e.target.value)} />
             </label>
           </div>
-          {!term && params.has("game") && selected.id !== params.get("game") &&
-            <p role="status">That game has left the board. Showing the next available matchup.</p>}
+          {!term && params.has("game") && !selected &&
+            <p role="status">That game has left the board. Showing all available matchups.</p>}
+          {!!visible.length && <div className="forecast-count" role="status">
+            {playerCount} {playerCount === 1 ? "player" : "players"} · {visible.length} {visible.length === 1 ? "game" : "games"}
+            {(term || selected) && <button type="button" onClick={() => { setQuery(""); setParams({}); }}>Show all games</button>}
+          </div>}
           {!visible.length && <p role="status">No matches. Try another player or team code.</p>}
           {visible.map(game => <Projections key={game.id} game={game} failed={failed} />)}
           <details>
             <summary>How projections are updated</summary>
             <p>We aim to preview each game a day ahead, refresh about three hours before tipoff and check availability again in the last 30 minutes. Injury reports can still change. The board locks at tipoff.</p>
-            <p>When our full matchup model is unavailable, we use ESPN data to estimate playing time and production per minute. We combine season totals with up to three recent games, giving league averages more weight when a player has logged few minutes. We cap each team’s projected minutes at 240 for regulation.</p>
+            <p>The Bayesian forecast uses ESPN data. We separate the last three team games from older results. Up to six older games inform minutes and up to twelve inform production. The rate prior carries 72 minutes of peer data, so it matters more for players with limited playing time.</p>
+            <p>We limit a team to 240 regulation minutes and exclude unavailable or doubtful players. We adjust for pace, what the opponent allows per possession, court and playing on consecutive days when those inputs are available. The opponent adjustment covers a team’s defense as a whole. It cannot tell us who will guard a player.</p>
+            <p>When available, the full matchup model takes priority. Its scoring factors and baseline appear under the player’s name. <Link to="/best-bets">Best Bets</Link> compares projections with posted lines.</p>
           </details>
         </>
       )}

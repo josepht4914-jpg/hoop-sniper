@@ -1,3 +1,4 @@
+import { GameForecasts } from "../components/SeasonRatings";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
@@ -60,7 +61,10 @@ export function UpcomingGamesPage() {
       </header>
 
       {(feed.status === "unavailable" || (feed.status === "loading" && feed.delayed)) && (
-        <ScoreboardFallback chooseDay retry={feed.status === "unavailable" ? feed.retry : undefined} />
+        <>
+          <GameForecasts/>
+          <ScoreboardFallback chooseDay retry={feed.status === "unavailable" ? feed.retry : undefined} />
+        </>
       )}
       {feed.status === "loading" && !feed.delayed && (
         <div

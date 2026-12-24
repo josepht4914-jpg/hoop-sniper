@@ -1,0 +1,86 @@
+.game-shots {
+  container-type: inline-size;
+  min-width: 0;
+  padding-block: 1.15rem;
+  border-block: 1px solid var(--app-border);
+}
+.game-shots-toolbar, .game-shots-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .75rem;
+  justify-content: space-between;
+}
+.game-shots-toolbar { margin-bottom: .85rem; }
+.game-shots-toolbar .nba-days { margin: 0; }
+.game-shots-toolbar .nba-days button { font-size: .82rem; padding: .4rem .65rem; }
+.game-shots-summary { font-size: .9rem; gap: 1rem; }
+.game-shots-summary b { font-weight: 800; font-size: 1.15rem; vertical-align: middle; }
+.shot-made { color: var(--app-pos); }
+.shot-missed { color: var(--app-neg); }
+html[data-theme="light"] .game-shots .shot-made { color: #087139; }
+html[data-theme="light"] .game-shots .shot-missed { color: #b62525; }
+.game-shots-body {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: minmax(0, 1fr);
+}
+.game-shots-court {
+  display: block;
+  color: var(--app-text-3);
+  width: 100%;
+  max-width: 480px;
+  margin-inline: auto;
+  border-radius: var(--app-radius);
+  background: var(--app-surface);
+  border: 1px solid var(--app-border);
+}
+.game-shots-point { cursor: pointer; }
+.game-shots-caption {
+  font-size: .9rem;
+  line-height: 1.5;
+  min-height: 3em;
+  margin: .6rem 0 0;
+}
+.game-shots-list {
+  position: relative;
+  overflow-y: auto;
+  max-height: 17rem;
+  scrollbar-gutter: stable;
+  border-radius: var(--app-radius);
+  border: 1px solid var(--app-border);
+}
+.game-shots-list button {
+  display: grid;
+  width: 100%;
+  min-height: 46px;
+  padding: .65rem .75rem;
+  grid-template-columns: 5.8em minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .5rem;
+  text-align: left;
+  font: 500 .87rem/1.4 var(--app-font-body);
+  color: var(--app-text);
+  background: var(--app-surface);
+  border: 0;
+  border-bottom: 1px solid var(--app-border);
+  border-radius: 0;
+  cursor: pointer;
+}
+.game-shots-list button > span:first-child,
+.game-shots-list button small { display: block; color: var(--app-text-2); }
+.game-shots-list button:hover { background: var(--app-surface-2); }
+.game-shots-list button[aria-pressed="true"] {
+  background: var(--app-accent-soft);
+  box-shadow: inset 3px 0 var(--app-accent);
+}
+.game-shots-list button:focus-visible { outline: 2px solid var(--app-accent); outline-offset: -3px; }
+@container (min-width: 660px) {
+  .game-shots-body { grid-template-columns: minmax(0, min(46%, 480px)) minmax(0, 1fr); }
+  .game-shots-list { max-height: min(43.4cqw, 453px); }
+}
+@container (max-width: 375px) {
+  .game-shots-toolbar .nba-days { width: 100%; gap: .2rem; }
+  .game-shots-toolbar .nba-days button { flex: 1 1 auto; padding: .4rem .25rem; font-size: .77rem; }
+  .game-shots-list button { font-size: .8rem; padding: .5rem; gap: .35rem; grid-template-columns: 5.2em minmax(0, 1fr) auto; }
+}

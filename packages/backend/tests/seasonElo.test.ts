@@ -1,0 +1,108 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { parseResults, replaySeason, SeasonRatings } from "../src/services/analytics/seasonElo";
+import { expectedScore, updateGame } from "../src/services/analytics/elo";
+import { buildServer } from "../src/server";
+import { DatabaseAvailability } from "../src/services/observability/databaseAvailability";
+
+const now = Date.parse("2026-10-27T17:00:00Z");
+const club = (n: number) => ({
+  id: String(n),
+  abbreviation: "A" + String.fromCharCode(65 + (n % 26)) + (n > 26 ? "X" : ""),
+  displayName: "Team " + n,
+});
+function game(i = 1, tip = "2026-10-26T19:00:00Z") {
+  return {
+    id: String(i),
+    date: tip,
+    season: { year: 2027, type: 2 },
+    status: { type: { name: "STATUS_FINAL", completed: true } },
+    competitions: [
+      {
+        neutralSite: false,
+        type: { abbreviation: "STD" },
+        competitors: [
+          { team: club(i), homeAway: "home", score: "111", winner: true },
+          { team: club(i + 1), homeAway: "away", score: "101", winner: false },
+        ],
+      },
+    ],
+  };
+}
+const parse = (events: ReturnType<typeof game>[]) => parseResults({ events }, "202610", 2027, now);
+
+test("uses the existing Elo kernel and conserves ratings; no result from preseason, Cup final or tomorrow", () => {
+  const ex = game();
+  ex.season.type = 1;
+  const championship = game();
+  championship.competitions[0].type.abbreviation = "CC";
+  const next = game(1, "2026-10-28T00:30:00Z");
+  next.id = "40";
+  next.status.type = { name: "STATUS_SCHEDULED", completed: false };
+  const result = replaySeason(parse([next, ex, game(), championship]), 2027, now);
+  const expected = updateGame(
+    { gameId: "1", date: new Date(game().date), homeTeamId: "1", awayTeamId: "2", homeScore: 111, awayScore: 101 },
+    1505,
+    1505,
+  );
+  expect(result.rows.map((r) => r.gamesPlayed)).toEqual([1, 1]);
+  expect(result.rows[0].rating).toBeCloseTo(expected.home.postRating, 9);
+  expect(result.rows[0].rating + result.rows[1].rating).toBeCloseTo(3010, 9);
+  expect(result.rows[0].trend5).toBeCloseTo(expected.home.delta, 9);
+  expect(result.forecasts).toHaveLength(1);
+  expect(result.forecasts[0].homeWin).toBeCloseTo(
+    expectedScore(expected.home.postRating, expected.away.postRating, 100),
+    9,
+  );
+});
+test("neutral venues, chronological updates and rest are reflected, no duplicate score or impossible final", () => {
+  const first = game();
+  first.competitions[0].neutralSite = true;
+  const second = game(3, "2026-10-27T16:00:00Z");
+  second.competitions[0].competitors[1].team = club(1);
+  const replay = replaySeason(parse([second, first]), 2027, now);
+  const history = replay.teams.get("1")!.history;
+  expect(history[0].expectedWinProb).toBe(0.5);
+  expect(history[1].expectedWinProb).toBeCloseTo(expectedScore(history[0].postRating - 25, 1505, -100), 9);
+  expect(() => replaySeason(parse([game(), game()]), 2027, now)).toThrow();
+  expect(() => parse([game(1, "2026-10-29T15:00:00Z")])).toThrow();
+  const tie = game();
+  tie.competitions[0].competitors[0].score = "101";
+  expect(() => parse([tie])).toThrow();
+});
+test("completed results remain available through an outage, no Prisma or HTTP per reader, partial replay is never published", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "ratings-"));
+  const file = join(dir, "elo.json");
+  let clock = now;
+  let events = Array.from({ length: 15 }, (_, j) => game(j * 2 + 1));
+  const load = jest.fn(async () => Response.json({ events }));
+  const opts = { load, file, now: () => clock };
+  const ratings = new SeasonRatings(opts);
+  const db = { allowRead: jest.fn(async () => false) } as unknown as DatabaseAvailability;
+  const app = buildServer(db, undefined, ratings);
+  try {
+    await Promise.all([ratings.tick(), ratings.tick()]);
+    const calls = await Promise.all(
+      Array.from({ length: 30 }, () => app.inject({ method: "GET", url: "/api/ratings" })),
+    );
+    expect(calls.every((r) => r.statusCode === 200 && r.json().rows.length === 30)).toBe(true);
+    expect(load).toHaveBeenCalledTimes(1);
+    expect((await app.inject({ method: "GET", url: "/api/ratings?team=1" })).json().team.history).toHaveLength(1);
+    expect((await app.inject({ method: "GET", url: "/api/ratings?team=31" })).statusCode).toBe(400);
+    expect(db.allowRead).not.toHaveBeenCalled();
+    const restored = new SeasonRatings(opts);
+    await restored.restore();
+    expect(restored.read()).toEqual(ratings.read());
+    events = events.slice(1);
+    clock += 21 * 60000;
+    await ratings.tick();
+    expect(ratings.read()?.stale).toBe(true);
+    expect(ratings.read("1")).toHaveProperty("team.wins", 1);
+    clock += 49 * 3600000;
+    expect(ratings.read()).toBeUndefined();
+  } finally {
+    await app.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

@@ -1,0 +1,25 @@
+.nba .tracking { border-block: 1px solid var(--app-border-strong); padding: .65rem 0; }
+.nba .tracking h2 { margin-top: .6rem; line-height: 1.4; }
+.nba .tracking h2 strong { color: var(--app-accent); }
+.nba .tracking .nba-stats dt { font-size: clamp(.65rem, 2vw, .75rem); }
+.nba .tracking .nba-stats dd { font-size: clamp(1rem, 3.5vw, 1.65rem); }
+.nba .tracking-controls { display: flex; flex-wrap: wrap; gap: .6rem; align-items: end; }
+.nba .tracking-controls button { min-height: 44px; }
+.nba .tracking-controls .nba-picker { width: auto; margin-right: auto; }
+.nba .tracking-role { color: var(--app-text-2); font-size: .85rem; }
+.nba .tracking-alternatives, .nba .tracking-pickers {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  gap: .65rem;
+}
+.nba .tracking-pickers .nba-player { padding: .4rem .6rem; min-height: 48px; }
+.nba .tracking-pickers .nba-photo { width: 34px; height: 34px; }
+.nba .tracking-pickers .nba-team { overflow-wrap: anywhere; }
+.nba .tracking-pickers .nba-bar { justify-content: start; }
+.nba .tracking-pickers .nba-bar button { margin-left: auto; min-height: 42px; }
+@media (max-width: 420px) {
+  .nba .tracking .nba-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .nba .tracking .nba-stats div { padding: .55rem .15rem; }
+  .nba .tracking-pickers .nba-player { font-size: .85rem; gap: .45rem; }
+  .nba .tracking-pickers .nba-meta { font-size: .75rem; }
+}

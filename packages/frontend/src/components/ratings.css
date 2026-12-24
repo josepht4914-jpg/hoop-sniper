@@ -1,0 +1,140 @@
+.match-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-bottom: 0.9rem;
+}
+.match-picker button {
+  font: 650 0.82rem/1.3 var(--app-font-mono);
+  padding: 0.45rem 0.63rem;
+  cursor: pointer;
+  color: var(--app-text);
+  border-radius: 7px;
+  border: 1px solid var(--app-border-strong);
+  background: var(--app-surface);
+  min-height: 44px;
+  flex: 1 1 92px;
+}
+.match-picker small {
+  display: block;
+  font-size: 0.72rem;
+  font-weight: 500;
+  line-height: 1.4;
+  margin-top: 0.13rem;
+  opacity: 0.85;
+}
+.match-picker button[aria-pressed="true"] {
+  box-shadow: inset 0 -3px var(--app-accent);
+  border-color: var(--app-accent);
+}
+.lp-page .match-picker button {
+  border-color: #bfc2c6;
+  background: transparent;
+  color: #142336;
+}
+.lp-page .match-picker button[aria-pressed="true"] {
+  border-color: #ad3708;
+  box-shadow: inset 0 -3px #ad3708;
+}
+.elo-odds {
+  margin-block: 0.85rem;
+  font-size: 0.87rem;
+  font-variant-numeric: tabular-nums;
+}
+.elo-odds > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  justify-content: space-between;
+}
+.elo-odds.elo-odds a {
+  font-size: 0.77rem;
+  font-weight: 500;
+  color: var(--app-text-2);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+.elo-odds .elo-bar {
+  flex-wrap: nowrap;
+  gap: 0;
+  margin-top: 0.38rem;
+  height: 0.52rem;
+  overflow: hidden;
+  border-radius: 8px;
+  outline: 1px solid var(--app-border-strong);
+}
+.elo-bar span {
+  height: 100%;
+}
+.elo-bar span + span {
+  box-shadow: inset 2px 0 var(--app-text);
+}
+.elo-forecasts {
+  margin: 1rem 0 1.35rem;
+}
+.elo-forecasts > div:last-child {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr));
+  gap: 0.7rem;
+  margin-top: 0.6rem;
+}
+.elo-forecasts article {
+  min-width: 0;
+  padding: 0.9rem;
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius);
+  background: var(--app-surface);
+}
+.elo-forecasts article > a {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  font-weight: 650;
+  color: var(--app-text);
+}
+.elo-forecasts time {
+  font-size: 0.77rem;
+  font-weight: 500;
+  color: var(--app-text-2);
+  margin-left: auto;
+}
+.elo-forecasts .elo-odds {
+  margin-bottom: 0;
+}
+.elo-table td,
+.elo-table th {
+  text-align: right;
+}
+.elo-table :is(td, th):nth-child(2) {
+  text-align: left;
+}
+.elo-table td:nth-child(2) a {
+  display: inline-flex;
+  gap: 0.55rem;
+  align-items: center;
+  font-weight: 650;
+}
+.elo-table .elo-short {
+  display: none;
+}
+.elo-table td:nth-child(3) {
+  font-variant-numeric: tabular-nums;
+  font-weight: 750;
+}
+@media (max-width: 700px) {
+  .elo-table .elo-short {
+    display: inline;
+  }
+  .elo-table .elo-long {
+    display: none;
+  }
+  .elo-table.elo-table :is(th, td) {
+    padding: 0.63rem 0.42rem;
+    font-size: 0.83rem;
+  }
+  .elo-table td:nth-child(2) a {
+    gap: 0.32rem;
+  }
+}

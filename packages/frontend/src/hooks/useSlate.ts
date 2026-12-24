@@ -5,6 +5,18 @@ import { scoreboardDay } from "../lib/espnScoreboard";
 import { useMinuteClock } from "./useMinuteClock";
 import { validNbaId } from "./useNbaFeed";
 
+type Line = { pts: number; reb: number; ast: number };
+type Averages = Line & { min: number };
+export type ForecastPlayer = Line & {
+  name: string; team: string; status?: string; id?: string;
+  basis?: {
+    games: number; season: Averages; recent?: Averages & { games: number };
+    prior: "G" | "F" | "C" | "NBA"; priorPct: number; min: number; base: Line;
+    venue?: "home" | "away" | "neutral"; court: number; backToBackPct: number;
+    matchup?: { pace: number; defense: Line; games: number };
+  };
+  model?: { base: Line; seasonPts?: number; factors: { label: string; delta: number }[] };
+};
 export type Forecast = {
   id: string;
   tip: string;
@@ -14,12 +26,31 @@ export type Forecast = {
   checkedAt?: string;
   phase: "preview" | "pregame" | "lineup" | "locked";
   source: "model" | "public";
-  players: { name: string; team: string; pts: number; reb: number; ast: number; status?: string }[];
+  players: ForecastPlayer[];
 };
 
 const time = (v: unknown): v is string => typeof v === "string" &&
   /(Z|[+-]\d\d:\d\d)$/.test(v) && Number.isFinite(Date.parse(v));
 const club = (v: unknown) => typeof v === "string" && /^[A-Z]{2,4}$/.test(v);
+
+const amount = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
+const sample = (v: unknown) => amount(v) && v > 0 && Number.isInteger(v);
+const validStats = (v: unknown) => isRow(v) && [v.pts, v.reb, v.ast].every(amount);
+const validAverage = (v: unknown) => isRow(v) && validStats(v) && amount(v.min);
+function validBasis(v: unknown) {
+  return isRow(v) && sample(v.games) && validAverage(v.season) && validStats(v.base) &&
+    (v.recent === undefined || (isRow(v.recent) && validAverage(v.recent) && sample(v.recent.games))) &&
+    ["G", "F", "C", "NBA"].some(k => k === v.prior) && amount(v.priorPct) && v.priorPct <= 100 &&
+    amount(v.min) && v.min <= 48 && amount(v.backToBackPct) && typeof v.court === "number" && Math.abs(v.court) <= 1 &&
+    [undefined, "home", "away", "neutral"].some(k => k === v.venue) &&
+    (v.matchup === undefined || (isRow(v.matchup) && amount(v.matchup.pace) &&
+      validStats(v.matchup.defense) && sample(v.matchup.games)));
+}
+function validModel(v: unknown) {
+  return isRow(v) && validStats(v.base) && (v.seasonPts === undefined || amount(v.seasonPts)) &&
+    Array.isArray(v.factors) && v.factors.length <= 3 && v.factors.every(f =>
+      isRow(f) && typeof f.label === "string" && typeof f.delta === "number" && Number.isFinite(f.delta));
+}
 
 function validGame(value: unknown): value is Forecast {
   if (!isRow(value) || !validNbaId(value.id) || !time(value.tip) || !time(value.generatedAt) ||
@@ -30,7 +61,9 @@ function validGame(value: unknown): value is Forecast {
       !Array.isArray(value.players)) return false;
   return value.players.every(p => isRow(p) && typeof p.name === "string" && !!p.name.trim() &&
     (p.team === value.home || p.team === value.away) && (p.status == null || typeof p.status === "string") &&
-    [p.pts, p.reb, p.ast].every(n => typeof n === "number" && Number.isFinite(n) && n >= 0));
+    validStats(p) && (p.id === undefined || validNbaId(p.id)) &&
+    (p.basis === undefined || (value.source === "public" && validBasis(p.basis))) &&
+    (p.model === undefined || (value.source === "model" && validModel(p.model))));
 }
 
 // The one public snapshot is safe to reuse across routes. Its generation

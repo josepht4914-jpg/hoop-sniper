@@ -60,7 +60,14 @@ export class SlateService {
       if (Date.parse(saved.updatedAt) > now || now - Date.parse(saved.updatedAt) > 48 * hour) return;
       for (const entry of saved.entries) {
         if (Date.parse(entry.checkedAt) <= now && Date.parse(entry.forecast.generatedAt) <= now &&
-            dayKey(Date.parse(entry.forecast.tip)) >= dayKey(now)) this.entries.set(entry.forecast.id, entry);
+            dayKey(Date.parse(entry.forecast.tip)) >= dayKey(now)) {
+          // A prior release saved public numbers without the inputs needed
+          // to explain them. Keep them available until the first successful
+          // refresh, even if the new feed is slow. Never rewrite a final.
+          const legacy = entry.forecast.source === "public" && entry.forecast.players.some(p => !p.basis);
+          if (legacy) entry.flags = undefined;
+          this.entries.set(entry.forecast.id, entry);
+        }
       }
       if (this.entries.size) {
         this.updatedAt = saved.updatedAt;
@@ -158,7 +165,8 @@ export class SlateService {
       const candidate = this.modelFor(game);
       const upgraded = candidate && (!previous || previous.forecast.source !== "model" ||
         Date.parse(candidate.generatedAt) > Date.parse(previous.forecast.generatedAt));
-      if (!previous || checkpoint(tip - Date.parse(previous.checkedAt)) !== stage || upgraded) jobs.push(game);
+      if (!previous || previous.flags === undefined || checkpoint(tip - Date.parse(previous.checkedAt)) !== stage ||
+          upgraded) jobs.push(game);
     }
 
     const worker = async () => {

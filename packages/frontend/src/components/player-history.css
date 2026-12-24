@@ -1,0 +1,64 @@
+.player-history {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+}
+.history-hero {
+  padding: clamp(.8rem, 2vw, 1.5rem);
+  border-top: 5px solid var(--team);
+  border-radius: var(--app-radius);
+  background: linear-gradient(115deg, color-mix(in srgb, var(--team) 24%, transparent), transparent 85%), var(--app-surface);
+}
+.history-hero .nba-profile { flex-wrap: nowrap; }
+.history-hero h1 { overflow-wrap: anywhere; letter-spacing: -.025em; }
+.history-hero .nba-photo { background: color-mix(in srgb, var(--team) 25%, var(--app-surface)); outline: 3px solid var(--team); }
+.history-team, .history-window button[aria-pressed="true"], .history-controls button:not(:disabled),
+.player-history .game-shots .nba-days button[aria-pressed="true"] {
+  color: var(--team-text);
+  background: var(--team);
+  border: 1px solid color-mix(in srgb, var(--team-text) 38%, var(--team));
+}
+.history-team { display: inline-block; padding: .15rem .55rem; border-radius: .3rem; font-size: .84rem; font-weight: 750; }
+.history-window, .history-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .35rem;
+}
+.history-window { margin: 1.15rem 0 .65rem; }
+.history-window span { font-weight: 600; margin-right: .25rem; }
+.history-window button, .history-controls button, .history-game {
+  font: 650 .88rem var(--app-font-body);
+  min-width: 44px;
+  min-height: 44px;
+  cursor: pointer;
+  color: var(--app-text);
+  border-radius: var(--app-radius-sm);
+  background: var(--app-surface);
+  border: 1px solid var(--app-border-strong);
+  padding: .45rem .65rem;
+}
+.history-window button[aria-pressed="true"] { text-decoration: underline; text-underline-offset: .2rem; }
+.history-controls button:disabled { cursor: default; opacity: .55; }
+.player-history button:focus-visible { outline: 2px solid var(--app-accent); outline-offset: -2px; }
+.history-hero .nba-stats { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.history-chart { scroll-margin-top: 6rem; outline: none; }
+.history-game { padding: .35rem 0; border: 0; background: transparent; font-weight: 500; text-decoration: underline; text-underline-offset: .2rem; }
+.player-history .lfg-table td { padding-block: .15rem; }
+.player-history .history-selected td { background: color-mix(in srgb, var(--team) 20%, var(--app-surface)); }
+.player-history .history-selected td:first-child { box-shadow: inset 4px 0 var(--team); }
+.history-stats summary { font-weight: 600; cursor: pointer; padding: .75rem 0; }
+@media (max-width: 700px) {
+  .history-hero .nba-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .history-hero .nba-photo { width: 66px; height: 66px; }
+  .history-window { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .history-window span { grid-column: 1 / -1; }
+  .history-window button { padding-inline: .2rem; font-size: .8rem; }
+  .history-hero .nba-stats div { padding-block: .75rem; }
+}
+
+@media (min-width: 1100px) {
+  .history-hero { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .75rem; }
+  .history-hero > .nba-source, .history-hero > .nba-stats, .history-hero > .nba-note { grid-column: 1 / -1; margin: 0; }
+  .history-window { margin: 0; }
+}

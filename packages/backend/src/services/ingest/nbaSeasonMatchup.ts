@@ -65,6 +65,9 @@ async function callStats(
       "x-nba-stats-origin": "stats",
       "x-nba-stats-token": "true",
     },
+    signal: AbortSignal.timeout(3500),
+    redirect: "error",
+    credentials: "omit",
   });
   if (!res.ok) {
     const body = await res.text().catch(() => "");
@@ -194,7 +197,7 @@ export function toMatchupResult(
   offPlayerId: string,
   defPlayerId: string,
   agg: NbaMatchupAggregate,
-): MatchupResult & { source: "nba-live"; gamesPlayed: number; partialPoss: number; matchupMinutes: number } {
+): MatchupResult & { source: "nba-live"; trackedPoints: number; gamesPlayed: number; partialPoss: number; matchupMinutes: number } {
   const twoFgm = agg.fgm - agg.fg3m;
   const points = twoFgm * 2 + agg.fg3m * 3;
   const threesAttempted = agg.fg3a;
@@ -221,7 +224,10 @@ export function toMatchupResult(
     totalContestedShots: agg.fga,
     contestedMakes: agg.fgm,
     contestedFgPct: agg.fgPct,
+    // Zone totals and points per shot cover field goals only. NBA's
+    // player points also include free throws credited to this matchup.
     pointsScored: points,
+    trackedPoints: agg.playerPoints,
     pointsPerShot: agg.fga > 0 ? points / agg.fga : 0,
     zoneBreakdown: zones,
     shotTypeDistribution: {

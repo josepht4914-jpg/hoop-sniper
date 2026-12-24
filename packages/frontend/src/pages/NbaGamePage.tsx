@@ -1,3 +1,4 @@
+import { GameOdds } from "../components/SeasonRatings";
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { DocumentHead } from "../components/DocumentHead";
@@ -46,6 +47,7 @@ function GameCard({ game, checked }: { game: NbaGame; checked: string }) {
         <h1>{game.away.code} at {game.home.code}</h1>
         <SourceLine checked={checked}>{game.venue}</SourceLine>
       </div>
+      {game.scheduled && <GameOdds game={{id: game.id, tip:game.date, home:game.home.code, away:game.away.code}}/>}
       <div className="lfg-table-wrap">
         <div className="lfg-table-scroll">
           <table className="lfg-table nba-score" aria-label="Teams and scoring">

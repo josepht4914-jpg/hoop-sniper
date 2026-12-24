@@ -1,3 +1,4 @@
+import { ForecastPicker } from "../components/SeasonRatings";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { Projections } from "../components/Projections";
@@ -81,7 +82,7 @@ function TodaysGames({ forecasts }: { forecasts: Forecast[] }) {
       ) : (
         <>
           {showingTomorrow && <p>No NBA games today. Here’s tomorrow’s preview.</p>}
-          {games.slice(0, 6).map(game => (
+          {games.map(game => (
             <Link key={game.id} className="lp-game" to={"/nba/games/" + game.id}>
               <span className="lp-team"><span aria-hidden="true"><TeamLogo abbr={game.away} size={30} /></span>{game.away}</span>
               <strong>{game.awayScore}</strong>
@@ -94,7 +95,7 @@ function TodaysGames({ forecasts }: { forecasts: Forecast[] }) {
             <small>ESPN schedule · Games with player projections · Times may change</small>
           ) : (
             <small>
-              ESPN · {games.length > 6 && "First 6 of "}{games.length} {games.length === 1 ? "game" : "games"} · Checked{" "}
+              ESPN · {games.length} {games.length === 1 ? "game" : "games"} · Checked{" "}
               {board.checked.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "America/New_York" })} ET
               {" · Scores may lag"}
             </small>
@@ -117,6 +118,8 @@ function TodaysGames({ forecasts }: { forecasts: Forecast[] }) {
 
 export function LandingPage() {
   const slate = useSlate();
+  const [choice,setChoice] = useState("");
+  const selected = slate.games.find(g=>g.id===choice) ?? slate.games[0];
   return (
     <div className="lp-page">
       <DocumentHead title="NBA scores, player projections and matchups" canonical="/" />
@@ -127,7 +130,7 @@ export function LandingPage() {
           <Link to="/upcoming">Schedule</Link>
           <Link to="/players">Players</Link>
           <Link to="/matchups">Compare</Link>
-          <Link to="/elo">Teams</Link>
+          <Link to="/elo">Elo</Link>
         </nav>
       </header>
       <main className="lp-hero">
@@ -136,7 +139,8 @@ export function LandingPage() {
           <div className="forecast-pending" role="status">Loading player projections…</div>
         ) : slate.games.length ? (
           <div>
-            <Projections game={slate.games[0]} failed={slate.failed} view="preview" />
+            <ForecastPicker games={slate.games} value={selected.id} onChange={setChoice}/>
+            <Projections key={selected.id} game={selected} failed={slate.failed} view="preview" />
             <details className="lp-tutorial">
               <summary>Try a sample points line</summary>
               <LineExample />

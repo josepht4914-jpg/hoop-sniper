@@ -1,3 +1,4 @@
+import { teamContext, parseTeamTotals } from "../src/services/slates/teamContext";
 import { getGameAvailability, projectPublicGame } from "../src/services/slates/publicModel";
 
 const game = {
@@ -64,13 +65,13 @@ function fixture() {
   return { preview, league, box, request, opts: { now, fetchImpl: request as unknown as typeof fetch } };
 }
 
-test("shares three bulk feeds even across concurrent checks and excludes recent games from the prior", async () => {
+test("shares four feeds even across concurrent checks and excludes recent games from the prior", async () => {
   const { request, opts, preview } = fixture();
   preview.lastFiveGames[0].events.push(recent);
   const [a, b, flags] = await Promise.all([
     projectPublicGame(game, opts), projectPublicGame(game, opts), getGameAvailability(game, opts),
   ]);
-  expect(request).toHaveBeenCalledTimes(3);
+  expect(request).toHaveBeenCalledTimes(4);
   expect(a).toEqual(b);
   expect(flags).toEqual([]);
   // Previous 20 games averaged 30 minutes and 20 points. Use six
@@ -132,7 +133,7 @@ test("excludes in-progress, DNP, missing-stat, future and wrong-season lines fro
   for (const f of [started, dnp, broken, future, previous]) {
     expect(await projectPublicGame(game, f.opts)).toEqual(baseline);
   }
-  expect(future.request).toHaveBeenCalledTimes(2);
+  expect(future.request).toHaveBeenCalledTimes(3);
 });
 
 test("does not publish a one-sided, partial or wrong-season table", async () => {
@@ -157,4 +158,112 @@ test("caps a crowded rotation at regulation minutes without inflating short rota
   expect(minutes).toBeLessThanOrEqual(240);
   expect(minutes).toBeGreaterThan(238);
   expect(players.find(p => p.team === "MIA")?.min).toBe(20);
+});
+
+
+function leagueTeams(allow = 100, speed = 100) {
+  // Deliberately list "opponent" first and duplicate the category names.
+  const club = (id: string, pace: number, pts: number) => ({
+    team: { id },
+    categories: ["900", "0"].flatMap(splitId => [
+      { name: "offensive", splitId, values: [pace * 20, 0, 0, 0,
+        splitId === "0" ? 180 : pts * 20, splitId === "0" ? 50 : pace * 4] },
+      { name: "general", splitId, values: [20, splitId === "0" ? 56 : pace * 8] },
+    ]),
+  });
+  return {
+    requestedSeason: { year: 2027, type: { type: 2 } }, pagination: { count: 3, pages: 1 },
+    categories: [
+      { name: "offensive", names: ["fieldGoalsAttempted", "freeThrowsAttempted", "offensiveRebounds",
+        "turnovers", "points", "assists"] }, { name: "offensive" },
+      { name: "general", names: ["gamesPlayed", "rebounds"] }, { name: "general" },
+    ],
+    teams: [club("2", 100, 100), club("14", speed, allow), club("31", 100, 100)],
+  };
+}
+
+function withTeams(f: ReturnType<typeof fixture>, teams: ReturnType<typeof leagueTeams>) {
+  const fetchImpl = async (url: string) => url.includes("byteam") ? Response.json(teams) : f.request(url);
+  return { now, fetchImpl: fetchImpl as unknown as typeof fetch };
+}
+
+test("per-possession defense shrinks to the league excluding the opponent and does not count pace twice", () => {
+  const slow = teamContext(parseTeamTotals(leagueTeams(90, 90)), "2", "14")!;
+  expect(slow.defense).toEqual({ pts: 1, reb: 1, ast: 1 });
+  expect(slow.pace).toBeCloseTo(.96875);
+  const good = teamContext(parseTeamTotals(leagueTeams(90)), "2", "14")!;
+  expect(good.defense.pts).toBeCloseTo(.95); // 20 observed games + 20 prior
+  expect(good.pace).toBe(1);
+  const extreme = teamContext(parseTeamTotals(leagueTeams(150)), "2", "14")!;
+  expect(extreme.defense.pts).toBe(1.10);
+  const partial = leagueTeams();
+  partial.teams.pop();
+  expect(() => parseTeamTotals(partial)).toThrow();
+});
+
+test("changes the appropriate forecast for opponent defense, and ignores stale team splits", async () => {
+  const f = fixture();
+  const [base] = await projectPublicGame(game, f.opts);
+  const [tough] = await projectPublicGame(game, withTeams(f, leagueTeams(90)));
+  expect(tough.pts).toBeLessThan(base.pts);
+  expect(tough.reb).toBe(base.reb);
+  expect(tough.ast).toBe(base.ast);
+  expect(tough.basis).toMatchObject({
+    games: 21, priorPct: 15.3, recent: { games: 1, pts: 40, min: 40 }, season: { pts: 21, min: 30.5 },
+    matchup: { games: 20, pace: 1, defense: { pts: .95 } },
+  });
+  const stale = leagueTeams(90);
+  stale.requestedSeason.year = 2026;
+  expect((await projectPublicGame(game, withTeams(f, stale)))[0]).toEqual(base);
+});
+
+test("uses verified finals to bridge lag in the published season only with matching league checksums", async () => {
+  const f = fixture();
+  Object.assign(f.box.header.competitions[0], {
+    competitors: sides.map(team => ({ team, record: [{ type: "total", summary: "10-11" }] })),
+  });
+  const teams = leagueTeams();
+  teams.teams[0].categories[2].values[5] = 48; // total published 148 AST
+  const [fresh] = await projectPublicGame(game, withTeams(f, teams));
+  expect(fresh.basis).toMatchObject({ games: 22, season: { pts: 21.8, min: 30.9 }, recent: { games: 1, pts: 40 } });
+  teams.teams[0].categories[2].values[4] += 1;
+  const [unsure] = await projectPublicGame(game, withTeams(f, teams));
+  expect(unsure.basis.games).toBe(21);
+  expect(unsure.basis.recent).toBeUndefined();
+  teams.teams[0].categories[2].values[4] -= 1;
+  Object.assign(f.box.header.competitions[0], {
+    competitors: sides.map(team => ({ team, record: [{ type: "total", summary: "10-10" }] })),
+  });
+  const [caughtUp] = await projectPublicGame(game, withTeams(f, teams));
+  expect(caughtUp.basis).toMatchObject({ games: 21, recent: { games: 1, pts: 40 } });
+});
+
+test("applies venue and calendar back-to-backs only to verified participants", async () => {
+  const f = fixture();
+  Object.assign(f.preview.header.competitions[0], { neutralSite: false });
+  f.box.header.competitions[0].date = "2026-12-25T01:30:00Z"; // previous day in New York
+  const [home, away] = await projectPublicGame(game, f.opts);
+  expect(home.basis).toMatchObject({ venue: "home", court: .5, backToBackPct: 3 });
+  expect(away.basis).toMatchObject({ venue: "away", court: -.5, backToBackPct: 5.5 });
+  const neutral = fixture();
+  Object.assign(neutral.preview.header.competitions[0], { neutralSite: true });
+  const [a] = await projectPublicGame(game, neutral.opts);
+  expect(a.basis).toMatchObject({ venue: "neutral", court: 0, backToBackPct: 0 });
+  const exhibition = fixture();
+  exhibition.league.requestedSeason.type.type = exhibition.preview.header.season.type = 1;
+  expect(await projectPublicGame(game, exhibition.opts)).toEqual([]);
+});
+
+test("keeps a new rotation player with a confirmed appearance and gives the prior more weight", async () => {
+  const f = fixture();
+  f.league.athletes[0].categories[0].values = [8, 1, 40];
+  f.league.athletes[0].categories[1].values = [8, 40];
+  const [rookie, established] = await projectPublicGame(game, f.opts);
+  expect(rookie.basis.priorPct).toBe(64.3);
+  expect(rookie.basis.priorPct).toBeGreaterThan(established.basis.priorPct);
+  expect(rookie.pts).toBeCloseTo(27.1);
+  const noMinutes = fixture();
+  noMinutes.league.athletes[0].categories[0].values = [8, 1, 40];
+  noMinutes.preview.lastFiveGames = [];
+  expect(await projectPublicGame(game, noMinutes.opts)).toEqual([]);
 });

@@ -5,8 +5,23 @@ import { PLAYER_PROJECTION_VERSION } from "../analytics/matchupAnalyzer";
 const code = z.string().regex(/^[A-Z]{2,4}$/);
 const id = z.string().regex(/^[1-9]\d{0,11}$/);
 const stat = z.number().finite().nonnegative();
+const line = z.object({ pts: stat, reb: stat, ast: stat });
+const averages = line.extend({ min: stat });
+const basis = z.object({
+  games: stat.int().positive(), season: averages, recent: averages.extend({ games: stat.int().min(1).max(3) }).optional(),
+  priorPct: stat.max(100), prior: z.enum(["G", "F", "C", "NBA"]),
+  venue: z.enum(["home", "away", "neutral"]).optional(), court: z.number().min(-1).max(1),
+  backToBackPct: stat.max(10), base: line, min: stat.max(48),
+  matchup: z.object({ pace: stat, defense: line, games: stat.int().positive() }).optional(),
+});
+export type Basis = z.infer<typeof basis>;
+const modelBasis = z.object({
+  base: line, seasonPts: stat.optional(),
+  factors: z.array(z.object({ label: z.string().min(1).max(100), delta: z.number().finite() })).max(3),
+});
 export const player = z.object({
   name: z.string().trim().min(1).max(100), team: code,
+  id: id.optional(), basis: basis.optional(), model: modelBasis.optional(),
   pts: stat, reb: stat, ast: stat, status: z.string().max(100).optional(),
 });
 export type Player = z.infer<typeof player>;
@@ -72,19 +87,29 @@ export function modelKey(g: Pick<ModelGame, "tip" | "home" | "away">): string {
   return [dayKey(Date.parse(g.tip)), aliases[g.home] ?? g.home, aliases[g.away] ?? g.away].join("/");
 }
 
-// Only called after a scheduled write. Extract the six fields we display in
-// Postgres, avoiding the full projections, factors, play history and prose.
+// Only called after a scheduled write. Limit the transfer to the values,
+// baselines and three largest scoring factors. Never send the full model
+// JSON, market histories or narrative text to the public board.
 export async function readModelBatch(db: PrismaClient, now: Date): Promise<ModelGame[]> {
   // Prisma DateTime columns store UTC without a timezone. Cast ISO text
   // explicitly to avoid applying the Postgres session timezone to the cutoff.
   const rows = await db.$queryRaw<Array<{
     gameId: string; tip: Date; generatedAt: Date; home: string; away: string; name: string; side: string;
-    pts: unknown; reb: unknown; ast: unknown;
+    pts: unknown; reb: unknown; ast: unknown; base: unknown; seasonPts: unknown; factors: unknown;
   }>>`
     SELECT g.id AS "gameId", g.date AS tip, ma.generated_at AS "generatedAt",
            h.abbreviation AS home, a.abbreviation AS away,
            p->>'name' AS name, p->>'team' AS side,
-           m.mids->'points' AS pts, m.mids->'rebounds' AS reb, m.mids->'assists' AS ast
+           m.mids->'points' AS pts, m.mids->'rebounds' AS reb, m.mids->'assists' AS ast,
+           jsonb_build_object('pts',m.baselines->'points','reb',m.baselines->'rebounds',
+                              'ast',m.baselines->'assists') AS base, p->'ppgSeason' AS "seasonPts",
+           (SELECT jsonb_agg(jsonb_build_object('label', label, 'delta', delta))
+            FROM (SELECT left(f->>'label', 100) AS label, f->'delta' AS delta
+                  FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p->'factors') = 'array'
+                    THEN p->'factors' ELSE '[]'::jsonb END) f
+                  WHERE jsonb_typeof(f->'delta') = 'number' AND jsonb_typeof(f->'label') = 'string'
+                  ORDER BY abs(CASE WHEN jsonb_typeof(f->'delta') = 'number' THEN (f->>'delta')::numeric END) DESC
+                  LIMIT 3) selected) AS factors
     FROM games g
     JOIN teams h ON g.home_team_id = h.id
     JOIN teams a ON g.away_team_id = a.id
@@ -92,9 +117,11 @@ export async function readModelBatch(db: PrismaClient, now: Date): Promise<Model
     CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(ma.player_projections) = 'array'
       THEN ma.player_projections ELSE '[]'::jsonb END) p
     CROSS JOIN LATERAL (
-      SELECT jsonb_object_agg(v->>'stat', v->'mid') FILTER (WHERE v->>'stat' IS NOT NULL) AS mids
+      SELECT jsonb_object_agg(v->>'stat', v->'mid') AS mids,
+             jsonb_object_agg(v->>'stat', v->'baseline') AS baselines
       FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p->'projections') = 'array'
         THEN p->'projections' ELSE '[]'::jsonb END) v
+      WHERE v->>'stat' IN ('points','rebounds','assists')
     ) m
     WHERE g.date > ${now.toISOString()}::timestamp
       AND g.date <= ${new Date(+now + 48 * 3600000).toISOString()}::timestamp
@@ -108,7 +135,8 @@ export async function readModelBatch(db: PrismaClient, now: Date): Promise<Model
     if (r.side !== "home" && r.side !== "away") continue;
     const info = { home: r.home, away: r.away, tip: r.tip.toISOString(), generatedAt: r.generatedAt.toISOString() };
     const team = r.side === "home" ? r.home : r.away;
-    const parsed = player.safeParse({ ...r, team: aliases[team] ?? team });
+    const model = modelBasis.safeParse({ base: r.base, seasonPts: r.seasonPts ?? undefined, factors: r.factors ?? [] });
+    const parsed = player.safeParse({ ...r, model: model.success ? model.data : undefined, team: aliases[team] ?? team });
     if (!parsed.success) continue;
     const key = r.gameId;
     const game = games.get(key) ?? { ...info, players: [] as Player[] };

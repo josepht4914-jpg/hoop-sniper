@@ -111,6 +111,10 @@ async function checkFeatures(width, height, touch) {
     const data = value => json({ data: value });
     const failure = () => json({error: true, message: "Data temporarily unavailable."}, 503);
     calls.push(url.pathname + url.search);
+    if (["ratings","gamelog","shots","defenders"].includes(path)) {
+      assert.equal(req.headers()["x-admin-token"], undefined);
+      return failure();
+    }
     if (path === "health") return json({status:"ok",db:"ok"});
     if (path === "games/upcoming") return data([game]);
     if (path === "games/calibration") return data({reconciledCount:0, rollingSampleSize:0});

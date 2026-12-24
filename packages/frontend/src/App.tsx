@@ -77,7 +77,7 @@ const NAV_LINKS: NavLinkSpec[] = [
   { to: "/upcoming", label: "Schedule" },
   { to: "/players", label: "Players" },
   { to: "/matchups", label: "Matchups" },
-  { to: "/elo", label: "Teams" },
+  { to: "/elo", label: "Team Elo" },
   { to: "/best-bets", label: "Best Bets" },
   { to: "/admin", label: "Admin", adminOnly: true },
   { to: "/feedback", label: "Feedback", adminOnly: true },

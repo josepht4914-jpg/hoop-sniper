@@ -1,6 +1,5 @@
 import { useBoardFeed } from "../hooks/useBoardFeed";
 import { NbaStandings } from "../components/NbaStandings";
-import { ModelNotice } from "../components/NbaShared";
 import { Link } from "react-router-dom";
 import { fetchElo } from "../api";
 import { readableTeamColor } from "../lib/teamColors";
@@ -10,14 +9,14 @@ import { DocumentHead } from "../components/DocumentHead";
 
 export function EloPage() {
   const feed = useBoardFeed(fetchElo, 450, true);
-  const backup = feed.status === "unavailable" || (feed.status === "loading" && feed.delayed);
+  const backup = (feed.status === "ready" && !feed.value.data.length) || feed.status === "unavailable" || (feed.status === "loading" && feed.delayed);
   const rows = feed.value?.data ?? [];
   const { theme } = useTheme();
 
   return (
     <div style={{ width: "100%", display: "flex", flexDirection: "column", gap: 20 }}>
       <DocumentHead
-        title="NBA Team ELO Ratings"
+        title="NBA Team Elo ratings"
         description="Hoop Sniper ELO ratings for every NBA team — live ladder with last-5 trend and most-recent game date."
         canonical="/elo"
       />
@@ -30,22 +29,12 @@ export function EloPage() {
             letterSpacing: "-0.01em",
           }}
         >
-          ELO Ratings
+          Elo ratings
         </h1>
-        {backup ? (
-          <ModelNotice label="Hoop Sniper Elo ratings are" retry={feed.status === "unavailable" ? feed.retry : undefined} />
-        ) : (
-          <p className="lfg-page-lead">Teams ranked by Elo. Select a team for its rating history.</p>
-        )}
+        {!backup && <p className="lfg-page-lead">Teams ranked by Elo. Select a team for its rating history.</p>}
       </header>
 
       {backup ? <NbaStandings /> : feed.status === "loading" && <EloTableSkeleton />}
-      {feed.status === "ready" && rows.length === 0 && (
-        <div className="lfg-empty">
-          <div className="lfg-empty-title">No ELO ratings yet.</div>
-          <div>Once tonight&apos;s game data is ingested, the ladder will populate automatically.</div>
-        </div>
-      )}
       {rows.length > 0 && (
         <div className="lfg-table-wrap">
           <div className="lfg-table-scroll">

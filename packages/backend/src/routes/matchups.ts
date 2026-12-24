@@ -165,7 +165,7 @@ export async function matchupRoutes(app: FastifyInstance): Promise<void> {
     // Primary: aggregate our locally-ingested PlayerDefenderMatchup
     // data. Multi-season, instant, includes playoffs.
     const localAgg = await aggregateLocalMatchup(offPlayer, defPlayer);
-    if (localAgg && localAgg.agg.fga > 0) {
+    if (localAgg && (localAgg.agg.fga > 0 || localAgg.agg.partialPoss > 0 || localAgg.agg.playerPoints > 0)) {
       const result = toMatchupResult(offPlayer, defPlayer, localAgg.agg);
       reply.header("Cache-Control", "public, max-age=300");
       return {

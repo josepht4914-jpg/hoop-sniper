@@ -3,6 +3,8 @@ import { Link } from "react-router-dom";
 import { filterNbaPlayers, NbaPlayer, NbaStats, useNbaFeed } from "../hooks/useNbaFeed";
 import { FeedFailure } from "./FeedFailure";
 import { Headshot, SourceLine } from "./NbaShared";
+import { clock, DefenderTracking, useTracking } from "./DefenderTracking";
+import type { DefenderRow } from "../../api/defenders";
 
 export function StatLine({ stats }: { stats: NbaStats }) {
   return (
@@ -36,22 +38,27 @@ function PlayerAverages({ id }: { id: string }) {
   );
 }
 
-function ComparePicker({ label, players, selected, setSelected, exclude }: {
-  label: string; players: NbaPlayer[]; selected?: NbaPlayer; setSelected: (p?: NbaPlayer) => void; exclude?: string;
+function ComparePicker({ label, players, selected, setSelected, exclude, defenders }: {
+  label: string; players: NbaPlayer[]; selected?: NbaPlayer; setSelected: (p?: NbaPlayer) => void;
+  exclude?: string; defenders?: DefenderRow[];
 }) {
   const [query, setQuery] = useState("");
+  const tracked = new Map(defenders?.map(item => [item.id, item]));
   const matches = filterNbaPlayers(players, query).filter(p => p.id !== exclude);
+  if (tracked.size) matches.sort((a, b) =>
+    (tracked.get(b.id)?.seconds ?? 0) - (tracked.get(a.id)?.seconds ?? 0));
   return (
     <section className="nba-comparison">
       {selected ? (
         <>
+          <span className="tracking-role">{label}</span>
           <div className="nba-bar">
             <Link className="nba-team" to={"/nba/players/" + selected.id}>
-              <Headshot player={selected} /><strong>{selected.name}</strong>
+              <Headshot key={selected.id} player={selected} /><strong>{selected.name}</strong>
             </Link>
-            <button type="button" className="dash-refresh" onClick={() => { setSelected(); setQuery(""); }}>Change</button>
+            <button type="button" className="dash-refresh" aria-label={"Change " + label.toLowerCase()}
+              onClick={() => { setSelected(); setQuery(""); }}>Change</button>
           </div>
-          <PlayerAverages id={selected.id} />
         </>
       ) : (
         <>
@@ -60,12 +67,18 @@ function ComparePicker({ label, players, selected, setSelected, exclude }: {
             <input className="lfg-input" type="search" autoComplete="off" placeholder="Search players…"
               value={query} onChange={e => setQuery(e.target.value)} />
           </label>
-          <p className="nba-source" role="status">{matches.length ? "Select a player" : "No matching players"}</p>
-          {matches.slice(0, 8).map(p => (
-            <button className="nba-player" type="button" key={p.id} onClick={() => setSelected(p)}>
-              <Headshot player={p} /><strong>{p.name}</strong>
-            </button>
-          ))}
+          <p className="nba-source" role="status">
+            {!matches.length ? "No matching players" : tracked.size ? "Most time guarding this scorer first" : "Select a player"}
+          </p>
+          {matches.slice(0, 6).map(p => {
+            const line = tracked.get(p.id);
+            return (
+              <button className="nba-player" type="button" key={p.id} onClick={() => setSelected(p)}>
+                <Headshot player={p} /><strong>{p.name}</strong>
+                {line && <span className="nba-meta">{clock(line.seconds)} · {line.points} PTS</span>}
+              </button>
+            );
+          })}
         </>
       )}
     </section>
@@ -76,19 +89,55 @@ export function NbaComparison({ onInteract }: { onInteract: () => void }) {
   const feed = useNbaFeed("directory");
   const [first, setFirst] = useState<NbaPlayer>();
   const [second, setSecond] = useState<NbaPlayer>();
+  const [previous, setPrevious] = useState(false);
+  const tracking = useTracking(first?.id, previous);
   return (
-    <section className="nba">
+    <section className="nba" onInputCapture={onInteract} onClickCapture={onInteract}>
       <div>
-        <h1>Compare player averages</h1>
-        <p className="lfg-page-lead">ESPN per-game stats across all opponents. Individual defensive matchups require the tracking feed.</p>
+        <h1>Scorer vs. defender</h1>
+        <p className="lfg-page-lead">Pick a scorer to see who guarded them, then choose a defender to see the points and shots NBA tracking credits to that matchup.</p>
       </div>
       {feed.status === "unavailable" ? <FeedFailure label="the player directory" retry={feed.retry} />
         : !feed.value ? <p role="status">Loading players…</p>
           : (
-            <div className="nba-columns" onInputCapture={onInteract} onClickCapture={onInteract}>
-              <ComparePicker label="First player" players={feed.value.data.players} selected={first} setSelected={setFirst} exclude={second?.id} />
-              <ComparePicker label="Second player" players={feed.value.data.players} selected={second} setSelected={setSecond} exclude={first?.id} />
-            </div>
+            <>
+              <div className="tracking-controls">
+                <label className="nba-picker">
+                  <span>Matchup season</span>
+                  <select className="lfg-input" value={previous ? "prior" : "current"} onChange={e => setPrevious(e.target.value === "prior")}>
+                    <option value="current">Current season</option>
+                    <option value="prior">Previous season</option>
+                  </select>
+                </label>
+                {first && second && (
+                  <button type="button" className="dash-refresh" onClick={() => {
+                    setFirst(second);
+                    setSecond(first);
+                  }}>Swap roles</button>
+                )}
+              </div>
+              <div className="tracking-pickers">
+                <ComparePicker label="Scorer" players={feed.value.data.players} selected={first} setSelected={setFirst} exclude={second?.id} />
+                <ComparePicker label="Defender" players={feed.value.data.players} selected={second} setSelected={setSecond}
+                  exclude={first?.id} defenders={tracking.value?.defenders} />
+              </div>
+              {first && <DefenderTracking feed={tracking} offense={first} defense={second}
+                players={feed.value.data.players} choose={setSecond} />}
+              {(first || second) && (
+                <section>
+                  <h2>Player averages</h2>
+                  <p className="nba-source">ESPN per-game stats against all opponents for the current season and career.</p>
+                  <div className="nba-columns">
+                    {[first, second].map(player => player && (
+                      <div key={player.id}>
+                        <h3>{player.name}</h3>
+                        <PlayerAverages id={player.id} />
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+            </>
           )}
     </section>
   );

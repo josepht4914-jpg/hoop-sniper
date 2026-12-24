@@ -1,3 +1,4 @@
+import type { SeasonRatings } from "./services/analytics/seasonElo";
 import type { SlateService } from "./services/slates/slateService";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -50,7 +51,7 @@ function deploymentRevision(): string | null {
 
 const publicDatabaseRead = /^\/api\/(?:games|players|analytics|matchups|elo|form|picks)(?:\/|$)/;
 
-export function buildServer(database = new DatabaseAvailability(prisma), slates?: Pick<SlateService, "read">): FastifyInstance {
+export function buildServer(database = new DatabaseAvailability(prisma), slates?: Pick<SlateService, "read">, ratings?: Pick<SeasonRatings, "read">): FastifyInstance {
   // Initialize Sentry before constructing Fastify so any boot-time
   // errors get reported. No-op when SENTRY_DSN isn't set.
   initSentry();
@@ -241,6 +242,16 @@ export function buildServer(database = new DatabaseAvailability(prisma), slates?
     }
     reply.header("Cache-Control", "public, max-age=15, s-maxage=60, stale-while-revalidate=60");
     return payload;
+  });
+
+  app.get("/api/ratings", async (req, reply) => {
+    const {team} = req.query as {team?: string};
+    if (team !== undefined && (typeof team !== "string" || !/^(?:[1-9]|[12]\d|30)$/.test(team)))
+      return reply.code(400).send({ error:"Invalid team" });
+    const payload = ratings?.read(team);
+    if (!payload) return reply.code(503).header("Cache-Control","no-store").header("Retry-After","30")
+      .send({error:"Season ratings are being updated"});
+    return reply.header("Cache-Control","public, max-age=60, s-maxage=300").send(payload);
   });
 
   app.get("/api/health", async (_req, reply) => {

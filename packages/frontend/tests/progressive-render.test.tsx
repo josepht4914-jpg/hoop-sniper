@@ -25,15 +25,21 @@ it("starts ESPN only after a delay and keeps it until the primary retry succeeds
   const pending = new Promise<Response>(done => { resolve = done; });
   let attempts = 0;
   let fallbackCalls = 0;
+  let ratingCalls = 0;
   let resolveRetry!: (response: Response) => void;
   const pendingRetry = new Promise<Response>(done => { resolveRetry = done; });
   globalThis.fetch = mock(async (url: string) => {
     if (url.includes("/games/upcoming")) return ++attempts === 1 ? pending : pendingRetry;
+    if (url === "/api/ratings") {
+      ratingCalls++;
+      return Response.json({}, {status:503});
+    }
     ++fallbackCalls;
     return Response.json({ events: [] });
   }) as unknown as typeof globalThis.fetch;
   const view = render(<MemoryRouter><UpcomingGamesPage /></MemoryRouter>);
   expect(fallbackCalls).toBe(0);
+  expect(ratingCalls).toBe(0);
   await act(async () => { await Bun.sleep(700); });
   expect(fallbackCalls).toBe(1);
   expect(view.queryByRole("alert")).toBeNull();
@@ -43,6 +49,7 @@ it("starts ESPN only after a delay and keeps it until the primary retry succeeds
   expect(fallbackCalls).toBe(1);
   await act(async () => { fireEvent.click(view.getByText("Try again")); });
   expect(attempts).toBe(2);
+  expect(ratingCalls).toBe(1);
   expect(view.getByText("ESPN scoreboard")).toBeDefined();
   expect(fallbackCalls).toBe(1);
   await act(async () => { resolveRetry(Response.json({ data: [] })); });
@@ -121,6 +128,7 @@ it("ignores a late scoreboard when the visitor has already moved to another East
   const pending = new Promise<Response>(done => { resolve = done; });
   const requests: string[] = [];
   globalThis.fetch = mock(async (url: string) => {
+    if (url === "/api/ratings") return Response.json({}, {status:503});
     requests.push(url);
     return requests.length === 1 ? pending : Response.json({ events: [] });
   }) as unknown as typeof globalThis.fetch;
@@ -142,6 +150,9 @@ it("preserves active public comparisons when a delayed model roster recovers", a
   globalThis.fetch = mock(async (url: string) => {
     requests.push(url);
     if (url.includes("/api/players?")) return pending;
+    if (url === "/api/defenders?id=876") return Response.json({
+      id: "876", checked: new Date().toISOString(), season: "2026-27", unavailable: [], defenders: [],
+    });
     const params = new URL(url, "https://test.invalid/").searchParams;
     const feed = params.get("feed");
     const data = feed === "directory"
@@ -155,7 +166,8 @@ it("preserves active public comparisons when a delayed model roster recovers", a
   expect(view.getByText("18.7")).toBeDefined();
   await act(async () => { recover(Response.json({ data: [], pagination: { totalPages: 1 } })); });
   expect(view.getByText("18.7")).toBeDefined();
-  expect(requests.some(url => url.includes("/api/") && url.includes("876"))).toBe(false);
+  expect(requests.filter(url => url.includes("/api/") && url.includes("876")))
+    .toEqual(["/api/defenders?id=876"]);
   await act(async () => { fireEvent.click(view.getByText("Switch to head-to-head")); });
   expect(view.queryByText("18.7")).toBeNull();
   expect(view.getByText("Matchup Explorer")).toBeDefined();

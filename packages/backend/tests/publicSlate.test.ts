@@ -209,3 +209,48 @@ test("a single compact database query normalizes ESPN aliases and rejects malfor
   expect(games[0].players).toEqual(players);
   expect(query).toHaveBeenCalledTimes(1);
 });
+
+test("a saved legacy public slate stays visible until an upgraded explanation can replace it", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "hoop-upgrade-"));
+  const file = join(dir, "board.json");
+  try {
+    const old = fixture(file);
+    await old.service.tick();
+    const fresh = fixture(file);
+    await fresh.service.restore();
+    fresh.deps.project.mockRejectedValueOnce(Error("offline"));
+    await fresh.service.tick();
+    expect(fresh.service.read()?.games[0].players).toEqual(players);
+    expect(fresh.service.read()?.stale).toBe(true);
+    fresh.t.now += 5 * 60_000;
+    const upgraded = players.map(p => ({
+      ...p, basis: { prior: "NBA", priorPct: 18, games: 13, season: { ...p, min: 24 },
+        court: .5, backToBackPct: 0, base: p, min: 27 },
+    }));
+    fresh.deps.project.mockResolvedValueOnce(upgraded);
+    await fresh.service.tick();
+    expect(fresh.service.read()?.games[0].players[0].basis?.priorPct).toBe(18);
+    const second = fixture(file);
+    second.t.now = fresh.t.now;
+    await second.service.restore();
+    await second.service.tick();
+    expect(second.deps.project).not.toHaveBeenCalled();
+    expect(second.service.read()?.games[0].players[1].basis?.games).toBe(13);
+  } finally { await rm(dir, { force: true, recursive: true }); }
+});
+
+test("includes compact full-model context without exporting the raw input or dropping older model rows", async () => {
+  const row = { gameId: "g", home: "NYK", away: "GSW", tip: new Date(tip), generatedAt: new Date(tip - h),
+    base: { pts: 17.8, reb: 6, ast: 5 }, seasonPts: 16,
+    factors: [{ label: "Pace", delta: .2, detail: "Never sent" }] };
+  jest.spyOn(prisma, "$queryRaw").mockResolvedValue([
+    { ...players[0], ...row, side: "home" },
+    { ...players[1], ...row, base: null, side: "away" },
+  ]);
+  const [batch] = await readModelBatch(prisma, new Date(tip - h));
+  expect(batch.players[0].model).toEqual({
+    base: row.base, seasonPts: 16, factors: [{ label: "Pace", delta: .2 }],
+  });
+  expect(batch.players[1]).toEqual(players[1]);
+  expect(JSON.stringify(batch)).not.toContain("Never sent");
+});

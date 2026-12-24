@@ -2,7 +2,6 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { fetchPlayers, fetchMatchup, fetchShotChart, Player, MatchupData, ShotBin, RawShot } from "../api";
 import { useBoardFeed } from "../hooks/useBoardFeed";
 import { NbaComparison } from "../components/NbaStats";
-import { ModelNotice } from "../components/NbaShared";
 import { FeedFailure } from "../components/FeedFailure";
 import { ShotChart } from "../components/ShotChart";
 import { DocumentHead } from "../components/DocumentHead";
@@ -189,20 +188,20 @@ export function MatchupExplorer() {
         <DocumentHead title="Compare NBA players" />
         {roster.status === "ready" ? (
           <div className="nba-note" role="status">
-            <span>The tracking roster is ready.</span>
+            <span>Multi-season matchup history is available.</span>
             <button type="button" className="dash-refresh" onClick={() => setKeepComparison(false)}>
               Switch to head-to-head
             </button>
           </div>
-        ) : (
-          <ModelNotice label="Head-to-head tracking stats are" retry={roster.status === "unavailable" ? roster.retry : undefined} />
-        )}
+        ) : null}
         <NbaComparison onInteract={() => setKeepComparison(true)} />
       </>
     );
   }
 
-  const noMatchupData = matchup != null && matchup.totalContestedShots === 0;
+  // A defender can force no attempts or send the scorer to the free throw line.
+  const noMatchupData = matchup != null && matchup.totalContestedShots === 0 &&
+    !matchup.gamesPlayed && !matchup.partialPoss && !matchup.trackedPoints;
 
   return (
     <div>
@@ -268,6 +267,10 @@ export function MatchupExplorer() {
             and a zone-by-zone breakdown — alongside the offensive player's full
             shot chart.
           </p>
+          <button type="button" className="dash-refresh" style={{ marginTop: ".8rem" }}
+            onClick={() => setKeepComparison(true)}>
+            Browse NBA defender totals by season
+          </button>
         </div>
 
         {/* Picker section */}
@@ -569,12 +572,16 @@ export function MatchupExplorer() {
                   <StatTile label="Made" value={matchup.contestedMakes} />
                   <StatTile
                     label="FG%"
-                    value={`${(matchup.contestedFgPct * 100).toFixed(1)}%`}
+                    value={matchup.totalContestedShots ? `${(matchup.contestedFgPct * 100).toFixed(1)}%` : "—"}
                     accent={fgPctAccent(matchup.contestedFgPct)}
                   />
-                  <StatTile label="Points" value={matchup.pointsScored} />
-                  <StatTile label="PPS" value={matchup.pointsPerShot.toFixed(2)} />
+                  <StatTile label={matchup.trackedPoints != null ? "Points" : "FG points"} value={matchup.trackedPoints ?? matchup.pointsScored} />
+                  <StatTile label="PPS" value={matchup.totalContestedShots ? matchup.pointsPerShot.toFixed(2) : "—"} />
                 </div>
+                <p className="nba-source">
+                  {matchup.trackedPoints != null && "Tracked points include free throws. "}
+                  PPS measures field-goal points per attempt.
+                </p>
 
                 {matchup.zoneBreakdown.length > 0 && (
                   <div>

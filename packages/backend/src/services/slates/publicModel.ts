@@ -1,6 +1,8 @@
 // A pregame fallback for a sleeping database. Only public ESPN aggregates,
 // completed box scores and reported availability are inputs. There are no
 // synthetic betting lines, prices, probabilities, or database reads here.
+import { dayKey, type Basis } from "./slateInputs";
+import { parseTeamTotals, teamContext } from "./teamContext";
 export interface PublicGame {
   id: string;
   tip: string;
@@ -11,7 +13,7 @@ export interface PublicGame {
 }
 type Stats = { min: number; pts: number; reb: number; ast: number };
 type Player = { id: string; name: string; team: string };
-export type PublicProjection = Player & Stats & { games: number; status?: string };
+export type PublicProjection = Player & Stats & { games: number; basis: Basis; status?: string };
 type Options = { now?: Date; fetchImpl?: typeof fetch };
 type Row = Record<string, unknown>;
 const row = (v: unknown): Row => v && typeof v === "object" && !Array.isArray(v) ? v as Row : {};
@@ -22,6 +24,7 @@ function requireFeed(check: unknown): asserts check {
   if (!check) throw new Error("Incomplete ESPN projection feed");
 }
 const summaryUrl = (id: string) => "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event=" + id;
+const teamUrl = "https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/statistics/byteam?limit=50";
 const leagueUrl = "https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/statistics/byathlete?isqualified=false&limit=750";
 
 // Share the league feed across a slate and cache *parsed* finals (each
@@ -47,6 +50,9 @@ function cached<T>(ttl: number, load: (key: string, read: (url: string) => Promi
   };
 }
 
+// One optional bulk read per slate, never a read per player. A broken
+// team response leaves matchup factors absent and usable player data intact.
+const teamTotals = cached(30 * 60_000, async (_, read) => parseTeamTotals(await read(teamUrl)));
 const excluded = /^(out|doubtful|suspended|inactive|ofs|ir|out for season)$/i;
 const preview = cached(60_000, async (id, read) => {
   const data = await read(summaryUrl(id));
@@ -75,7 +81,7 @@ const preview = cached(60_000, async (id, read) => {
     return { teamId, code, flags, games };
   };
   const season = row(header.season);
-  return { tip: Date.parse(text(comp.date)), year: season.year, type: season.type, sides: [side("home"), side("away")] };
+  return { neutral: comp.neutralSite, tip: Date.parse(text(comp.date)), year: season.year, type: season.type, sides: [side("home"), side("away")] };
 });
 
 async function pregame(game: PublicGame, opts: Options) {
@@ -111,13 +117,13 @@ const seasonLines = cached(30 * 60_000, async (_, read) => {
   // ESPN uses labels such as "REB" for both per-game and cumulative
   // statistics. Match the unique field names for raw season totals.
   const fields = new Map(rows(data.categories).map(c => [c.name, Array.isArray(c.names) ? c.names : []]));
-  const total = zero();
+  const total = zero(), published = zero();
+  const byPosition = new Map<string, Stats>();
   const players = people.flatMap(p => {
     const player = row(p.athlete);
     const id = text(player.id);
     const name = text(player.displayName);
     const teamId = text(player.teamId);
-    if (!isId(id) || !name || !isId(teamId) || row(player.status).type !== "active") return [];
     const categories = rows(p.categories);
     const field = (group: string, key: string) => {
       const values = categories.find(c => c.name === group)?.values;
@@ -129,12 +135,19 @@ const seasonLines = cached(30 * 60_000, async (_, read) => {
       min: field("general", "minutes"), pts: field("offensive", "points"),
       reb: field("general", "rebounds"), ast: field("offensive", "assists"),
     };
-    if (!Number.isInteger(games) || games < 1 || !valid(line)) return [];
+    // Include free agents and traded players for the cross-feed checksum.
+    add(published, line);
+    if (!isId(id) || !name || !isId(teamId) || row(player.status).type !== "active" ||
+        !Number.isInteger(games) || games < 1 || !valid(line)) return [];
     add(total, line);
-    return [{ id, name, teamId, games, line }];
+    const position = text(row(player.position).abbreviation);
+    const group = byPosition.get(position) ?? zero();
+    add(group, line);
+    byPosition.set(position, group);
+    return [{ id, name, teamId, games, position, line }];
   });
-  requireFeed(valid(total) && players.length > 1);
-  return { year: season.year, type: row(season.type).type, total, players };
+  requireFeed(valid(total) && players.length > 1 && new Set(players.map(p => p.id)).size === players.length);
+  return { year: season.year, type: row(season.type).type, total, published, byPosition, players };
 });
 
 const finalBox = cached(12 * 3600_000, async (id, read) => {
@@ -164,55 +177,86 @@ const finalBox = cached(12 * 3600_000, async (id, read) => {
     if (players.size) teams.set(text(row(t.team).id), players);
   }
   requireFeed(teams.size === 2);
-  return { date: Date.parse(text(comp.date)), year: season.year, type: season.type, teams };
+  const gameCounts = new Map<string, number>();
+  for (const side of rows(comp.competitors)) {
+    const record = text(rows(side.record).find(r => r.type === "total")?.summary);
+    if (/^\d{1,2}-\d{1,2}$/.test(record)) {
+      const [won, lost] = record.split("-").map(Number);
+      gameCounts.set(text(row(side.team).id), won + lost);
+    }
+  }
+  const home = rows(comp.competitors).find(c => c.homeAway === "home");
+  const homeId = comp.neutralSite === false ? text(row(home?.team).id) : "";
+  return { date: Date.parse(text(comp.date)), year: season.year, type: season.type, teams, gameCounts,
+    homeId: teams.has(homeId) ? homeId : undefined };
 });
 
-// Short-term minutes react to changes in role faster than scoring rates.
-// Use up to six earlier appearances as the minutes prior and twelve for
-// per-minute production. Subtract recent boxes first, so no minute enters
-// twice. A weak 72-minute league prior stabilizes low-exposure rates. These
-// are heuristic prior strengths for this fallback, not fitted parameters.
-function forecast(season: Stats, games: number, league: Stats, recent: Stats[]) {
-  const last = zero();
-  recent.forEach(game => add(last, game));
-  const older = games - recent.length;
-  const usable = older >= 0 && (older === 0 || season.min > last.min) &&
-    (Object.keys(last) as (keyof Stats)[]).every(k => season[k] >= last[k]);
-  // Aggregates can lag the most recent final. Inconsistent splits fall
-  // back to the aggregate alone instead of creating negative counts.
-  if (!usable) return forecastSeason(season, games, league, zero(), 0);
-  return forecastSeason(season, games, league, last, recent.length);
+type Appearance = { line: Stats; date: number; home?: boolean };
+const round = (n: number) => Math.round(n * 10) / 10;
+const four = (n: number) => Math.round(n * 10_000) / 10_000;
+function averages(line: Stats, games: number) {
+  return { min: round(line.min / games), pts: round(line.pts / games),
+    reb: round(line.reb / games), ast: round(line.ast / games) };
 }
-function forecastSeason(season: Stats, games: number, league: Stats, last: Stats, n: number) {
+
+// Empirical Bayes with a discounted history. A Gamma prior on events per
+// minute contributes 72 pseudo-minutes at the leave-one-out peer rate.
+// The Poisson working likelihood gives the posterior mean below. This is
+// a point estimate, not a claim that NBA scoring increments are independent.
+function forecast(season: Stats, games: number, peers: Stats, original: Stats, recent: Appearance[]) {
+  let last = zero();
+  recent.forEach(game => add(last, game.line));
+  let n = recent.length;
+  // Remove the recent observations before weighting the older sample.
+  // Do not create negative counts if season totals lag yesterday's final.
+  if (games < n || (games > n && season.min <= last.min) ||
+      (["min", "pts", "reb", "ast"] as const).some(k => season[k] < last[k] ||
+        (games === n && k !== "min" && season[k] !== last[k]))) {
+    n = 0;
+    last = zero();
+  }
   const older = games - n;
   const minutesWeight = Math.min(1, 6 / Math.max(1, older));
   const rateWeight = Math.min(1, 12 / Math.max(1, older));
   const exposure = (season.min - last.min) * rateWeight + last.min;
   const min = Math.min(42, ((season.min - last.min) * minutesWeight + last.min) / (older * minutesWeight + n));
   const expected = (k: "pts" | "reb" | "ast") => {
-    const prior = (league[k] - season[k]) / (league.min - season.min);
+    const prior = (peers[k] - original[k]) / (peers.min - original.min);
     const observed = (season[k] - last[k]) * rateWeight + last[k];
     return min * (observed + 72 * prior) / (exposure + 72);
   };
-  return { min, pts: expected("pts"), reb: expected("reb"), ast: expected("ast") };
+  // Center the historical portion at a balanced schedule. Only verified
+  // recent player appearances can move that fraction away from 50%.
+  const homeShare = .5 + (n ? recent.reduce((sum, game) =>
+    sum + (game.home === undefined ? 0 : game.home ? .5 : -.5) * game.line.min, 0) / (exposure + 72) : 0);
+  return {
+    values: { min, pts: expected("pts"), reb: expected("reb"), ast: expected("ast") },
+    priorPct: round(100 * 72 / (exposure + 72)), homeShare,
+    recent: n ? { ...averages(last, n), games: n } : undefined,
+  };
 }
 
-// Averaging only appearances overstates a team's minutes when reserves
-// rotate in and out. Constrain the rotation to 5 × 48 regulation minutes.
-// Trim minutes in proportion to each player's time off court. If the
-// rotation is incomplete, never inflate a short list to fill the gap.
+// Constrain rotations to 240 regulation minutes. A missing teammate can
+// relieve this constraint, but we never inflate an incomplete roster.
 function balanceMinutes(players: PublicProjection[]) {
   const total = players.reduce((sum, p) => sum + p.min, 0);
   const excess = Math.max(0, total - 240);
   const weight = players.reduce((sum, p) => sum + p.min * (48 - p.min), 0);
-  const round = (x: number) => Math.round(x * 10) / 10;
   return players.map(p => {
     const share = excess / weight;
     const scale = share * 48 >= 1 ? 240 / total : 1 - share * (48 - p.min);
-    return {
-      ...p, min: Math.floor(p.min * scale * 10) / 10, pts: round(p.pts * scale),
-      reb: round(p.reb * scale), ast: round(p.ast * scale),
-    };
+    const min = Math.floor(p.min * scale * 10) / 10;
+    const { matchup, court, backToBackPct } = p.basis;
+    // Match the full model's small venue offsets and asymmetric overnight
+    // penalty. Do not infer any specific defender from team-level stats.
+    function adjusted(key: "pts" | "reb" | "ast") {
+      const rate = p[key] * scale * (matchup?.pace ?? 1) * (matchup?.defense[key] ?? 1);
+      const venue = court * (key === "pts" ? .25 : .10);
+      return round(Math.max(0, rate * (1 - backToBackPct / 100) + venue));
+    }
+    const base = { pts: round(p.pts * scale), reb: round(p.reb * scale), ast: round(p.ast * scale) };
+    return { ...p, min, pts: adjusted("pts"), reb: adjusted("reb"), ast: adjusted("ast"),
+      basis: { ...p.basis, min, base } };
   });
 }
 
@@ -220,30 +264,80 @@ export async function projectPublicGame(game: PublicGame, opts: Options = {}): P
   const now = +(opts.now ?? new Date());
   if (!(Date.parse(game.tip) > now)) return [];
   const request = opts.fetchImpl ?? fetch;
-  const [match, season] = await Promise.all([pregame(game, opts), seasonLines("current", request)]);
-  if (!match.year || !match.type || match.year !== season.year || match.type !== season.type) return [];
-  const sides = await Promise.all(match.sides.map(async side => {
+  const [match, season, totals] = await Promise.all([
+    pregame(game, opts), seasonLines("current", request), teamTotals("current", request).catch(() => undefined),
+  ]);
+  if (!match.year || (match.type !== 2 && match.type !== 3) ||
+      match.year !== season.year || match.type !== season.type) return [];
+  // ESPN can publish a final before its season tables catch up. Use team
+  // game counts as the player cutoff only when all three league-wide totals
+  // agree across feeds (including players who moved teams). Preserve the
+  // original peer prior, which excludes this player's published line.
+  const league = totals && totals.year === match.year && totals.type === match.type ? totals : undefined;
+  const aligned = league && (["pts", "reb", "ast"] as const).every(k =>
+    league.lines.reduce((sum, t) => sum + t.own[k], 0) === season.published[k]);
+  const previousDay = dayKey(match.tip, -1);
+  const sides = await Promise.all(match.sides.map(async (side, index) => {
+    const opponent = match.sides[1 - index];
+    const venue = match.neutral === true ? "neutral" : match.neutral === false ? (index ? "away" : "home") : undefined;
+    const ctx = league && teamContext(league, side.teamId, opponent.teamId);
+    const cutoff = match.type === 2 ? league?.lines.find(t => t.id === side.teamId)?.games : undefined;
+    const matchup = ctx && {
+      games: ctx.games, pace: four(ctx.pace),
+      defense: { pts: four(ctx.defense.pts), reb: four(ctx.defense.reb), ast: four(ctx.defense.ast) },
+    };
     const ids = [...new Set(side.games.filter(g => isId(g.id) && g.id !== game.id && g.date < now)
       .sort((a, b) => b.date - a.date).map(g => g.id))].slice(0, 3);
     const results = await Promise.all(ids.map(id => finalBox(id, request).catch(() => null)));
     const boxes = results.flatMap(box => {
       const team = box?.teams.get(side.teamId);
-      return box && box.date < now && box.year === match.year && box.type === match.type && team ? [team] : [];
+      return box && box.date < now && box.year === match.year && box.type === match.type && team
+        ? [{ team, date: box.date, count: box.gameCounts.get(side.teamId), home: box.homeId ? box.homeId === side.teamId : undefined }] : [];
     });
+    const beyond = cutoff ? boxes.filter(b => b.count && b.count > cutoff)
+      .sort((a, b) => a.count! - b.count!) : [];
+    const bridge = cutoff && aligned && beyond.every((b, i) => b.count === cutoff + i + 1);
     const players: PublicProjection[] = [];
     for (const p of season.players) {
-      if (p.teamId !== side.teamId || p.games < 3 || p.line.min / p.games < 8) continue;
+      if (p.teamId !== side.teamId) continue;
       const status = side.flags.find(f => f.id === p.id)?.status;
       if (status && excluded.test(status)) continue;
-      const recent = boxes.flatMap(box => box.get(p.id) ?? []);
-      if (boxes.length >= 2 && recent.length === 0) continue;
-      const projection = forecast(p.line, p.games, season.total, recent);
-      if (!valid(projection)) continue;
-      players.push({ id: p.id, name: p.name, team: side.code, games: p.games, ...projection, ...(status && { status }) });
+      const recent = boxes.flatMap(box => {
+        const line = box.team.get(p.id);
+        return line ? [{ line, date: box.date, home: box.home }] : [];
+      });
+      // Allow a new rotation player with verified recent minutes, but no
+      // projections based on a tiny season sample without a recent game.
+      if (!recent.length && (boxes.length >= 2 || p.games < 3)) continue;
+      if (p.line.min / p.games < 8 &&
+          (!recent.length || recent.reduce((sum, r) => sum + r.line.min, 0) / recent.length < 8)) continue;
+      const group = season.byPosition.get(p.position);
+      const prior = group && group.min - p.line.min >= 5_000 &&
+        (p.position === "G" || p.position === "F" || p.position === "C") ? p.position : "NBA";
+      const line = { ...p.line };
+      let games = p.games;
+      if (bridge) {
+        for (const box of beyond) {
+          const appearance = box.team.get(p.id);
+          if (appearance) { add(line, appearance); games++; }
+        }
+      }
+      const unverifiedLag = beyond.length && !bridge;
+      const result = forecast(line, games, prior === "NBA" ? season.total : group!, p.line,
+        unverifiedLag ? [] : recent);
+      if (!valid(result.values)) continue;
+      const court = venue === "home" ? 1 - result.homeShare : venue === "away" ? -result.homeShare : 0;
+      const playedYesterday = recent.some(g => dayKey(g.date) === previousDay);
+      const basis: Basis = {
+        games, season: averages(line, games), recent: result.recent, prior, priorPct: result.priorPct,
+        venue, court: four(court), backToBackPct: playedYesterday ? (venue === "away" ? 5.5 : 3) : 0,
+        matchup, min: result.values.min, base: result.values,
+      };
+      players.push({ id: p.id, name: p.name, team: side.code, games, ...result.values, basis,
+        ...(status && { status }) });
     }
     return balanceMinutes(players).sort((a, b) => b.pts - a.pts || b.min - a.min);
   }));
-  // Never publish an incomplete matchup or a result that crossed tipoff.
   if (sides.some(side => side.length === 0) || match.tip <= +(opts.now ?? new Date())) return [];
   return sides.flat();
 }

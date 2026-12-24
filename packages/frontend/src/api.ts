@@ -656,6 +656,7 @@ export interface MatchupData {
   contestedMakes: number;
   contestedFgPct: number;
   pointsScored: number;
+  trackedPoints?: number;
   pointsPerShot: number;
   zoneBreakdown: Array<{ zone: string; attempts: number; makes: number; fgPct: number; pointsScored: number }>;
   shotTypeDistribution: Record<string, number>;

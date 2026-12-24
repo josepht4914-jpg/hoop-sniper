@@ -1,3 +1,4 @@
+import { seasonHistory } from "../components/SeasonRatings";
 import { useBoardFeed } from "../hooks/useBoardFeed";
 import { FeedFailure } from "../components/FeedFailure";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -22,7 +23,7 @@ export function EloTeamPage() {
   }, [teamId]);
 
   const feed = useBoardFeed(useCallback(
-    () => fetchEloHistory(teamId!, seasonFilter || undefined), [teamId, seasonFilter],
+    () => teamId?.startsWith("season-") ? seasonHistory(teamId) : fetchEloHistory(teamId!, seasonFilter || undefined), [teamId, seasonFilter],
   ));
   const data = feed.value?.data;
 
@@ -98,7 +99,7 @@ export function EloTeamPage() {
         <div style={{ fontSize: 13, color: "var(--text-muted)" }}>
           {gamesPlayed} games processed
         </div>
-        {seasons.length > 0 && (
+        {teamId?.startsWith("season-") ? <span className="nba-source">{seasons[0]} · Season Elo</span> : seasons.length > 0 && (
           <select
             value={seasonFilter}
             onChange={(e) => setSeasonFilter(e.target.value)}
