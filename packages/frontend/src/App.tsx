@@ -8,17 +8,11 @@ import { FeedbackWidget } from "./components/FeedbackWidget";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { useIsAdmin } from "./hooks/useIsAdmin";
 
-// Route-level code splitting (July 2026 perf fix): every page used to
-// ship in one eager chunk, so a first-time visitor downloaded the
-// 2,400-line admin console and every D3 chart before the landing page
-// could paint. React.lazy splits each route into its own chunk that
-// loads on navigation; the shell (nav, theme, footer) stays eager.
-const LandingPage = lazy(() =>
-  import("./pages/LandingPage").then((m) => ({ default: m.LandingPage })),
-);
-const PlayersPage = lazy(() =>
-  import("./pages/PlayersPage").then((m) => ({ default: m.PlayersPage })),
-);
+// The three small entry pages can paint without another network round trip.
+// Keep charts, game details, admin and other large views split by route.
+import { LandingPage } from "./pages/LandingPage";
+import { PlayersPage } from "./pages/PlayersPage";
+import { ProjectionsPage } from "./pages/ProjectionsPage";
 const NbaRosterPage = lazy(() =>
   import("./components/NbaDirectory").then((m) => ({ default: m.NbaRosterPage })),
 );
@@ -51,9 +45,6 @@ const UpcomingGamesPage = lazy(() =>
 );
 const GameMatchupPage = lazy(() =>
   import("./pages/UpcomingGamesPage").then((m) => ({ default: m.GameMatchupPage })),
-);
-const ProjectionsPage = lazy(() =>
-  import("./pages/ProjectionsPage").then((m) => ({ default: m.ProjectionsPage })),
 );
 const BestBetsPage = lazy(() =>
   import("./pages/BestBetsPage").then((m) => ({ default: m.BestBetsPage })),

@@ -100,6 +100,10 @@ async function checkFeatures(width, height, touch) {
     const req = route.request();
     const url = new URL(req.url());
     const path = url.pathname.replace(/^\/api\//, "");
+    if (url.pathname === "/scores/data" && url.searchParams.get("feed") === "directory") {
+      assert.equal(req.headers()["x-admin-token"], undefined);
+      return route.fulfill({ status: 503, json: { error: "Offline directory fixture" } });
+    }
     if (!url.pathname.startsWith("/api/")) {
       return url.origin === new URL(baseURL).origin ? route.continue() : route.abort();
     }

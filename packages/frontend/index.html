@@ -3,10 +3,26 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <script>
+      // Start only the public feed for this page, in parallel with JS and CSS.
+      // Do not include the current query string, a user ID or any credentials.
+      (() => {
+        if (typeof AbortSignal === "undefined" || !AbortSignal.timeout) return;
+        const page = location.pathname;
+        const path = page === "/players" ? "/scores/data?feed=directory" :
+          ["/", "/projections", "/dashboard"].includes(page) ? "/api/slate" : null;
+        if (path) window.hoopFirstFeed = {
+          path, started: Date.now(),
+          response: fetch(path, {
+            credentials: "omit", referrerPolicy: "no-referrer", signal: AbortSignal.timeout(8000),
+          }).catch(() => null),
+        };
+      })();
+    </script>
     <meta name="color-scheme" content="dark light" />
     <meta name="theme-color" content="#05080f" media="(prefers-color-scheme: dark)" />
     <meta name="theme-color" content="#f8fafc" media="(prefers-color-scheme: light)" />
-    <title>Hoop Sniper — NBA Prop Projections, ELO &amp; Best Bets</title>
+    <title>Hoop Sniper — NBA Scores, Player Stats &amp; Projections</title>
     <meta
       name="description"
       content="Explore NBA game schedules, player projections, box scores, matchup histories and team Elo ratings."
@@ -47,14 +63,14 @@
     <meta name="twitter:image" content="https://hoopsniper.vercel.app/hoopsniper-logo.png" />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Hoop Sniper" />
-    <meta property="og:title" content="Hoop Sniper — NBA Prop Projections, ELO &amp; Best Bets" />
+    <meta property="og:title" content="Hoop Sniper — NBA Scores, Player Stats &amp; Projections" />
     <meta
       property="og:description"
       content="Explore NBA game schedules, player projections, box scores, matchup histories and team Elo ratings."
     />
     <meta property="og:url" content="https://hoopsniper.vercel.app/" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="Hoop Sniper — NBA Prop Projections, ELO &amp; Best Bets" />
+    <meta name="twitter:title" content="Hoop Sniper — NBA Scores, Player Stats &amp; Projections" />
     <meta
       name="twitter:description"
       content="Explore NBA game schedules, player projections, box scores, matchup histories and team Elo ratings."

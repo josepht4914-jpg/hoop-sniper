@@ -43,13 +43,17 @@ try {
     page.on("console", msg => {
       if (msg.type() === "error" && !/Failed to load resource/.test(msg.text())) errors.push(msg.text());
     });
-    let slate = valid, calls = 0, offDay = false;
+    let slate = valid, calls = 0, offDay = false, dropNext = false;
     await page.route("**/*", route => {
       const req = route.request();
       const url = new URL(req.url());
       if (url.pathname === "/api/slate") {
         calls++;
         if (req.headers()["x-admin-token"] || url.search) errors.push("Private input sent to public slate");
+        if (dropNext) {
+          dropNext = false;
+          return route.abort("timedout");
+        }
         return route.fulfill(slate);
       }
       if (url.pathname.startsWith("/api/") || url.pathname === "/scores/data") return route.fulfill(outage);
@@ -134,6 +138,14 @@ try {
     await page.locator('.lp-game[href="/nba/games/902"]').waitFor();
     assert.equal(await page.locator(".lp-game").count(), 1);
     await layout("off-day");
+    // A slow first mobile connection must not leave the page blank until
+    // the minute clock fires. The clock is paused throughout this retry.
+    dropNext = true;
+    slate = valid;
+    const beforeRetry = calls;
+    await page.goto("/projections");
+    await rows.first().waitFor();
+    assert.equal(calls - beforeRetry, 2);
     await page.close();
     console.log("Pregame board, locks, stale recovery, filters and off days passed at " + width + "px");
   }

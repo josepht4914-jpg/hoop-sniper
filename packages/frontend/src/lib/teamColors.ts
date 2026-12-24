@@ -39,8 +39,12 @@ export const TEAM_COLOR: Record<string, string> = {
   WAS: "#002B5C",
 };
 
+const ESPN_CODES: Record<string,string> = {
+  GS: "GSW", NY: "NYK", SA: "SAS", NO: "NOP", UTAH: "UTA", WSH: "WAS",
+};
 export function teamColor(abbrev: string): string {
-  return TEAM_COLOR[abbrev.toUpperCase()] ?? "#0f172a";
+  const code = abbrev.toUpperCase();
+  return TEAM_COLOR[ESPN_CODES[code] ?? code] ?? "#0f172a";
 }
 
 // ---------------------------------------------------------------------------
@@ -63,6 +67,10 @@ function srgbLuminance(hex: string): number {
   const g = toLin(parseInt(c.slice(2, 4), 16));
   const b = toLin(parseInt(c.slice(4, 6), 16));
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+export function teamBadgeText(background: string) {
+  return srgbLuminance(background) > 0.179 ? "#000000" : "#ffffff";
 }
 
 function contrastRatio(lumA: number, lumB: number): number {

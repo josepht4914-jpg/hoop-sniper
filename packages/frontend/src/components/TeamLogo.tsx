@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { teamColor } from "../lib/teamColors";
+import { teamBadgeText, teamColor } from "../lib/teamColors";
 
 // Round team logo with a colored-abbreviation fallback. ESPN's CDN
 // hosts every NBA team logo at a stable, abbreviation-keyed URL so
@@ -48,7 +48,7 @@ export function TeamLogo({
           height: size,
           borderRadius: "50%",
           background: tColor,
-          color: "var(--bg-base)",
+          color: teamBadgeText(tColor),
           fontWeight: 800,
           fontSize: Math.max(8, Math.round(size * 0.36)),
           display: "inline-flex",

@@ -1,6 +1,6 @@
 import { useCallback } from "react";
 import type { NbaFeeds } from "../../api/nba";
-import { apiTimeout } from "../api";
+import { publicFeed } from "../lib/publicFeed";
 import { isRow } from "../lib/boardPayload";
 import { useBoardFeed } from "./useBoardFeed";
 
@@ -78,9 +78,7 @@ export async function fetchNba<K extends Feed>(feed: K, id = ""): Promise<Snapsh
   if (hit && hit.expires > Date.now()) return hit.result as Snapshot<NbaFeeds[K]>;
   const existing = inflight.get(url);
   if (existing) return existing as Promise<Snapshot<NbaFeeds[K]>>;
-  const promise = fetch(url, {
-    credentials: "omit", referrerPolicy: "no-referrer", signal: apiTimeout(8000),
-  }).then(async response => {
+  const promise = publicFeed(url).then(async response => {
     if (!response.ok) throw new Error("NBA feed unavailable");
     const snapshot = await response.json();
     if (snapshot?.feed !== feed || snapshot.id !== id || !timestamp(snapshot.checked) ||

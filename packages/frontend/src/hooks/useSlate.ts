@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { apiTimeout } from "../api";
+import { publicFeed } from "../lib/publicFeed";
 import { isRow } from "../lib/boardPayload";
 import { scoreboardDay } from "../lib/espnScoreboard";
 import { useMinuteClock } from "./useMinuteClock";
@@ -40,9 +40,7 @@ let current: Cache | undefined;
 let pending: Promise<Cache> | undefined;
 
 function readSlate() {
-  return pending ??= fetch("/api/slate", {
-    credentials: "omit", referrerPolicy: "no-referrer", signal: apiTimeout(6000),
-  }).then(async response => {
+  return pending ??= publicFeed("/api/slate").then(async response => {
     if (!response.ok) throw new Error("Slate unavailable");
     const body = await response.json();
     if (!isRow(body) || body.error || !time(body.updatedAt) || !Array.isArray(body.games))
