@@ -25,10 +25,15 @@ export function NbaStandings() {
         </SourceLine>
         <details className="nba-source">
           <summary style={{ cursor: "pointer" }}>How season Elo works</summary>
-          Each team starts at 1,505. After every game the Elo model adjusts both ratings by equal and opposite amounts.
-          Beating a stronger opponent or winning by a larger margin usually earns more points. It accounts for venue and
-          rest. The last five column shows points gained or lost over five games. This season’s replay excludes
-          preseason, exhibitions, and the Cup final. It does not use prior seasons or historical injuries.
+          Each team starts at 1,505. After each game, the winner gains as many Elo points as the loser gives up. Beating
+          a stronger opponent or winning by a larger margin usually earns more points. The Last 5 column shows the net
+          change over the team’s five most recent games. Those results already count toward the rating, so the forecast
+          adds no extra bonus for a hot streak.
+          <br />
+          Win chances depend on the gap between the teams’ ratings after adjusting for home court and rest. The rank
+          shows where a team stands in the league. Two teams can be several places apart and still have similar ratings.
+          Season Elo excludes preseason, exhibitions and the Cup final. It uses this season’s results and does not
+          account for injuries.
         </details>
       </header>
       <div className="lfg-table-wrap">

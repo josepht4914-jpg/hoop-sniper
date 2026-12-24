@@ -70,11 +70,50 @@
 .elo-bar span + span {
   box-shadow: inset 2px 0 var(--app-text);
 }
+.elo-odds .elo-why {
+  font-size: 0.79rem;
+  line-height: 1.45;
+  color: var(--app-text-2);
+}
+.elo-odds .elo-why > summary {
+  padding: 0.78rem 0;
+  cursor: pointer;
+  color: var(--app-text);
+  font-weight: 600;
+}
+.elo-why dl {
+  margin: 0;
+}
+.elo-why dl > div {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.18rem 0.6rem;
+  padding-block: 0.32rem;
+  border-top: 1px solid var(--app-border);
+}
+.elo-why dd {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.1rem 0.75rem;
+  justify-content: flex-end;
+  margin: 0 0 0 auto;
+  color: var(--app-text);
+}
+.elo-why dd > span {
+  white-space: nowrap;
+}
+.elo-why dl > div:last-child {
+  font-weight: 650;
+  color: var(--app-text);
+}
 .elo-forecasts {
   margin: 1rem 0 1.35rem;
 }
 .elo-forecasts > div:last-child {
   display: grid;
+  align-items: start;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr));
   gap: 0.7rem;
   margin-top: 0.6rem;

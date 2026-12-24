@@ -20,7 +20,15 @@ type Team = {
   trend5: number;
   gamesPlayed: number;
 };
-type Chance = { id: string; home: string; away: string; tip: string; homeWin: number; neutral: boolean };
+type Chance = {
+  id: string;
+  home: string;
+  away: string;
+  tip: string;
+  homeWin: number;
+  neutral: boolean;
+  inputs?: { homeRating: number; awayRating: number; homeCourt: number; homeRest: number; awayRest: number };
+};
 type Board = { season: string; checked: string; stale: boolean; rows: Team[]; forecasts: Chance[] };
 const teamId = (id: unknown) => typeof id === "string" && /^(?:[1-9]|[12]\d|30)$/.test(id);
 const code = (s: unknown) => typeof s === "string" && /^[A-Z]{2,4}$/.test(s);
@@ -167,6 +175,64 @@ export function ForecastPicker({
   );
 }
 
+function OddsBreakdown({ p }: { p: Chance }) {
+  // Older snapshots have no inputs. Never infer the original adjustments
+  // from today's standings or a possibly different home-court setting.
+  if (!p.inputs) return null;
+  const { homeRating, awayRating, homeCourt, homeRest, awayRest } = p.inputs;
+  if (![homeRating, awayRating, homeCourt, homeRest, awayRest].every(Number.isFinite) || (p.neutral && homeCourt !== 0))
+    return null;
+  const rest = homeRest - awayRest;
+  const gap = homeRating - awayRating + homeCourt + rest;
+  const homeTenths = Math.round(p.homeWin * 1000);
+  function advantage(value: number, decimals = 0) {
+    const points = Math.abs(value).toFixed(decimals);
+    return Number(points) ? (value > 0 ? p.home : p.away) + " +" + points + " Elo" : "Even · 0 Elo";
+  }
+  return (
+    <details className="elo-why">
+      <summary>Why these odds?</summary>
+      <dl>
+        <div>
+          <dt>Season Elo</dt>
+          <dd>
+            <span>
+              {p.away} {awayRating.toFixed(1)}
+            </span>
+            <span>
+              {p.home} {homeRating.toFixed(1)}
+            </span>
+          </dd>
+        </div>
+        <div>
+          <dt>Home court</dt>
+          <dd>{p.neutral ? "Neutral · 0 Elo" : advantage(homeCourt)}</dd>
+        </div>
+        <div>
+          <dt>Rest difference</dt>
+          <dd>{advantage(rest)}</dd>
+        </div>
+        <div>
+          <dt>Adjusted gap</dt>
+          <dd>{advantage(gap, 1)}</dd>
+        </div>
+        <div>
+          <dt>Win chance</dt>
+          <dd>
+            <span>
+              {p.away} {((1000 - homeTenths) / 10).toFixed(1)}%
+            </span>
+            <span>
+              {p.home} {(homeTenths / 10).toFixed(1)}%
+            </span>
+          </dd>
+        </div>
+      </dl>
+      <p>Season Elo uses unrounded ratings and excludes injury adjustments.</p>
+    </details>
+  );
+}
+
 function OddsBar({ p }: { p: Chance }) {
   const home = Math.round(100 * p.homeWin);
   return (
@@ -184,6 +250,7 @@ function OddsBar({ p }: { p: Chance }) {
         <span style={{ width: 100 - home + "%", background: teamColor(p.away) }} />
         <span style={{ width: home + "%", background: teamColor(p.home) }} />
       </div>
+      <OddsBreakdown key={p.id} p={p} />
     </div>
   );
 }

@@ -117,8 +117,13 @@ try {
     await layout("standings");
     // The NBA tables normally right-align statistics. Keep team names beside
     // their ranks regardless of column width, name length or stylesheet order.
+    const tip = new Date(Date.now() + 3600000).toISOString();
     await page.route("**/api/ratings", route => route.fulfill({json: {
-      season: "2026-27", checked: date, stale: false, forecasts: [],
+      season: "2026-27", checked: date, stale: false, forecasts: [
+        {id: "801", home: "BOS", away: "MIN", tip, neutral: false, homeWin: 1 / (1 + 10 ** (5 / 400)),
+          inputs: {homeRating: 1500, awayRating: 1520, homeCourt: 40, homeRest: -25, awayRest: 0}},
+        {id: "802", home: "NY", away: "SA", tip, neutral: false, homeWin: 0.4},
+      ],
       rows: Array.from({length: 30}, (_, i) => ({
         teamId: String(i + 1), teamName: i % 2 ? "Boston Celtics" : "Minnesota Timberwolves",
         abbreviation: i % 2 ? "BOS" : "MIN", wins: 7, losses: 4, gamesPlayed: 11,
@@ -139,6 +144,16 @@ try {
     assert.ok(await ranked.evaluate(t => t.clientWidth <= t.parentElement.clientWidth + 1),
       "Elo roster links should fit on screen at " + width);
     await layout("elo");
+    await page.goto("/dashboard");
+    await page.locator(".elo-forecasts article").nth(1).waitFor();
+    const reasons = page.locator(".elo-forecasts .elo-why");
+    assert.equal(await reasons.count(), 1, "Older forecasts have no recorded inputs");
+    await activate(reasons.locator("summary"));
+    const breakdown = await reasons.innerText();
+    for (const value of ["BOS +40 Elo", "MIN +25 Elo", "MIN +5.0 Elo", "MIN 50.7%", "BOS 49.3%"]) {
+      assert.ok(breakdown.includes(value), "Missing calculation: " + value);
+    }
+    await layout("elo-forecast");
     await page.goto("/nba/games/902");
     await page.getByText(/Player stats appear after tipoff/).waitFor();
     assert.equal(await page.getByRole("cell", {name:"101"}).count(), 0);

@@ -32,7 +32,7 @@ function game(i = 1, tip = "2026-10-26T19:00:00Z") {
 }
 const parse = (events: ReturnType<typeof game>[]) => parseResults({ events }, "202610", 2027, now);
 
-test("uses the existing Elo kernel and conserves ratings; no result from preseason, Cup final or tomorrow", () => {
+test("uses the season court adjustment in the replay and forecast, skipping preseason and Cup final", () => {
   const ex = game();
   ex.season.type = 1;
   const championship = game();
@@ -45,6 +45,8 @@ test("uses the existing Elo kernel and conserves ratings; no result from preseas
     { gameId: "1", date: new Date(game().date), homeTeamId: "1", awayTeamId: "2", homeScore: 111, awayScore: 101 },
     1505,
     1505,
+    undefined,
+    { homeCourtOverride: 40 },
   );
   expect(result.rows.map((r) => r.gamesPlayed)).toEqual([1, 1]);
   expect(result.rows[0].rating).toBeCloseTo(expected.home.postRating, 9);
@@ -52,9 +54,54 @@ test("uses the existing Elo kernel and conserves ratings; no result from preseas
   expect(result.rows[0].trend5).toBeCloseTo(expected.home.delta, 9);
   expect(result.forecasts).toHaveLength(1);
   expect(result.forecasts[0].homeWin).toBeCloseTo(
-    expectedScore(expected.home.postRating, expected.away.postRating, 100),
+    expectedScore(expected.home.postRating, expected.away.postRating, 40),
     9,
   );
+  expect(result.forecasts[0].inputs).toEqual({
+    homeRating: expected.home.postRating,
+    awayRating: expected.away.postRating,
+    homeCourt: 40,
+    // The UTC tip on the 28th is the evening of the 27th Eastern.
+    // Both sides played on the 26th, so the identical penalties cancel.
+    homeRest: -25,
+    awayRest: -25,
+  });
+});
+test("All-Star exhibitions with non-club IDs and short games cannot break a full month of ratings", () => {
+  const showcase = game(2);
+  showcase.competitions[0].type.abbreviation = "ALLSTAR";
+  showcase.competitions[0].competitors[0].team.id = "132374";
+  showcase.competitions[0].competitors[1].score = "26";
+  expect(parse([showcase, game()])).toEqual(parse([game()]));
+  showcase.competitions[0].type.abbreviation = "STD";
+  expect(() => parse([showcase])).toThrow();
+});
+test("venue and rest are each applied once, including Denver and neutral games", () => {
+  const prev = game(1, "2026-10-25T17:00:00Z");
+  prev.competitions[0].competitors[0].team.abbreviation = "DEN";
+  const last = game(3, "2026-10-26T20:00:00Z");
+  const next = game(1, "2026-10-27T23:00:00Z");
+  next.id = "12";
+  next.status.type = { name: "STATUS_SCHEDULED", completed: false };
+  next.competitions[0].competitors[0].team.abbreviation = "DEN";
+  next.competitions[0].competitors[1].team = club(3);
+  for (const neutral of [false, true]) {
+    next.competitions[0].neutralSite = neutral;
+    const result = replaySeason(parse([prev, last, next]), 2027, now);
+    const f = result.forecasts[0];
+    const home = result.teams.get("1")!,
+      away = result.teams.get("3")!;
+    expect(home.history[0].expectedWinProb).toBeCloseTo(1 / (1 + 10 ** (-40 / 400)), 10);
+    expect(f.inputs).toEqual({
+      homeRating: home.rating,
+      awayRating: away.rating,
+      homeCourt: neutral ? 0 : 40,
+      homeRest: 0,
+      awayRest: -25,
+    });
+    const gap = home.rating - away.rating + (neutral ? 0 : 40) + 25;
+    expect(f.homeWin).toBeCloseTo(1 / (1 + 10 ** (-gap / 400)), 10);
+  }
 });
 test("neutral venues, chronological updates and rest are reflected, no duplicate score or impossible final", () => {
   const first = game();
@@ -64,7 +111,7 @@ test("neutral venues, chronological updates and rest are reflected, no duplicate
   const replay = replaySeason(parse([second, first]), 2027, now);
   const history = replay.teams.get("1")!.history;
   expect(history[0].expectedWinProb).toBe(0.5);
-  expect(history[1].expectedWinProb).toBeCloseTo(expectedScore(history[0].postRating - 25, 1505, -100), 9);
+  expect(history[1].expectedWinProb).toBeCloseTo(expectedScore(history[0].postRating - 25, 1505, -40), 9);
   expect(() => replaySeason(parse([game(), game()]), 2027, now)).toThrow();
   expect(() => parse([game(1, "2026-10-29T15:00:00Z")])).toThrow();
   const tie = game();

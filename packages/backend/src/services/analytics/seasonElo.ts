@@ -4,7 +4,11 @@
 import { z } from "zod";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import { DEFAULT_ELO_CONFIG, expectedScore, homeCourtFor, restDaysAdjustment, updateGame } from "./elo";
+import { DEFAULT_ELO_CONFIG, expectedScore, restDaysAdjustment, updateGame } from "./elo";
+
+// Fitted for this season-only replay with a common 1,505 starting rating.
+// Keep the multiseason model's parameters separate. See docs/slate-operations.md.
+const SEASON_HOME_COURT = 40;
 
 const eastern = new Intl.DateTimeFormat("en-CA", {
   year: "numeric",
@@ -71,9 +75,13 @@ export function parseResults(body: unknown, key: string, seasonEnd: number, now:
     const e = event.parse(raw);
     if (e.season.year !== seasonEnd || ![2, 3].includes(e.season.type)) continue;
     const c = e.competitions[0];
-    // The Cup title game is tagged as a regular-season game on ESPN,
-    // but doesn't count in the standings. Tournament group games count.
-    if (c.type?.abbreviation === "CC" || c.notes?.some((n) => /NBA Cup (Championship|Final$)/i.test(n.headline ?? "")))
+    // ESPN can label All-Star games and the Cup title game as regular
+    // season. Skip them before validating club IDs and regulation scores.
+    if (
+      c.type?.abbreviation === "ALLSTAR" ||
+      c.type?.abbreviation === "CC" ||
+      c.notes?.some((n) => /NBA Cup (Championship|Final$)|NBA All-Star/i.test(n.headline ?? ""))
+    )
       continue;
     const done = e.status.type.name === "STATUS_FINAL" && e.status.type.completed === true;
     if (!done && e.status.type.name !== "STATUS_SCHEDULED") continue;
@@ -137,8 +145,15 @@ function makeTeam(t: Result["home"]) {
 export function replaySeason(games: Result[], seasonEnd: number, now: number) {
   const teams = new Map<string, ReturnType<typeof makeTeam>>();
   const seen = new Set<string>();
-  const forecasts: Array<{ id: string; tip: string; home: string; away: string; homeWin: number; neutral: boolean }> =
-    [];
+  const forecasts: Array<{
+    id: string;
+    tip: string;
+    home: string;
+    away: string;
+    homeWin: number;
+    neutral: boolean;
+    inputs: { homeRating: number; awayRating: number; homeCourt: number; homeRest: number; awayRest: number };
+  }> = [];
   function lookup(t: Result["home"]) {
     const existing = teams.get(t.id) ?? makeTeam(t);
     if (existing.abbreviation !== t.abbreviation) throw Error("Conflicting team identity");
@@ -159,7 +174,8 @@ export function replaySeason(games: Result[], seasonEnd: number, now: number) {
     const when = day(Date.parse(g.tip));
     const homeRestDelta = rest(g.home.id, when),
       awayRestDelta = rest(g.away.id, when);
-    const homeCourtOverride = g.neutral ? 0 : homeCourtFor(home.abbreviation === "UTAH" ? "UTA" : home.abbreviation);
+    // Use the same venue adjustment to rate past results and to forecast future games.
+    const homeCourtOverride = g.neutral ? 0 : SEASON_HOME_COURT;
     if (!g.final) {
       if (Date.parse(g.tip) > now && when < cutoff && home.history.length && away.history.length) {
         forecasts.push({
@@ -169,6 +185,13 @@ export function replaySeason(games: Result[], seasonEnd: number, now: number) {
           away: away.abbreviation,
           homeWin: expectedScore(home.rating + homeRestDelta, away.rating + awayRestDelta, homeCourtOverride),
           neutral: g.neutral,
+          inputs: {
+            homeRating: home.rating,
+            awayRating: away.rating,
+            homeCourt: homeCourtOverride,
+            homeRest: homeRestDelta,
+            awayRest: awayRestDelta,
+          },
         });
       }
       // Scheduled opponents affect projected rest only, never ratings.

@@ -39,7 +39,20 @@ The public projection cards expose the weights, season and recent averages, esti
 
 ## Team ratings and tracking during outages
 
-The public ratings worker replays ESPN final scores for this season in chronological order starting at 1,505. It uses the existing Elo function, the same 50-point cap, home court and rest adjustments. Neutral games have no home bonus. It excludes the Cup championship, exhibitions and preseason. The main historical model also has prior-season ratings and injury estimates, so the two ladders can differ. The public view shows one league list and links to individual rating histories. Game win estimates use this season's Elo before tipoff. They carry no sportsbook prices.
+The public ratings worker replays ESPN final scores for this season in chronological order starting at 1,505. It uses the existing margin weighting, K of 20, 50-point cap and rest adjustments. All home teams receive 40 Elo points for the game, with zero for neutral courts. Historical results and upcoming games use the same setting. The worker skips preseason, All-Star exhibitions and the Cup championship. The separate multiseason model retains its original settings, prior-season ratings and injury estimates.
+
+For the public win probability, let `gap = homeRating - awayRating + homeCourt + homeRest - awayRest`. The home chance is `1 / (1 + 10 ** (-gap / 400))`. The API returns these five inputs with each forecast. Use unrounded team ratings for the calculation. The standings rank and Last 5 column are for display. Last 5 sums the five most recent rating changes. Applying those changes again would double-count the games.
+
+### Checking the home adjustment
+
+On December 24, 2026 we replayed five complete NBA regular seasons. Each replay contained 1,230 unique games and 82 appearances per team. Each prediction was scored before updating the ratings with that result. Four seasons from 2021–22 through 2024–25 supplied 4,920 games for choosing a league-wide home adjustment. At K of 20, 40 points minimized both log loss and Brier score among the integer offsets checked from 30 through 48. A faster update and an extra recent-form adjustment did not show a consistent advantage across seasons. We kept the existing update speed and removed the separate altitude adjustments from this public replay.
+
+| Regular-season check | Original Brier score | Revised Brier score | Original log loss | Revised log loss |
+| --- | ---: | ---: | ---: | ---: |
+| 2025–26, 1,230 games | 0.21236 | 0.20634 | 0.61247 | 0.59951 |
+| 2026–27 through Dec 23, 452 games | 0.24499 | 0.22827 | 0.68248 | 0.64745 |
+
+Lower scores indicate better probabilistic forecasts. The original public model gave home teams 100 points, rising to 140 in Denver and 135 in Utah. Excluding neutral venues, home teams won 55.43% of 1,225 games in 2025–26, compared with a mean forecast of 63.10% before and 55.34% after. In the current partial season they won 50.33% of 451 games against a revised 55.39% forecast. These checks apply only to season Elo. They do not validate player projections or guarantee future calibration.
 
 The worker refreshes the current month every 20 minutes, caches earlier months and keeps normalized results on disk. A partial or failed update preserves the previous replay. Check the board at /api/ratings and a team's history with its ESPN team ID in the team parameter. The dashboard reads the shared response, even with the full database unavailable.
 
