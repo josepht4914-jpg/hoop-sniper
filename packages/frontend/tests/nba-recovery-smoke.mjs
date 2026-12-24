@@ -115,6 +115,30 @@ try {
     await page.getByText("NBA standings", {exact:false}).waitFor();
     await page.locator('a[href="/nba/rosters/2"]').waitFor();
     await layout("standings");
+    // The NBA tables normally right-align statistics. Keep team names beside
+    // their ranks regardless of column width, name length or stylesheet order.
+    await page.route("**/api/ratings", route => route.fulfill({json: {
+      season: "2026-27", checked: date, stale: false, forecasts: [],
+      rows: Array.from({length: 30}, (_, i) => ({
+        teamId: String(i + 1), teamName: i % 2 ? "Boston Celtics" : "Minnesota Timberwolves",
+        abbreviation: i % 2 ? "BOS" : "MIN", wins: 7, losses: 4, gamesPlayed: 11,
+        rating: 1600 - i, trend5: i - 12,
+      })),
+    }}));
+    await page.reload();
+    const ranked = page.getByRole("table", {name: "NBA team Elo rankings"});
+    await ranked.locator("tbody tr").nth(29).waitFor();
+    const offsets = await ranked.locator("tbody tr").evaluateAll(rows => rows.map(row => {
+      const rank = document.createRange();
+      rank.selectNodeContents(row.cells[0]);
+      const logo = row.cells[1].querySelector("a").getBoundingClientRect().left;
+      return { logo, gap: logo - rank.getBoundingClientRect().right };
+    }));
+    assert.ok(offsets.every(({logo, gap}) => Math.abs(logo - offsets[0].logo) < 1 && gap >= 4 && gap <= 28),
+      "Elo ranks must stay beside aligned team links at " + width);
+    assert.ok(await ranked.evaluate(t => t.clientWidth <= t.parentElement.clientWidth + 1),
+      "Elo roster links should fit on screen at " + width);
+    await layout("elo");
     await page.goto("/nba/games/902");
     await page.getByText(/Player stats appear after tipoff/).waitFor();
     assert.equal(await page.getByRole("cell", {name:"101"}).count(), 0);

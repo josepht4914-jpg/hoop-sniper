@@ -38,7 +38,7 @@ export function EloPage() {
       {rows.length > 0 && (
         <div className="lfg-table-wrap">
           <div className="lfg-table-scroll">
-            <table className="lfg-table">
+            <table className="lfg-table elo-table" aria-label="NBA team Elo rankings">
               <thead>
                 <tr>
                   <th scope="col">#</th>
@@ -64,6 +64,7 @@ export function EloPage() {
                       <td>
                         <Link
                           to={`/elo/${r.teamId}`}
+                          aria-label={r.teamName + " rating history"}
                           style={{
                             textDecoration: "none",
                             display: "inline-flex",
@@ -80,7 +81,8 @@ export function EloPage() {
                               letterSpacing: "-0.005em",
                             }}
                           >
-                            {r.teamName}
+                            <span className="elo-short">{r.abbreviation}</span>
+                            <span className="elo-long">{r.teamName}</span>
                           </span>
                         </Link>
                       </td>

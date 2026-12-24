@@ -103,15 +103,31 @@
 .elo-forecasts .elo-odds {
   margin-bottom: 0;
 }
-.elo-table td,
-.elo-table th {
+table.lfg-table.elo-table :is(th, td) {
+  text-align: right;
+  white-space: nowrap;
+}
+/* Keep rank and team together even when the shared NBA table styles load last. */
+table.lfg-table.elo-table :is(th, td):first-child {
+  width: 1%;
+  padding-inline: clamp(0.5rem, 1.5vw, 1.25rem) 0.4rem;
   text-align: right;
 }
-.elo-table :is(td, th):nth-child(2) {
+table.lfg-table.elo-table :is(th, td):nth-child(2) {
   text-align: left;
+  padding-inline-start: 0.55rem;
+}
+@media (min-width: 701px) {
+  .elo-table th:nth-child(2) {
+    width: 29%;
+  }
+  .elo-table th:nth-child(3) {
+    width: 9%;
+  }
 }
 .elo-table td:nth-child(2) a {
   display: inline-flex;
+  vertical-align: middle;
   gap: 0.55rem;
   align-items: center;
   font-weight: 650;
@@ -130,11 +146,21 @@
   .elo-table .elo-long {
     display: none;
   }
-  .elo-table.elo-table :is(th, td) {
+  table.lfg-table.elo-table :is(th, td) {
     padding: 0.63rem 0.42rem;
     font-size: 0.83rem;
   }
   .elo-table td:nth-child(2) a {
     gap: 0.32rem;
+  }
+}
+@media (max-width: 389px) {
+  .nba table.elo-table.lfg-table :is(th, td) {
+    font-size: 0.78rem;
+    padding-inline: 0.23rem;
+  }
+  .nba table.elo-table.lfg-table th {
+    font-size: 0.68rem;
+    letter-spacing: 0.04em;
   }
 }
