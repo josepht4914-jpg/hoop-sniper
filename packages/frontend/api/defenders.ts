@@ -1,3 +1,7 @@
+import { brotliDecompressSync } from "node:zlib";
+import currentFile from "../data/defenders-current.json" with { type: "json" };
+import previousFile from "../data/defenders-previous.json" with { type: "json" };
+
 // Public, directional NBA matchup totals. The browser selects an ESPN athlete.
 // Never mix a model database ID, an ESPN ID and an NBA Stats person ID.
 type Request = { method?: string; url?: string };
@@ -19,7 +23,7 @@ const nbaHeaders = {
 
 async function read(url: string) {
   const res = await fetch(url, {
-    headers: url === espn ? undefined : nbaHeaders, signal: AbortSignal.timeout(3250),
+    headers: url === espn ? undefined : nbaHeaders, signal: AbortSignal.timeout(1400),
     credentials: "omit", redirect: "error",
   });
   check(res.ok);
@@ -94,7 +98,10 @@ export function trackedRows(data: RecordRow, ids: Identities, scorer: Identity, 
       return value;
     };
     const points = count("PLAYER_PTS"); // Includes free throws. TEAM_PTS includes teammates.
-    const games = count("GP"), seconds = count("MATCHUP_TIME_SEC"), poss = get("PARTIAL_POSS");
+    // Prior seasons include fractional seconds. Match NBA's mm:ss display.
+    const elapsed = get("MATCHUP_TIME_SEC");
+    check(typeof elapsed === "number" && Number.isFinite(elapsed) && elapsed > 0);
+    const games = count("GP"), seconds = Math.round(elapsed), poss = get("PARTIAL_POSS");
     const fgm = count("MATCHUP_FGM"), fga = count("MATCHUP_FGA");
     const threeMade = count("MATCHUP_FG3M"), threeAtt = count("MATCHUP_FG3A");
     const ftm = count("MATCHUP_FTM"), fta = count("MATCHUP_FTA");
@@ -108,7 +115,36 @@ export function trackedRows(data: RecordRow, ids: Identities, scorer: Identity, 
 export type DefenderRow = ReturnType<typeof trackedRows>[number];
 export type DefenderFeed = {
   id: string; season: string; checked: string; unavailable: string[]; defenders: DefenderRow[];
+  snapshot?: boolean;
+  covered?: string[];
 };
+
+// Server-only compressed totals. Decode each season once, on demand, and
+// expose only the requested scorer. Regenerate with scripts/refresh-defenders.mjs.
+type Packed = { keys: string[]; aggregate: number[][][]; unavailable: string[] };
+const decoded = new Map<string, Packed>();
+export function snapshot(id: string, season: string): DefenderFeed | null {
+  const file = [currentFile, previousFile].find(f => f.season === season);
+  if (!file) return null;
+  let packed = decoded.get(season);
+  if (!packed) {
+    const raw = brotliDecompressSync(Buffer.from(file.data, "base64"), { maxOutputLength: 12_000_000 });
+    const restored = JSON.parse(raw.toString("utf8")) as Packed;
+    check(restored.keys.length === restored.aggregate.length &&
+      restored.aggregate.reduce((n, chunk) => n + chunk.length, 0) === file.rows);
+    decoded.set(season, restored);
+    packed = restored;
+  }
+  const { keys, aggregate, unavailable } = packed;
+  const index = keys.indexOf(id);
+  if (index < 0 && !unavailable.includes(id)) return null;
+  const defenders = (aggregate[index] ?? []).map(([who, games, seconds, poss, fgm, fga, threeMade, threeAtt, ftm, fta]) => ({
+    id: keys[who], points: 2 * fgm + threeMade + ftm, games, seconds, poss: poss / 10,
+    fgm, fga, threeMade, threeAtt, ftm, fta,
+  }));
+  return { id, season, checked: file.checked, snapshot: true, covered: keys, unavailable, defenders };
+}
+let retryAfter = 0;
 
 function cached<T>(limit: number, ttl: number) {
   const saved = new Map<string, { expires: number; data: Promise<T> }>();
@@ -170,13 +206,29 @@ export default async function defenders(req: Request, res: Response) {
   const now = new Date();
   const year = now.getUTCFullYear() - Number(now.getUTCMonth() < 9);
   const season = (start: number) => start + "-" + String((start + 1) % 100).padStart(2, "0");
+  const selected = season(year - Number(params.has("previous")));
   try {
-    const result = await load(id, season(year - Number(params.has("previous"))), season(year));
+    let result: DefenderFeed | null;
+    if (Date.now() >= retryAfter) {
+      try {
+        result = await load(id, selected, season(year));
+      } catch {
+        // Give a failing upstream a minute to recover across all players.
+        retryAfter = Date.now() + 60_000;
+        result = snapshot(id, selected);
+        check(result);
+      }
+    } else {
+      result = snapshot(id, selected);
+      check(result);
+    }
     if (!result) {
       res.statusCode = 404;
       return res.end('{"error":"Player not found"}');
     }
-    res.setHeader("Cache-Control", "public, max-age=120, s-maxage=900, stale-while-revalidate=1800");
+    res.setHeader("Cache-Control", result.snapshot
+      ? "public, max-age=30, s-maxage=60, stale-while-revalidate=120"
+      : "public, max-age=120, s-maxage=900, stale-while-revalidate=1800");
     return res.end(JSON.stringify(result));
   } catch {
     res.statusCode = 503;

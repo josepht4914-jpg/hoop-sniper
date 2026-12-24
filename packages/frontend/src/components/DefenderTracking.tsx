@@ -27,10 +27,13 @@ async function getTracking(id: string, previous: boolean) {
     const data = await res.json() as DefenderFeed;
     if (data?.id !== id || !/^20\d\d-\d\d$/.test(data.season) || !Number.isFinite(Date.parse(data.checked)) ||
         !Array.isArray(data.unavailable) || !data.unavailable.every(validNbaId) ||
+        (data.snapshot && (!Array.isArray(data.covered) || !data.covered.every(validNbaId))) ||
         !Array.isArray(data.defenders) || !data.defenders.every(item => validLine(item) && item.id !== id) ||
         new Set(data.defenders.map(item => item.id)).size !== data.defenders.length) {
       throw new Error("Invalid tracking response");
     }
+    const saved = cache.get(url);
+    if (data.snapshot && saved?.result === result) saved.expires = Date.now() + 60_000;
     return data;
   });
   if (cache.size >= 24) cache.delete(cache.keys().next().value!);
@@ -53,7 +56,8 @@ export function DefenderTracking({ feed, offense, defense, players, choose }: {
 }) {
   if (feed.status === "unavailable") return <FeedFailure label="NBA defender tracking" retry={feed.retry} />;
   if (!feed.value) return <p role="status">Checking NBA matchup totals…</p>;
-  const { season, checked, unavailable, defenders } = feed.value;
+  const { season, checked, unavailable, defenders, snapshot, covered } = feed.value;
+  const unsupported = (id: string) => unavailable.includes(id) || (covered && !covered.includes(id));
   const line = defenders.find(item => item.id === defense?.id);
   const suggestions = !line && defense ? defenders.flatMap(item => {
     const player = players.find(p => p.id === item.id);
@@ -62,10 +66,11 @@ export function DefenderTracking({ feed, offense, defense, players, choose }: {
   return (
     <section className="tracking" aria-label="Defender matchup totals" aria-live="polite">
       <p className="nba-source">
-        NBA Stats · {season} regular season · Checked{" "}
+        NBA Stats · {season} regular season · {snapshot ? "Snapshot saved" : "Checked"}{" "}
         <time dateTime={checked}>{new Date(checked).toLocaleString("en-US", {
-          timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+          timeZone: "America/New_York", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit",
         })} ET</time>
+        {snapshot && <><br />Includes players matched across the active NBA and ESPN rosters when saved. Later games are excluded.</>}
       </p>
       {line && defense ? (
         <>
@@ -85,12 +90,12 @@ export function DefenderTracking({ feed, offense, defense, players, choose }: {
         </>
       ) : (
         <>
-          {unavailable.includes(offense.id) || (defense && unavailable.includes(defense.id)) ? (
-            <p>We couldn’t verify {unavailable.includes(offense.id) ? offense.name : defense?.name} in this season’s NBA roster.</p>
+          {unsupported(offense.id) || (defense && unsupported(defense.id)) ? (
+            <p>We couldn’t verify {unsupported(offense.id) ? offense.name : defense?.name} in the matched NBA roster.</p>
           ) : !defenders.length ? (
-            <p>No tracked matchups found for {offense.name} this season.</p>
+            <p>No tracked matchups found for {offense.name} in this {snapshot ? "snapshot" : "season"}.</p>
           ) : defense ? (
-            <p>No possessions recorded with {defense.name} guarding {offense.name} this season. Points are unknown.</p>
+            <p>No possessions recorded with {defense.name} guarding {offense.name} in this {snapshot ? "snapshot" : "season"}. Points are unknown.</p>
           ) : (
             <p>Choose a defender to see {offense.name}’s points and shooting splits for that matchup.</p>
           )}

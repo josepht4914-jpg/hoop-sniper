@@ -1,5 +1,7 @@
 import { afterEach, expect, it, mock } from "bun:test";
-import defenders, { identities, trackedRows } from "../api/defenders";
+import defenders, { identities, trackedRows, snapshot } from "../api/defenders";
+import current from "../data/defenders-current.json" with { type: "json" };
+import previous from "../data/defenders-previous.json" with { type: "json" };
 
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; });
@@ -118,7 +120,41 @@ it("shares league lookups and per-scorer tracking, requests all defenders, and i
   expect(fetch).toHaveBeenCalledTimes(4);
 });
 
-it("distinguishes a provider outage from a zero-point matchup and allows retry", async () => {
+it("rounds fractional seconds in prior NBA tracking feeds", () => {
+  const data = tracking();
+  data.resultSets[0].rowSet[1][6] = 755.8;
+  expect(trackedRows(data, lookup, player, season)[0].seconds).toBe(756);
+});
+
+it("keeps the two dated packs distinct, including free throws and direction", () => {
+  expect(current.season).not.toBe(previous.season);
+  for (const file of [current, previous]) {
+    const source = JSON.parse(require("node:zlib").brotliDecompressSync(Buffer.from(file.data, "base64")).toString("utf8"));
+    const index = source.aggregate.findIndex((lines: number[][]) => lines.length > 0);
+    const id = source.keys[index];
+    const feed = snapshot(id, file.season)!;
+    expect(feed.checked).toBe(file.checked);
+    expect(feed.season).toBe(file.season);
+    expect(feed.defenders.length).toBe(source.aggregate[index].length);
+    expect(feed.defenders.every(line => line.id !== id && line.points === 2 * line.fgm + line.threeMade + line.ftm)).toBe(true);
+  }
+  // These reference totals describe only the original capture. A later
+  // regular-season game can legitimately change both scoring directions.
+  if (current.checked === "2026-12-24T07:03:17.000Z") {
+    const score = (id: string, defender: string) => snapshot(id, current.season)?.defenders.find(m => m.id === defender);
+    expect(score("3975", "4431767")).toMatchObject({ points: 14, fgm: 4, ftm: 3 });
+    expect(score("4431679", "4395628")?.points).toBe(22);
+    expect(score("4395628", "4431679")?.points).toBe(35);
+  }
+  if (previous.checked === "2026-12-24T07:17:46.000Z") {
+    expect(snapshot("3975", previous.season)?.defenders.find(m => m.id === "4431767"))
+      .toMatchObject({ points: 26, fgm: 8, ftm: 6 });
+  }
+  expect(snapshot("3975", "2018-19")).toBeNull();
+  expect(snapshot("11", "2026-27")).toBeNull();
+});
+
+it("serves only matching saved seasons on outage and backs off before retrying", async () => {
   const fetch = mock(async (input: string) => {
     if (input.includes("/athletes")) return Response.json(directory);
     if (input.includes("/commonallplayers")) return Response.json(nba);
@@ -130,5 +166,15 @@ it("distinguishes a provider outage from a zero-point matchup and allows retry",
     expect(response.status).toBe(503);
     expect(response.headers.get("cache-control")).toBe("no-store");
   }
-  expect(fetch.mock.calls.filter(([url]) => url.includes("/leagueseasonmatchups"))).toHaveLength(2);
+  for (const previous of [false, true]) {
+    const yearLabel = label(year - Number(previous));
+    const saved = snapshot("3975", yearLabel);
+    const out = await request("id=3975" + (previous ? "&previous=1" : ""));
+    if (saved) {
+      expect(out.status).toBe(200);
+      expect(out.headers.get("cache-control")).toContain("s-maxage=60");
+      expect(out.body).toMatchObject({ snapshot: true, season: yearLabel, checked: saved.checked });
+    } else expect(out.status).toBe(503);
+  }
+  expect(fetch.mock.calls.filter(([url]) => url.includes("/leagueseasonmatchups"))).toHaveLength(1);
 });
