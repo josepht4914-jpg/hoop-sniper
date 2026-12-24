@@ -1,5 +1,8 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
+import { Projections } from "../components/Projections";
+import { useSlate, type Forecast } from "../hooks/useSlate";
+import { scoreboardDay } from "../lib/espnScoreboard";
 import { Logo } from "../components/Logo";
 import { DocumentHead } from "../components/DocumentHead";
 import { TeamLogo } from "../components/TeamLogo";
@@ -48,23 +51,37 @@ function LineExample() {
   );
 }
 
-function TodaysGames() {
+function TodaysGames({ forecasts }: { forecasts: Forecast[] }) {
   const { board, failed, retry } = useScoreboard(0);
+  // An empty Eastern day can still have a full set of previews for
+  // tomorrow. Reuse their schedule without polling a second scoreboard.
+  const tomorrow = board && !board.games.length ? scoreboardDay(board.checked, 1) : undefined;
+  const previews = tomorrow ? forecasts.filter(g => g.phase !== "locked" && scoreboardDay(new Date(g.tip)) === tomorrow)
+    .map(g => ({
+      id: g.id, home: g.home, away: g.away, tip: new Date(g.tip), homeScore: null, awayScore: null,
+      status: new Date(g.tip).toLocaleTimeString("en-US", {
+        hour: "numeric", minute: "2-digit", timeZone: "America/New_York",
+      }) + " ET",
+    })) : [];
+  const showingTomorrow = previews.length > 0;
+  const games = showingTomorrow ? previews : board?.games ?? [];
+  const date = showingTomorrow ? previews[0].tip : board?.checked;
   return (
     <section className="lp-fixtures" aria-labelledby="scores-title">
       <div className="lp-dateline">
-        <h1 id="scores-title">Today in the NBA</h1>
-        {board && <span>{board.checked.toLocaleDateString("en-US", {
+        <h1 id="scores-title">{showingTomorrow ? "Tomorrow" : "Today"} in the NBA</h1>
+        {date && <span>{date.toLocaleDateString("en-US", {
           weekday: "short", month: "short", day: "numeric", timeZone: "America/New_York",
         })} ET</span>}
       </div>
       {!board ? (
         <p role="status">{failed ? "We couldn’t reach ESPN for today’s games." : "Checking today’s games…"}</p>
-      ) : !board.games.length ? (
+      ) : !games.length ? (
         <p>ESPN lists no NBA games today. <Link to="/upcoming">Check the schedule</Link></p>
       ) : (
         <>
-          {board.games.slice(0, 6).map(game => (
+          {showingTomorrow && <p>No NBA games today. Here’s tomorrow’s preview.</p>}
+          {games.slice(0, 6).map(game => (
             <Link key={game.id} className="lp-game" to={"/nba/games/" + game.id}>
               <span className="lp-team"><span aria-hidden="true"><TeamLogo abbr={game.away} size={30} /></span>{game.away}</span>
               <strong>{game.awayScore}</strong>
@@ -73,11 +90,15 @@ function TodaysGames() {
               <span className="lp-team">{game.home}<span aria-hidden="true"><TeamLogo abbr={game.home} size={30} /></span></span>
             </Link>
           ))}
-          <small>
-            ESPN · {board.games.length > 6 && "First 6 of "}{board.games.length} {board.games.length === 1 ? "game" : "games"} · Checked{" "}
-            {board.checked.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "America/New_York" })} ET
-            {" · Scores may lag"}
-          </small>
+          {showingTomorrow ? (
+            <small>ESPN schedule · Games with player projections · Times may change</small>
+          ) : (
+            <small>
+              ESPN · {games.length > 6 && "First 6 of "}{games.length} {games.length === 1 ? "game" : "games"} · Checked{" "}
+              {board.checked.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "America/New_York" })} ET
+              {" · Scores may lag"}
+            </small>
+          )}
         </>
       )}
       {failed && (
@@ -95,12 +116,14 @@ function TodaysGames() {
 }
 
 export function LandingPage() {
+  const slate = useSlate();
   return (
     <div className="lp-page">
-      <DocumentHead title="NBA scores, player stats and matchups" canonical="/" />
+      <DocumentHead title="NBA scores, player projections and matchups" canonical="/" />
       <header className="lp-nav">
         <Logo size={32} withWordmark variant="mono" />
         <nav aria-label="Basketball tools">
+          <Link to="/projections">Projections</Link>
           <Link to="/upcoming">Schedule</Link>
           <Link to="/players">Players</Link>
           <Link to="/matchups">Compare</Link>
@@ -108,8 +131,18 @@ export function LandingPage() {
         </nav>
       </header>
       <main className="lp-hero">
-        <TodaysGames />
-        <LineExample />
+        <TodaysGames forecasts={slate.games} />
+        {slate.loading ? (
+          <div className="forecast-pending" role="status">Loading player projections…</div>
+        ) : slate.games.length ? (
+          <div>
+            <Projections game={slate.games[0]} failed={slate.failed} view="preview" />
+            <details className="lp-tutorial">
+              <summary>Try a sample points line</summary>
+              <LineExample />
+            </details>
+          </div>
+        ) : <LineExample />}
       </main>
       <footer className="lp-footer">
         <p>

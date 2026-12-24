@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { DocumentHead } from "../components/DocumentHead";
 import { FeedFailure } from "../components/FeedFailure";
+import { GameProjections } from "../components/Projections";
 import { RosterLink, SourceLine } from "../components/NbaShared";
 import { NbaGame, useNbaFeed, validNbaId } from "../hooks/useNbaFeed";
 
@@ -107,6 +108,7 @@ export function NbaGamePage() {
       {feed.status === "unavailable" && <FeedFailure label="the latest ESPN game update" retry={retry} />}
       {feed.status === "loading" && !snapshot && <p role="status">Loading game details…</p>}
       {snapshot && <GameCard game={snapshot.data} checked={snapshot.checked} />}
+      {validNbaId(id) && <GameProjections id={id} />}
     </section>
   );
 }

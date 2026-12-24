@@ -1,0 +1,211 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { buildServer } from "../src/server";
+import { DatabaseAvailability } from "../src/services/observability/databaseAvailability";
+import { SlateService, checkpoint } from "../src/services/slates/slateService";
+import { dayKey, Fixture, schedule, readModelBatch } from "../src/services/slates/slateInputs";
+import { clearGameCaches } from "../src/routes/games";
+import * as best from "../src/services/bestBets/bestBetsSnapshot";
+import prisma from "../src/db";
+
+const h = 3_600_000;
+const tip = Date.parse("2026-12-25T22:00:00.000Z");
+const iso = (ms: number) => new Date(ms).toISOString();
+const game: Fixture = {
+  id: "912345", tip: iso(tip), home: "NY", away: "GS", homeId: "1", awayId: "2", state: "scheduled",
+};
+const players = [
+  { name: "One", team: "NY", pts: 18, reb: 6, ast: 5 },
+  { name: "Two", team: "GS", pts: 22, reb: 5, ast: 4 },
+];
+const model = (when: number) => ({
+  home: "NYK", away: "GSW", tip: iso(tip), generatedAt: iso(when),
+  players: [...players, { ...players[0], name: "Three" }],
+});
+
+function fixture(file?: string) {
+  const t = { now: tip - 24 * h, game: { ...game } };
+  const schedule = jest.fn(async (day: string) => day === dayKey(Date.parse(t.game.tip)) ? [t.game] : []);
+  const project = jest.fn(async () => players);
+  const availability = jest.fn(async (): Promise<{ name: string; team: string; status: string }[]> => []);
+  const deps = { now: () => t.now, project, availability, schedule, file };
+  return { service: new SlateService(deps), deps, t };
+}
+
+afterEach(() => { jest.restoreAllMocks(); clearGameCaches(); });
+
+test("the clock coalesces work and only revisits due games, including the 24-hour boundary after a day off", async () => {
+  const { service, deps, t } = fixture();
+  t.now = tip - 31 * h;
+  await Promise.all([service.tick(), service.tick(), service.tick()]);
+  expect(deps.schedule).toHaveBeenCalledTimes(2);
+  expect(service.read()?.games[0].phase).toBe("preview");
+  t.now += 10_000;
+  await service.tick();
+  expect(deps.schedule).toHaveBeenCalledTimes(2);
+  t.now = tip - 24 * h;
+  await service.tick();
+  t.now = tip - 3 * h;
+  await service.tick();
+  const previous = service.read()?.games[0];
+  expect(previous?.phase).toBe("pregame");
+  t.now = tip - h / 2;
+  await service.tick();
+  expect(service.read()?.games[0]).toMatchObject({
+    phase: "lineup", generatedAt: previous?.generatedAt, checkedAt: iso(t.now),
+  });
+  expect(deps.availability).toHaveBeenCalledTimes(4);
+  expect(deps.project).toHaveBeenCalledTimes(3);
+  t.now = tip;
+  expect(service.read()?.games[0].phase).toBe("locked");
+  await service.acceptModels([model(tip)]);
+  expect(deps.project).toHaveBeenCalledTimes(3);
+  expect(service.read()?.games[0].players).toEqual(players);
+  t.now = tip + 8 * h;
+  expect(service.read()?.games).toEqual([]);
+});
+
+test("a changed late injury triggers re-projection, a failed check preserves the last timestamp", async () => {
+  const { service, deps, t } = fixture();
+  t.now = tip - 3 * h;
+  await service.tick();
+  t.now = tip - h / 2;
+  deps.availability.mockRejectedValueOnce(Error("offline"));
+  await service.tick();
+  expect(service.read()).toMatchObject({ stale: true, games: [{ phase: "pregame", checkedAt: iso(tip - 3 * h) }] });
+  t.now += 5 * 60_000;
+  deps.availability.mockResolvedValueOnce([{name:"Three",team:"NY",status:"Out"}]);
+  await service.tick();
+  expect(deps.project).toHaveBeenCalledTimes(2);
+  expect(service.read()).toMatchObject({ stale: false, games: [{ phase: "lineup" }] });
+});
+
+test("matching model forecasts take priority, exclude out players, and expire before stale lineup checks", async () => {
+  const { service, deps, t } = fixture();
+  deps.availability.mockResolvedValue([{ name: "Three Jr.", team: "NY", status: "Out" }]);
+  await service.acceptModels([model(tip - 26 * h)]);
+  expect(service.read()?.games[0]).toMatchObject({ source: "model", players });
+  t.now = tip - 3 * h;
+  await service.tick();
+  expect(service.read()?.games[0].source).toBe("public");
+  t.now = tip - h / 2;
+  await service.tick();
+  expect(service.read()?.games[0].source).toBe("public");
+  await service.acceptModels([model(t.now)]);
+  expect(service.read()?.games[0].source).toBe("model");
+  expect(service.read()?.games[0].players).toEqual(players);
+});
+
+test("mid-computation tip, missing team, postponed game and changed tip cannot publish invalid predictions", async () => {
+  const { service, deps, t } = fixture();
+  deps.project.mockResolvedValueOnce([players[0]]);
+  await service.tick();
+  expect(service.read()).toBeUndefined();
+  t.now += h;
+  await service.tick();
+  expect(service.read()?.games).toHaveLength(1);
+  t.now += h;
+  t.game.state = "removed";
+  await service.tick();
+  expect(service.read()?.games).toEqual([]);
+  t.now += h;
+  t.game.state = "scheduled";
+  t.game.tip = iso(tip + h);
+  deps.project.mockImplementationOnce(async () => { t.now = tip + h; return players; });
+  await service.tick();
+  expect(service.read()?.games).toEqual([]);
+});
+
+test("a restart recovers the model without SQL and a corrupt cache is ignored", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "hoop-slate-"));
+  const file = join(dir, "board.json");
+  try {
+    const a = fixture(file);
+    a.t.now = tip - 6 * h;
+    await a.service.acceptModels([model(a.t.now)]);
+    const b = fixture(file);
+    b.t.now = tip - 3 * h;
+    await b.service.restore();
+    expect(b.service.read()?.games).toHaveLength(1);
+    await b.service.tick();
+    expect(b.deps.project).not.toHaveBeenCalled();
+    expect(b.service.read()?.games[0]).toMatchObject({ phase: "pregame", source: "model" });
+    await writeFile(file, '{"entries":[{"forecast":{"secret":"bad"}}]}');
+    const c = fixture(file);
+    await c.service.restore();
+    expect(c.service.read()).toBeUndefined();
+  } finally { await rm(dir, { force: true, recursive: true }); }
+});
+
+test("an outage and 100 concurrent public reads trigger zero SQL and no additional feed calls", async () => {
+  const { service, deps } = fixture();
+  const db = new DatabaseAvailability(prisma);
+  const gate = jest.spyOn(db, "allowRead");
+  const sql = jest.spyOn(prisma, "$queryRaw").mockRejectedValue(Error("no database"));
+  db.unavailable();
+  const app = buildServer(db, service);
+  try {
+    expect((await app.inject("/api/slate")).statusCode).toBe(503);
+    await service.tick();
+    const responses = await Promise.all(Array.from({length:100}, () => app.inject("/api/slate")));
+    for (const response of responses) {
+      expect(response.statusCode).toBe(200);
+      expect(response.json().games[0].players).toEqual(players);
+      expect(response.headers["cache-control"]).toContain("s-maxage=60");
+      expect(response.body).not.toContain("homeId");
+    }
+    expect(gate).not.toHaveBeenCalled();
+    expect(sql).not.toHaveBeenCalled();
+    expect(deps.project).toHaveBeenCalledTimes(1);
+  } finally { await app.close(); }
+});
+
+test("empty best-bet slates and schedule hits reuse results until a scheduled write", async () => {
+  const app = buildServer();
+  const fetch = jest.spyOn(best, "getOrComputeSnapshot").mockResolvedValue({
+    source: "route-fallback", slateDate: best.slateDateCT(), cached: false,
+    result: { data: [], gameBets: [], totalQualifying: 0, totalQualifyingGames: 0 },
+  });
+  const games = jest.spyOn(prisma.game, "findMany").mockResolvedValue([]);
+  jest.spyOn(prisma.game, "findFirst").mockResolvedValue(null);
+  try {
+    const read = async () => {
+      expect((await app.inject("/api/games/best-bets")).statusCode).toBe(200);
+      expect((await app.inject("/api/games/upcoming")).statusCode).toBe(200);
+    };
+    await read();
+    const clock = Date.now();
+    jest.spyOn(Date, "now").mockReturnValue(clock + 11 * 60_000);
+    await read();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(games).toHaveBeenCalledTimes(1);
+    clearGameCaches();
+    await read();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(games).toHaveBeenCalledTimes(2);
+  } finally { await app.close(); }
+});
+
+test("ESPN schedule parsing rejects malformed games, understands DST and treats postponements separately", async () => {
+  const event = { id: game.id, date: game.tip, status: { type: { state: "pre", name: "STATUS_POSTPONED" } },
+    competitions: [{ competitors: ["home","away"].map((homeAway, i) =>
+      ({ homeAway, team: { id: String(i + 1), abbreviation: i ? "GS" : "NY" } })) }] };
+  const rows = await schedule(dayKey(tip), async () => Response.json({events:[{},event]}));
+  expect(rows[0]).toMatchObject({...game, state:"removed"});
+  await expect(schedule(dayKey(tip), async () => Response.json({events:[{}]}))).rejects.toThrow();
+  expect(dayKey(Date.parse("2026-03-08T04:30:00Z"),1)).toBe("20260308");
+  expect(dayKey(Date.parse("2026-11-01T04:30:00Z"),1)).toBe("20261102");
+  expect(checkpoint(0)).toBe("locked");
+});
+
+test("a single compact database query normalizes ESPN aliases and rejects malformed stats", async () => {
+  const row = { gameId:"g", home:"NYK", away:"GSW", tip:new Date(tip), generatedAt:new Date(tip-3*h) };
+  const query = jest.spyOn(prisma, "$queryRaw").mockResolvedValue([
+    ...players.map((p,i) => ({...p,...row,side:i?"away":"home"})),
+    {...row,side:"home",name:"invalid",pts:null,reb:0,ast:0},
+  ]);
+  const games = await readModelBatch(prisma,new Date(tip-h));
+  expect(games[0].players).toEqual(players);
+  expect(query).toHaveBeenCalledTimes(1);
+});

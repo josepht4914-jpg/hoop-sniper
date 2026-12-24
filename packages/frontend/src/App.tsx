@@ -52,6 +52,9 @@ const UpcomingGamesPage = lazy(() =>
 const GameMatchupPage = lazy(() =>
   import("./pages/UpcomingGamesPage").then((m) => ({ default: m.GameMatchupPage })),
 );
+const ProjectionsPage = lazy(() =>
+  import("./pages/ProjectionsPage").then((m) => ({ default: m.ProjectionsPage })),
+);
 const BestBetsPage = lazy(() =>
   import("./pages/BestBetsPage").then((m) => ({ default: m.BestBetsPage })),
 );
@@ -79,11 +82,12 @@ interface NavLinkSpec {
 
 const NAV_LINKS: NavLinkSpec[] = [
   { to: "/dashboard", label: "Dashboard" },
-  { to: "/best-bets", label: "Best Bets" },
-  { to: "/elo", label: "ELO" },
-  { to: "/upcoming", label: "Upcoming" },
+  { to: "/projections", label: "Projections" },
+  { to: "/upcoming", label: "Schedule" },
   { to: "/players", label: "Players" },
   { to: "/matchups", label: "Matchups" },
+  { to: "/elo", label: "Teams" },
+  { to: "/best-bets", label: "Best Bets" },
   { to: "/admin", label: "Admin", adminOnly: true },
   { to: "/feedback", label: "Feedback", adminOnly: true },
 ];
@@ -178,6 +182,7 @@ function AppShell() {
               <Route path="/dashboard" element={<DashboardPage />} />
               <Route path="/elo" element={<EloPage />} />
               <Route path="/elo/:teamId" element={<EloTeamPage />} />
+              <Route path="/projections" element={<ProjectionsPage />} />
               <Route path="/best-bets" element={<BestBetsPage />} />
               <Route path="/upcoming" element={<UpcomingGamesPage />} />
               <Route path="/games/:id" element={<GameMatchupPage />} />
@@ -205,7 +210,7 @@ function AppShell() {
         <footer className="lfg-footer">
           <span className="lfg-footer-brand">Hoop Sniper</span>
           <span className="lfg-footer-disclaimer">
-            NBA prop projections and best-bet curation. Free for everyone.
+            NBA scores, player projections and matchup stats. Free for everyone.
             For informational and educational use only — not betting advice.
           </span>
         </footer>

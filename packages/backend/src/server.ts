@@ -1,3 +1,4 @@
+import type { SlateService } from "./services/slates/slateService";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import Fastify, { FastifyInstance } from "fastify";
@@ -49,7 +50,7 @@ function deploymentRevision(): string | null {
 
 const publicDatabaseRead = /^\/api\/(?:games|players|analytics|matchups|elo|form|picks)(?:\/|$)/;
 
-export function buildServer(database = new DatabaseAvailability(prisma)): FastifyInstance {
+export function buildServer(database = new DatabaseAvailability(prisma), slates?: Pick<SlateService, "read">): FastifyInstance {
   // Initialize Sentry before constructing Fastify so any boot-time
   // errors get reported. No-op when SENTRY_DSN isn't set.
   initSentry();
@@ -228,6 +229,18 @@ export function buildServer(database = new DatabaseAvailability(prisma)): Fastif
   app.get("/api/live", async (_req, reply) => {
     reply.header("Cache-Control", "no-store");
     return { status: "ok", revision };
+  });
+
+  // This route has no connection to Prisma or the health probe. Warm,
+  // degraded and restored workers all serve the same immutable forecasts.
+  app.get("/api/slate", async (_req, reply) => {
+    const payload = slates?.read();
+    if (!payload) {
+      return reply.code(503).header("Cache-Control", "no-store").header("Retry-After", "15")
+        .send({ error: "Preparing the next slate" });
+    }
+    reply.header("Cache-Control", "public, max-age=15, s-maxage=60, stale-while-revalidate=60");
+    return payload;
   });
 
   app.get("/api/health", async (_req, reply) => {

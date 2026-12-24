@@ -2,6 +2,7 @@ import "../components/nba.css";
 import { useState } from "react";
 import { useBestBetsFeed } from "../hooks/useBoardFeed";
 import { useMinuteClock } from "../hooks/useMinuteClock";
+import { ProjectionPreview } from "../components/Projections";
 import { FeedFailure } from "../components/FeedFailure";
 import { Link } from "react-router-dom";
 import {
@@ -46,8 +47,7 @@ export function BestBetsPage(): JSX.Element {
           <div className="lfg-page-eyebrow">Curated picks</div>
           <h1 className="lfg-page-title">Today&apos;s Best Bets</h1>
           <p className="lfg-page-lead">
-            Compare posted lines with the model’s estimates. Open a player
-            prop to see which factors shaped the projection.
+            Compare posted lines with the model’s estimates. View <Link to="/projections">player projections</Link> even before lines appear.
           </p>
         </div>
         {bets && bets.length > 0 && (
@@ -69,11 +69,13 @@ export function BestBetsPage(): JSX.Element {
       )}
       {feed.status === "loading" && !feed.delayed && <BetsLoadingSkeleton />}
       {(feed.status === "unavailable" || (feed.status === "loading" && feed.delayed)) && (
-        <div className="nba-note">
-          <span>Explore NBA data while picks are unavailable.</span>
-          <Link className="lfg-btn" to="/upcoming">Schedule</Link>
-          <Link className="lfg-btn" to="/players">Player stats</Link>
-        </div>
+        <ProjectionPreview fallback={
+          <div className="nba-note">
+            <span>Explore NBA data while picks are unavailable.</span>
+            <Link className="lfg-btn" to="/upcoming">Schedule</Link>
+            <Link className="lfg-btn" to="/players">Player stats</Link>
+          </div>
+        } />
       )}
 
       {bets && bets.length === 0 && (

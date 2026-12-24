@@ -4,6 +4,8 @@ import { startScheduler } from "../src/services/scheduler";
 import * as gameLogs from "../src/services/ingest/nbaPlayerGameLogs";
 import * as matchups from "../src/services/ingest/nbaPlayerMatchups";
 import * as schedule from "../src/services/ingest/nbaStats";
+import * as officials from "../src/services/ingest/nbaGameOfficials";
+import * as rosters from "../src/services/ingest/nbaRosters";
 
 const hour = 3_600_000;
 const tip = new Date("2026-12-12T01:00Z");
@@ -84,6 +86,10 @@ test("database outage skips expensive jobs and resumes score and recovery work o
   const fetch = jest.spyOn(global, "fetch").mockRejectedValue(Error("unexpected request"));
   const logs = jest.spyOn(gameLogs, "ingestPlayerGameLogs").mockResolvedValue({} as never);
   const pairs = jest.spyOn(matchups, "ingestPlayerDefenderMatchups").mockResolvedValue({} as never);
+  // Recovery and the regular batch now share one pass. Keep the
+  // global-Prisma consumers isolated from the machine's local database.
+  jest.spyOn(officials, "ingestNbaGameOfficials").mockResolvedValue({} as never);
+  jest.spyOn(rosters, "ingestNbaRosters").mockResolvedValue({} as never);
   const ingest = jest.spyOn(schedule, "ingestNbaSchedule").mockResolvedValue({} as never);
   const outage = new Prisma.PrismaClientInitializationError("connection failure", "6", "P1001");
   const query = jest.fn().mockRejectedValue(outage);

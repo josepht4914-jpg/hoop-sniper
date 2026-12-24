@@ -9,6 +9,11 @@
 import dotenv from "dotenv";
 dotenv.config({ override: true });
 
+import { join } from "node:path";
+import { homedir } from "node:os";
+import { clearGameCaches } from "./routes/games";
+import { SlateService } from "./services/slates/slateService";
+import { readModelBatch } from "./services/slates/slateInputs";
 import prisma from "./db";
 import { buildServer } from "./server";
 import { startScheduler } from "./services/scheduler";
@@ -45,24 +50,46 @@ function validateProductionEnv(): void {
 async function main() {
   validateProductionEnv();
   const database = new DatabaseAvailability(prisma);
-  const server = buildServer(database);
+  // App Service persists /home/data across restarts and zip deployments.
+  // An unwritable mount degrades to the in-memory snapshot without blocking boot.
+  const dataDir = process.env.SLATE_DATA_DIR ||
+    (process.env.WEBSITE_SITE_NAME ? "/home/data/hoop-sniper" : join(homedir(), ".hoop-sniper"));
+  const slates = new SlateService({
+    file: join(dataDir, "slate-v1.json"),
+    warn: message => console.warn("[slate]", message),
+  });
+  const server = buildServer(database, slates);
+  await slates.restore();
 
   try {
     await server.listen({ port: PORT, host: HOST });
     console.log(`Server running at http://${HOST}:${PORT}`);
 
-    if (process.env.SCHEDULER_ENABLED !== "false") {
-      const scheduler = startScheduler(prisma, {
+    // Independent public feed stays available when an operator pauses
+    // ingestion or Neon is offline. The minute timer normally does no I/O.
+    const updating = process.env.PUBLIC_SLATE_ENABLED !== "false";
+    if (updating) void slates.tick();
+    const timer = updating ? setInterval(() => void slates.tick(), 60_000) : undefined;
+    const scheduler = process.env.SCHEDULER_ENABLED === "false" ? undefined :
+      startScheduler(prisma, {
         info: (...args) => server.log.info(args),
         error: (...args) => server.log.error(args),
-      }, database);
-      const shutdown = () => {
-        scheduler.cancel();
-        server.close().then(() => process.exit(0));
-      };
-      process.on("SIGINT", shutdown);
-      process.on("SIGTERM", shutdown);
-    }
+      }, database, {
+        clearGameCaches,
+        afterRefresh: async () => {
+          if (!updating) return;
+          const games = await readModelBatch(prisma, new Date());
+          server.log.info({ slateGames: games.length, compactModelBytes: Buffer.byteLength(JSON.stringify(games)) });
+          await slates.acceptModels(games);
+        },
+      });
+    const shutdown = () => {
+      if (timer) clearInterval(timer);
+      scheduler?.cancel();
+      server.close().then(() => process.exit(0));
+    };
+    process.on("SIGINT", shutdown);
+    process.on("SIGTERM", shutdown);
   } catch (err) {
     server.log.error(err);
     process.exit(1);

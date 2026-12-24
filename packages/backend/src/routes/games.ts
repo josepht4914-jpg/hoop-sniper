@@ -1,17 +1,16 @@
 import { hasDecidedScore } from "../services/analytics/scoreEligibility";
 import { FastifyInstance } from "fastify";
-import { Prisma } from "@prisma/client";
+import { analysisFields } from "../services/scheduledMatchups";
 import prisma, { withRetry } from "../db";
-import { analyzeMatchup, PLAYER_PROJECTION_VERSION, refreshSavedBookLines } from "../services/analytics/matchupAnalyzer";
-import { fetchUnderdogNba, getLinesForGame } from "../services/lines/sportsbookLines";
+import { analyzeMatchup, PLAYER_PROJECTION_VERSION } from "../services/analytics/matchupAnalyzer";
+import { getLinesForGame } from "../services/lines/sportsbookLines";
 import { getCalibrationSummary } from "../services/analytics/calibration";
 import { getSourceAccuracy } from "../services/consensus/expertSourceAccuracy";
-import { getOrComputeSnapshot } from "../services/bestBets/bestBetsSnapshot";
+import { getOrComputeSnapshot, slateDateCT } from "../services/bestBets/bestBetsSnapshot";
 import {
   filterClosedPlayoffSeries as filterClosedPlayoffSeriesShared,
   computeSeriesContexts,
 } from "../services/playoffSeries";
-import { prewarmGameAnalysisCache } from "./picks";
 
 // In-memory cache for sportsbook lines. OddsAPI's free tier is 500
 // credits/month and EACH call costs 3 credits (markets × regions),
@@ -23,33 +22,22 @@ import { prewarmGameAnalysisCache } from "./picks";
 const linesCache = new Map<string, { fetchedAt: number; data: unknown }>();
 const LINES_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
 
-// /upcoming response cache (May 2026 perf audit). The slate +
-// matchupAnalyses join is stable for ~30s — game-state, scores, and
-// mismatch flags don't change second-to-second. Caching collapses
-// warm /upcoming from ~1.1s to ~50ms on repeat hits.
-// Keyed by `${dayStart.toISOString()}::${take}` so different windows
-// don't collide. Cleared by a 30s TTL plus an explicit-bust hook
-// callable from elsewhere if scores ingest mid-window.
-const upcomingCache = new Map<string, { fetchedAt: number; payload: unknown }>();
-const UPCOMING_CACHE_TTL_MS = 30_000;
+// Share a slate and individual public predictions across visitors. Scheduled
+// writes evict these immediately. Keep a time bound when the scheduler is off.
+const upcomingCache = new Map<string, { expiresAt: number; payload: unknown }>();
 const pendingSlates = new Map<string, Promise<unknown>>();
+const matchupCache = new Map<string, { expiresAt: number; payload: unknown }>();
+let bestBoard: { day: string; expiresAt: number; payload: unknown } | undefined;
+let generation = 0;
+export function clearGameCaches() {
+  generation++;
+  upcomingCache.clear();
+  pendingSlates.clear();
+  matchupCache.clear();
+  bestBoard = undefined;
+  // Provider credits are separate. Leave the longer-lived odds cache intact.
+}
 
-// Prewarm guard: don't redundantly analyze the same game multiple times
-// in the same minute. analyzeMatchup is heavy (multiple Prisma queries
-// + compute), so even fire-and-forget calls add load if the upcoming
-// endpoint gets hit repeatedly. Track per-gameId last-prewarm timestamp.
-const prewarmInFlight = new Map<string, number>();
-const PREWARM_DEDUPE_MS = 60_000;
-// Global guardrail: avoid overlapping full-slate prewarm sweeps.
-// Repeated /upcoming hits can otherwise stack multiple worker pools and
-// create DB/CPU contention that hurts interactive matchup requests.
-const PREWARM_SWEEP_COOLDOWN_MS = 120_000;
-let prewarmSweepLastStartedAt = 0;
-let prewarmSweepWorkersActive = 0;
-// Concurrency cap for fan-out — analyzing 12 games in parallel would
-// CPU-spike. 2 at a time keeps the pipeline responsive while finishing
-// a typical 6-game slate in ~30s.
-const PREWARM_CONCURRENCY = 2;
 // A live game now also has null scores. Check the clock in both the
 // request and worker paths so no one regenerates a forecast after tip.
 type GameClock = { date: Date; homeScore: number | null; awayScore: number | null };
@@ -59,92 +47,6 @@ function hasTipped(game: GameClock): boolean {
 }
 
 const noForecast = "No pregame projection was recorded for this matchup.";
-
-// Only warm missing snapshots. Direct pregame requests check the version
-// and freshness of the full forecast. Fetching those JSON blobs on every
-// slate request would transfer the entire board just to check versions.
-async function prewarmMatchupAnalyses(
-  rows: Array<GameClock & { id: string; matchupAnalyses: unknown[] }>,
-): Promise<void> {
-  const now = Date.now();
-  if (prewarmSweepWorkersActive > 0 || now - prewarmSweepLastStartedAt < PREWARM_SWEEP_COOLDOWN_MS) return;
-  const candidates = rows.filter((g) => {
-    if (hasTipped(g) || g.matchupAnalyses.length) return false;
-    const lastWarm = prewarmInFlight.get(g.id);
-    return !lastWarm || now - lastWarm >= PREWARM_DEDUPE_MS;
-  });
-  if (!candidates.length) return;
-  prewarmSweepLastStartedAt = now;
-  // Worker pool: pull from candidates with cap PREWARM_CONCURRENCY.
-  const queue = [...candidates];
-  const runOne = async (): Promise<void> => {
-    prewarmSweepWorkersActive++;
-    try {
-      while (queue.length > 0) {
-        const game = queue.shift();
-        if (!game || hasTipped(game)) continue;
-        const gameId = game.id;
-        prewarmInFlight.set(gameId, Date.now());
-        try {
-          const report = await analyzeMatchup(prisma, gameId);
-          if (hasTipped(game)) continue;
-          const toJson = (v: unknown): Prisma.InputJsonValue =>
-            v as unknown as Prisma.InputJsonValue;
-          await prisma.matchupAnalysis.upsert({
-            where: { gameId },
-            create: {
-              gameId,
-              homeMismatchScore: report.homeMismatchScore,
-              awayMismatchScore: report.awayMismatchScore,
-              homeOffenseTendencies: toJson(report.homeTendencies.offense),
-              awayOffenseTendencies: toJson(report.awayTendencies.offense),
-              homeDefenseTendencies: toJson(report.homeTendencies.defense),
-              awayDefenseTendencies: toJson(report.awayTendencies.defense),
-              injuryAdjustedNotes: report.injuryAdjustedNotes,
-              summary: report.summary,
-              playerProjections: toJson(report.playerProjections),
-              modelProjection: toJson(report.modelProjection),
-            },
-            // A direct request can finish first. Keep its newer forecast.
-            update: {},
-            select: { gameId: true },
-          });
-          // eslint-disable-next-line no-console
-          console.log(`[prewarm] analyzed ${gameId} in background`);
-          // Cascade: now that the matchupAnalysis row is upserted with
-          // fresh playerProjections, pre-build the long-form analysis
-          // text for each top-edge pick so the dropdown loads instantly
-          // when the user clicks it. Force=true so we regenerate
-          // against the new projection numbers rather than serving any
-          // stale cached prose. Fire-and-forget; failures are logged.
-          void prewarmGameAnalysisCache(gameId, { force: true })
-            .then((r) =>
-              // eslint-disable-next-line no-console
-              console.log(
-                `[prewarm-analysis] ${gameId}: warmed ${r.warmed}/${r.scanned} (skipped ${r.skipped})`,
-              ),
-            )
-            .catch((e) => {
-              // eslint-disable-next-line no-console
-              console.warn(
-                `[prewarm-analysis] ${gameId} failed:`,
-                (e as Error).message,
-              );
-            });
-        } catch (e) {
-          // eslint-disable-next-line no-console
-          console.warn(`[prewarm] ${gameId} failed:`, (e as Error).message);
-        }
-      }
-    } finally {
-      prewarmSweepWorkersActive = Math.max(0, prewarmSweepWorkersActive - 1);
-    }
-  };
-  // Spawn N workers but DON'T await — fire-and-forget for the caller.
-  for (let i = 0; i < PREWARM_CONCURRENCY; i++) {
-    void runOne();
-  }
-}
 
 export async function gamesRoutes(app: FastifyInstance): Promise<void> {
   // GET /api/games/upcoming — today's slate: every game on the current US
@@ -160,14 +62,9 @@ export async function gamesRoutes(app: FastifyInstance): Promise<void> {
     // The site displays tip times in Central time.
     const { dayStart, dayEnd } = easternDayWindow(new Date());
 
-    // 30s response cache (May 2026 perf audit). Slate + matchupAnalyses
-    // join is stable on this timescale — scores/mismatch flags don't
-    // change second-to-second. First hit pays the ~1.1s query cost,
-    // subsequent hits within 30s return in ~5ms. Also sets the
-    // Cache-Control header so any reverse proxy / CDN can also cache.
     const cacheKey = `${dayStart.toISOString()}::${take}`;
     const cached = upcomingCache.get(cacheKey);
-    if (cached && Date.now() - cached.fetchedAt < UPCOMING_CACHE_TTL_MS) {
+    if (cached && Date.now() < cached.expiresAt) {
       reply.header("Cache-Control", "public, max-age=30");
       return cached.payload;
     }
@@ -176,14 +73,17 @@ export async function gamesRoutes(app: FastifyInstance): Promise<void> {
     // Never cache a failure, and permit an immediate retry on recovery.
     let pending = pendingSlates.get(cacheKey);
     if (!pending) {
+      const version = generation;
       pending = loadSlate(dayStart, dayEnd, take).then((payload) => {
         const now = Date.now();
         for (const [key, value] of upcomingCache) {
-          if (now - value.fetchedAt >= UPCOMING_CACHE_TTL_MS) upcomingCache.delete(key);
+          if (now >= value.expiresAt) upcomingCache.delete(key);
         }
-        upcomingCache.set(cacheKey, { fetchedAt: now, payload });
+        const nextTip = Math.min(...payload.data.map(g => +g.date).filter(t => t > now));
+        const expiresAt = Math.min(nextTip, now + 30 * 60_000);
+        if (version === generation) upcomingCache.set(cacheKey, { expiresAt, payload });
         return payload;
-      }).finally(() => { pendingSlates.delete(cacheKey); });
+      }).finally(() => { if (pendingSlates.get(cacheKey) === pending) pendingSlates.delete(cacheKey); });
       pendingSlates.set(cacheKey, pending);
     }
     const payload = await pending;
@@ -230,27 +130,8 @@ export async function gamesRoutes(app: FastifyInstance): Promise<void> {
       game.matchupAnalyses = game.matchupAnalyses.filter((a) => a.generatedAt < game.date);
     }
 
-    // Pre-warm the Underdog slate cache. May 2026 perf audit dropped
-    // `forceRefresh: true` — the 60s positive cache is plenty fresh
-    // for prewarm seeding, and force-refresh caused a 5-users-in-30s
-    // refresh storm to fire 5 sequential 8-second Underdog roundtrips
-    // (the in-flight coalescer only catches simultaneous calls).
-    void fetchUnderdogNba().catch(() => {
-      // Pre-warm is best-effort — analyze still falls back to
-      // previously-saved bookLines if Underdog is down.
-    });
-
-    // Pre-warm full matchup analyses for every unfinished game on
-    // tonight's slate. Without this, the user has to click into each
-    // game card and wait ~5-10s for analyzeMatchup to run before they
-    // see the predicted score / player picks. Now they get warmed in
-    // the background as soon as the upcoming page loads — by the time
-    // the user clicks a card, the cache is already populated.
-    void prewarmMatchupAnalyses(rows).catch(() => {
-      // Best-effort — a failure to pre-warm doesn't sink the upcoming
-      // response.
-    });
-
+    // A public schedule read must never fan out into a full-slate analysis,
+    // book refresh or AI generation. The scheduler owns those jobs.
     // Series-context labels for playoff games on the slate. Each tile
     // gets "GAME 6 · CLE LEADS 3-2"-style context so users can tell
     // consecutive games of the same series apart at a glance. Pure
@@ -311,9 +192,17 @@ export async function gamesRoutes(app: FastifyInstance): Promise<void> {
     const { id } = req.params as { id: string };
     const { refresh } = req.query as { refresh?: string };
 
-    // Always load game metadata — cheap, and the frontend needs it for the
-    // header even when the cached analysis is returned. Wrapped in
-    // withRetry to absorb Neon cold-start P1001s.
+    const forced = refresh === "1" || refresh === "true";
+    const hit = matchupCache.get(id);
+    if (!forced && hit && hit.expiresAt > Date.now()) return hit.payload;
+    let version = generation;
+    const remember = <T>(payload: T, tip: number) => {
+      if (generation === version && tip > Date.now()) {
+        if (matchupCache.size >= 48) matchupCache.delete(matchupCache.keys().next().value!);
+        matchupCache.set(id, { expiresAt: Math.min(tip, Date.now() + 10 * 60_000), payload });
+      }
+      return payload;
+    };
     const game = await withRetry(() =>
       prisma.game.findUnique({
         where: { id },
@@ -353,7 +242,7 @@ export async function gamesRoutes(app: FastifyInstance): Promise<void> {
     if (!game) return reply.code(404).send({ error: true, message: "Game not found.", statusCode: 404 });
     const tipped = hasTipped(game);
 
-    if (!refresh || tipped) {
+    if (!forced || tipped) {
       const cached = await prisma.matchupAnalysis.findUnique({ where: { gameId: id } });
       if (tipped) {
         // Never rebuild a missed forecast from an in-progress or final
@@ -414,56 +303,13 @@ export async function gamesRoutes(app: FastifyInstance): Promise<void> {
         if (newerLog || newerStats || newerElo || newerInjury) needsRefresh = true;
       }
       if (cached && !needsRefresh) {
-        // PERFORMANCE FIX (May 2026): refreshSavedBookLines used to be
-        // awaited inline here. It calls Underdog's API on every cached
-        // read, which can take 2-8s during rate-limit windows and was
-        // the dominant factor in matchup-tab "10+ second loads, often
-        // timing out". The book-line refresh is best-effort book
-        // freshness — it improves the NEXT load, not this one. Fire
-        // and forget so the user gets the cached payload back in
-        // <100ms. Same pattern the prewarm hook uses below.
-        //
-        // Trade-off: the user sees the previously-saved bookLines on
-        // this read instead of the fresh ones. Acceptable because
-        // (a) the saved lines are at most ~60s stale (refreshSaved
-        // runs on every cached read AND on a server-side scheduler
-        // tick), (b) for post-tip games the lines are intentionally
-        // frozen at the pregame snapshot anyway, and (c) the just-
-        // shipped Underdog stale-while-error cache means even a
-        // failed refresh keeps the saved values intact.
-        void refreshSavedBookLines(prisma, id).catch(() => {
-          /* best-effort; failure here just leaves saved lines alone */
-        });
-        // Hoist the cached modelProjection (JSON) up to a top-level
-        // field on the response so the frontend can render the
-        // predicted score/spread/win-prob from cached reads — fresh
-        // generations were already including this, but cached reads
-        // weren't, which is why "today's TOR@CLE" showed no score.
         const cachedModelProjection = cached.modelProjection ?? null;
         const data = {
           ...cached,
           modelProjection: cachedModelProjection,
           game: gameMeta,
         };
-        // Soft prewarm on cached reads. The helper's per-pick
-        // readFreshCache short-circuits any already-warmed pick, so
-        // when most of the slate is already warm this fans out to
-        // ~zero Gemini calls. The first time a user opens this
-        // game's matchup page after server restart it'll seed the
-        // analysis cache for the visible top edges.
-        void prewarmGameAnalysisCache(id, { force: false })
-          .then((r) => {
-            if (r.warmed > 0) {
-              // eslint-disable-next-line no-console
-              console.log(
-                `[prewarm-analysis] ${id} (cached read): warmed ${r.warmed}/${r.scanned} (skipped ${r.skipped})`,
-              );
-            }
-          })
-          .catch(() => {
-            /* best-effort */
-          });
-        return { data, cached: true };
+        return remember({ data, cached: true }, +game.date);
       }
     }
 
@@ -496,58 +342,15 @@ export async function gamesRoutes(app: FastifyInstance): Promise<void> {
         if (hasTipped(game)) throw Object.assign(new Error(noForecast), { statusCode: 404 });
         const report = await analyzeMatchup(prisma, id);
         if (hasTipped(game)) throw Object.assign(new Error(noForecast), { statusCode: 404 });
-        const toJson = (v: unknown): Prisma.InputJsonValue =>
-          v as unknown as Prisma.InputJsonValue;
+        const fields = analysisFields(report);
         const saved = await prisma.matchupAnalysis.upsert({
           where: { gameId: id },
-          create: {
-            gameId: id,
-            homeMismatchScore: report.homeMismatchScore,
-            awayMismatchScore: report.awayMismatchScore,
-            homeOffenseTendencies: toJson(report.homeTendencies.offense),
-            awayOffenseTendencies: toJson(report.awayTendencies.offense),
-            homeDefenseTendencies: toJson(report.homeTendencies.defense),
-            awayDefenseTendencies: toJson(report.awayTendencies.defense),
-            injuryAdjustedNotes: report.injuryAdjustedNotes,
-            summary: report.summary,
-            playerProjections: toJson(report.playerProjections),
-            modelProjection: toJson(report.modelProjection),
-          },
-          update: {
-            generatedAt: new Date(),
-            homeMismatchScore: report.homeMismatchScore,
-            awayMismatchScore: report.awayMismatchScore,
-            homeOffenseTendencies: toJson(report.homeTendencies.offense),
-            awayOffenseTendencies: toJson(report.awayTendencies.offense),
-            homeDefenseTendencies: toJson(report.homeTendencies.defense),
-            awayDefenseTendencies: toJson(report.awayTendencies.defense),
-            injuryAdjustedNotes: report.injuryAdjustedNotes,
-            summary: report.summary,
-            playerProjections: toJson(report.playerProjections),
-            modelProjection: toJson(report.modelProjection),
-          },
+          create: { gameId: id, ...fields },
+          update: { generatedAt: new Date(), ...fields },
         });
-
-        // Same cascade as the background prewarm path — kick off long-
-        // form analysis pre-generation for the top edges in this game so
-        // when the user opens any pick's dropdown, the prose is already
-        // in cache. Fire-and-forget so the matchup endpoint still
-        // returns immediately.
-        void prewarmGameAnalysisCache(id, { force: true })
-          .then((r) =>
-            // eslint-disable-next-line no-console
-            console.log(
-              `[prewarm-analysis] ${id}: warmed ${r.warmed}/${r.scanned} (skipped ${r.skipped})`,
-            ),
-          )
-          .catch((e) => {
-            // eslint-disable-next-line no-console
-            console.warn(
-              `[prewarm-analysis] ${id} failed:`,
-              (e as Error).message,
-            );
-          });
-
+        clearGameCaches();
+        version = generation;
+        remember({ data: { ...saved, modelProjection: report.modelProjection, game: gameMeta }, cached: true }, +game.date);
         return {
           data: { ...saved, report, modelProjection: report.modelProjection, game: gameMeta },
           cached: false,
@@ -647,6 +450,12 @@ export async function gamesRoutes(app: FastifyInstance): Promise<void> {
   // Read the current CT slate. Provisional boards are refreshed by
   // the snapshot service, while already-started picks stay frozen.
   app.get("/best-bets", async (_req, reply) => {
+    const day = slateDateCT();
+    if (bestBoard?.day === day && bestBoard.expiresAt > Date.now()) {
+      reply.header("Cache-Control", "public, max-age=30");
+      return bestBoard.payload;
+    }
+    const version = generation;
     const snap = await withRetry(() =>
       getOrComputeSnapshot(prisma, { logger: app.log }),
     );
@@ -655,13 +464,22 @@ export async function gamesRoutes(app: FastifyInstance): Promise<void> {
     } else {
       reply.header("Cache-Control", "no-store");
     }
-    return {
+    const payload = {
       ...snap.result,
       _source: snap.source,
       _cached: snap.cached,
       _slateDate: snap.slateDate,
       _schemaMissing: snap.schemaMissing,
     };
+    if (version === generation && !snap.schemaMissing && snap.slateDate === day) {
+      // Empty boards were the most expensive case: every two minutes
+      // another reader could trigger a full set of projection JSON reads.
+      const now = Date.now();
+      const tips = [...snap.result.data, ...snap.result.gameBets].map(b => Date.parse(b.gameDate)).filter(t => t > now);
+      const expiresAt = Math.min(now + 30 * 60_000, ...tips);
+      bestBoard = { day, expiresAt, payload: { ...payload, _cached: true } };
+    }
+    return payload;
   });
 
   // GET /api/games/:id/lines — fetch live sportsbook lines (PrizePicks for

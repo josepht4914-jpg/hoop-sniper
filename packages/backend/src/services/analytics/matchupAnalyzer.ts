@@ -258,9 +258,16 @@ Other rules:
 - The model has known blind spots: it doesn't account for rest days, travel, motivation, or coaching changes. Acknowledge this if the projected total looks far from a typical sportsbook line — sportsbooks blend many factors we don't have.
 - Write for a human, not a sportsbook — short, clear sentences.`;
 
+// Earlier projections are useful for browsing but should not lock the
+// first grading record. Share this boundary with the batch scheduler.
+export function isMatchupPreview(tip: number, now = Date.now()) {
+  return tip - now > 8 * 3_600_000;
+}
+
 export async function analyzeMatchup(
   prisma: PrismaClient,
   gameId: string,
+  options: { preview?: boolean } = {},
 ): Promise<MatchupReport> {
   const game = await prisma.game.findUnique({
     where: { id: gameId },
@@ -270,6 +277,7 @@ export async function analyzeMatchup(
     },
   });
   if (!game) throw new Error(`game ${gameId} not found`);
+  const preview = options.preview ?? isMatchupPreview(+game.date);
 
   const [homeTendencies, awayTendencies] = await Promise.all([
     computeTendencies(prisma, game.homeTeamId, game.homeTeam.name, game.date),
@@ -662,8 +670,11 @@ export async function analyzeMatchup(
   // post-projection for grading purposes; now it's also a model
   // input. Best-effort — if lines aren't available yet we skip
   // the blend cleanly.
+  // Game markets and individual props must share a single observation.
+  // A second fetch also repeats the game and team roster SQL reads.
+  const markets = getLinesForGame(gameId).catch(() => null);
   const capturedLine = await captureSportsbookLine(
-    gameId,
+    markets,
     game.homeTeam.abbreviation,
     game.date,
   );
@@ -1297,7 +1308,7 @@ export async function analyzeMatchup(
     expertAgreementMap,
     rawStatsProjections,
   ] = await Promise.all([
-    capturePlayerPropLines(gameId),
+    capturePlayerPropLines(markets),
     loadPreviousBookLines(prisma, gameId),
     // Per-factor calibration learned from reconciled past picks.
     // Cached for 60s in playerPropCalibration so back-to-back
@@ -2305,10 +2316,14 @@ export async function analyzeMatchup(
       });
     }
   }
-  await recordPlayerPropPredictions(prisma, gameId, propSnapshots).catch((err) => {
-    // eslint-disable-next-line no-console
-    console.warn("recordPlayerPropPredictions failed:", (err as Error).message);
-  });
+  // Player grading is first-write locked. Do not freeze an early preview
+  // before markets and the previous night's box scores are available.
+  if (!preview) {
+    await recordPlayerPropPredictions(prisma, gameId, propSnapshots).catch((err) => {
+      // eslint-disable-next-line no-console
+      console.warn("recordPlayerPropPredictions failed:", (err as Error).message);
+    });
+  }
 
   return {
     gameId,
@@ -2831,7 +2846,7 @@ export function blendCapturedGameMarkets(margin: number, total: number, captured
 
 // Pull pregame sportsbook spread/total for the grading snapshot.
 async function captureSportsbookLine(
-  gameId: string,
+  markets: Promise<GameLines | null>,
   homeAbbr: string,
   gameDate?: Date,
 ): Promise<CapturedLine | null> {
@@ -2839,7 +2854,7 @@ async function captureSportsbookLine(
   const safe = () => !gameDate || Date.now() < gameDate.getTime() - LEAK_BUFFER_MS;
   if (!safe()) return null;
   try {
-    const lines = await getLinesForGame(gameId);
+    const lines = await markets;
     if (!lines || !safe()) return null;
     return selectCapturedGameMarkets(lines, homeAbbr);
   } catch {
@@ -2864,11 +2879,11 @@ type PropLineEntry = {
 };
 type PropLineIndex = Map<string, Map<StatKind, PropLineEntry>>;
 
-async function capturePlayerPropLines(gameId: string): Promise<PropLineIndex> {
+async function capturePlayerPropLines(markets: Promise<GameLines | null>): Promise<PropLineIndex> {
   const empty: PropLineIndex = new Map();
   let lines;
   try {
-    lines = await getLinesForGame(gameId);
+    lines = await markets;
   } catch {
     return empty;
   }
@@ -3059,6 +3074,7 @@ function attachBookLines(
 export async function refreshSavedBookLines(
   prisma: PrismaClient,
   gameId: string,
+  onSaved?: () => void,
 ): Promise<unknown[] | null> {
   const existing = await prisma.matchupAnalysis.findUnique({
     where: { gameId },
@@ -3073,7 +3089,7 @@ export async function refreshSavedBookLines(
   const list = existing.playerProjections as unknown as PlayerScoringProjection[];
   // A read must never change the lines on a finished or live forecast.
   if (game.homeScore != null || game.awayScore != null || game.date.getTime() <= Date.now()) return list;
-  const fresh = await capturePlayerPropLines(gameId);
+  const fresh = await capturePlayerPropLines(getLinesForGame(gameId));
   if (game.date.getTime() <= Date.now()) return list;
   let changed = false;
   for (const p of list) {
@@ -3110,10 +3126,11 @@ export async function refreshSavedBookLines(
   }
   if (changed && game.date.getTime() > Date.now()) {
     // Do not overwrite a new analysis that finished during the refresh.
-    await prisma.matchupAnalysis.updateMany({
+    const saved = await prisma.matchupAnalysis.updateMany({
       where: { gameId, generatedAt, game: { date: { gt: new Date() }, homeScore: null, awayScore: null } },
       data: { playerProjections: list as unknown as Prisma.InputJsonValue },
     });
+    if (saved?.count) onSaved?.();
   }
   return list;
 }

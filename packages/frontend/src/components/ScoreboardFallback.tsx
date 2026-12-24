@@ -7,11 +7,13 @@ import { ModelNotice } from "./NbaShared";
 
 // A primary outage can follow a slow response. Keep the selected ESPN
 // slate mounted until the main feed succeeds or the visitor changes day.
-export function ScoreboardFallback({ retry, chooseDay }: { retry?: () => void; chooseDay?: boolean }) {
+export function ScoreboardFallback({ retry, chooseDay, hasForecasts }: {
+  retry?: () => void; chooseDay?: boolean; hasForecasts?: boolean;
+}) {
   const [offset, setOffset] = useState<DayOffset>(0);
   return (
     <>
-      <ModelNotice label="Game projections are" retry={retry} />
+      <ModelNotice label={hasForecasts ? "Game spreads and totals are" : "Game projections are"} retry={retry} />
       <section aria-label="ESPN scoreboard" className="scoreboard-backup">
         {chooseDay && (
           <div className="nba-days" role="group" aria-label="Game date in Eastern time">

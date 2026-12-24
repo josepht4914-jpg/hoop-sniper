@@ -153,6 +153,7 @@ interface PrizePicksProjection {
   attributes: {
     stat_type: string; // "Points", "Rebounds", "Assists", "Pts+Rebs+Asts", ...
     line_score: number;
+    start_time?: string;
     description?: string; // often "vs LAL" — opponent abbrev
     is_promo?: boolean;
     odds_type?: string; // "standard" | "demon" | "goblin"
@@ -282,6 +283,7 @@ export async function fetchPrizePicksNba(opts: { fetchImpl?: typeof fetch } = {}
         line: p.attributes.line_score,
         playerName: player.attributes.name,
         playerTeam: player.attributes.team,
+        eventStart: p.attributes.start_time,
         isAlternate,
         fetchedAt,
         raw: {
@@ -327,6 +329,13 @@ interface UnderdogAppearance {
   id: string;
   player_id?: string;
   match_id?: string;
+  scheduled_at?: string;
+}
+interface UnderdogGame {
+  id: string;
+  scheduled_at?: string;
+  home_team_id?: string;
+  away_team_id?: string;
 }
 interface UnderdogTeam {
   id: string;
@@ -348,6 +357,7 @@ interface UnderdogResponse {
   appearances?: UnderdogAppearance[];
   players?: UnderdogPlayer[];
   teams?: UnderdogTeam[];
+  games?: UnderdogGame[];
 }
 
 // Underdog's stat names → our market keys. They use lowercased plain
@@ -577,6 +587,7 @@ async function doFetchUnderdog(opts: { fetchImpl?: typeof fetch }): Promise<{
       players.set(p.id, p);
     }
     const teams = new Map((json.teams ?? []).map(t => [t.id, t.abbr]));
+    const events = new Map((json.games ?? []).map(g => [String(g.id), g]));
     const appearances = new Map<string, UnderdogAppearance>();
     for (const a of json.appearances ?? []) appearances.set(a.id, a);
 
@@ -593,6 +604,7 @@ async function doFetchUnderdog(opts: { fetchImpl?: typeof fetch }): Promise<{
       if (!appId) continue;
       const app = appearances.get(appId);
       if (!app?.player_id) continue;
+      const event = events.get(String(app.match_id));
       const player = players.get(app.player_id);
       if (!player) continue; // not NBA, or roster mismatch
       const lineNum = parseLine(oul.stat_value);
@@ -613,6 +625,8 @@ async function doFetchUnderdog(opts: { fetchImpl?: typeof fetch }): Promise<{
         line: lineNum,
         playerName: fullName,
         playerTeam: player.team_id ? teams.get(player.team_id) : undefined,
+        eventStart: event?.scheduled_at ?? app.scheduled_at,
+        gameTag: gameTagFor(teams.get(event?.home_team_id ?? ""), teams.get(event?.away_team_id ?? "")),
         isAlternate,
         fetchedAt,
         raw: { udLineId: oul.id, statType: stat },
@@ -1068,6 +1082,7 @@ interface DkOutcome {
   oddsDecimal?: string;
 }
 interface DkOffer {
+  eventId?: string | number;
   label: string;
   outcomes: DkOutcome[];
   participant?: string;
@@ -1082,6 +1097,7 @@ interface DkOfferCategory {
   offerSubcategoryDescriptors?: DkSubcategory[];
 }
 interface DkEvent {
+  startDate?: string;
   eventId: string;
   name: string; // e.g. "Boston Celtics @ Philadelphia 76ers"
   teamName1?: string;
@@ -1167,6 +1183,7 @@ export async function fetchDraftKingsPlayerProps(
 
   const lines: BookLine[] = [];
   const fetchedAt = new Date().toISOString();
+  const starts = new Map((parsed.eventGroup?.events ?? []).map(e => [String(e.eventId), e.startDate]));
   const offerCategories = parsed.eventGroup?.offerCategories ?? [];
   for (const cat of offerCategories) {
     for (const sub of cat.offerSubcategoryDescriptors ?? []) {
@@ -1197,6 +1214,7 @@ export async function fetchDraftKingsPlayerProps(
             isStandardJuice(overOdds) && isStandardJuice(underOdds);
           lines.push({
             book: "DraftKings",
+            eventStart: starts.get(String(offer.eventId)),
             market,
             line: out.line,
             playerName,
@@ -1603,9 +1621,14 @@ export async function getLinesForGame(gameId: string): Promise<GameLines | null>
       result.h2h.push({ ...l, side: l.team === home ? "home" : "away" });
     } else addPlayerLine(l);
   }
-  for (const l of udResult.lines) addPlayerLine(l);
-  for (const l of ppResult.lines) if (l.playerTeam) addPlayerLine(l);
-  for (const l of dkResult.lines) addPlayerLine(l);
+  // Slate-wide feeds can carry two games for the same player on a
+  // back-to-back. A roster match or a recent download is insufficient
+  // evidence of the event. Leave unidentifiable lines pending.
+  for (const l of [...udResult.lines, ...ppResult.lines, ...dkResult.lines]) {
+    if (!sameStart(l.eventStart) || (l.gameTag && l.gameTag !== ourTag)) continue;
+    if (l.book === "PrizePicks" && !l.playerTeam) continue;
+    addPlayerLine(l);
+  }
 
   // ---- Odds API (spread/total/h2h) ----------------------------------------
   errors.push(...oddsResult.errors);

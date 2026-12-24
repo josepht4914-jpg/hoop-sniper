@@ -30,7 +30,7 @@ function canonicalizeName(n: string): string {
     .toLowerCase();
 }
 
-function teamName(name: string): string {
+export function injuryTeamKey(name: string): string {
   return canonicalizeName(name).replace(/^los angeles clippers$/, "la clippers");
 }
 
@@ -69,6 +69,9 @@ const ACTIVE_INJURY_STATUSES = new Set(["out", "doubtful", "questionable", "day_
 
 export interface InjuryIngestOptions {
   fetchImpl?: typeof fetch;
+  // The scheduler can compare only the teams due for a refresh before
+  // waking Postgres. Ordinary/manual ingests preserve the existing behavior.
+  shouldPersist?: (statuses: ReadonlyMap<string, string>) => boolean;
 }
 
 export async function ingestNbaInjuries(
@@ -90,6 +93,25 @@ export async function ingestNbaInjuries(
     throw new Error("Malformed or empty ESPN injury feed");
   }
   const groups = parsed.data.injuries;
+  if (opts.shouldPersist) {
+    const statuses = new Map<string, string>();
+    for (const group of groups) {
+      const team = injuryTeamKey(group.displayName);
+      if (statuses.has(team)) throw new Error("Duplicate ESPN injury team");
+      const entries = group.injuries.map(i => {
+        if (i.athlete.team && injuryTeamKey(i.athlete.team.displayName) !== team)
+          throw new Error("Mismatched ESPN injury team");
+        return [canonicalizeName(i.athlete.displayName), i.status];
+      });
+      statuses.set(team, JSON.stringify(entries.sort()));
+    }
+    if (!opts.shouldPersist(statuses)) return {
+      teamsSeen: statuses.size,
+      injuriesFetched: groups.reduce((n, t) => n + t.injuries.length, 0),
+      injuriesWritten: 0, injuriesTouched: 0, injuriesCleared: 0,
+      playersMatched: 0, unmatchedNames: [],
+    };
+  }
 
   // Names alone can alias two players. Require a unique roster match
   // within the team, and never infer clearance from another team's list.
@@ -100,7 +122,7 @@ export async function ingestNbaInjuries(
   const roster = new Map<string, { team: string; name: string }>();
   for (const p of allPlayers) {
     if (!p.team) continue;
-    const team = teamName(p.team.name);
+    const team = injuryTeamKey(p.team.name);
     const name = canonicalizeName(`${p.firstName} ${p.lastName}`);
     const key = `${team}|${name}`;
     byTeamAndName.set(key, byTeamAndName.has(key) ? null : p.id);
@@ -128,12 +150,12 @@ export async function ingestNbaInjuries(
   const unmatched: string[] = [];
 
   for (const group of groups) {
-    const team = teamName(group.displayName);
+    const team = injuryTeamKey(group.displayName);
     if (!team || seenTeams.has(team)) throw new Error("Invalid ESPN injury team group");
     seenTeams.add(team);
     let complete = group.injuries.length > 0;
     for (const inj of group.injuries) {
-      if (inj.athlete.team && teamName(inj.athlete.team.displayName) !== team) {
+      if (inj.athlete.team && injuryTeamKey(inj.athlete.team.displayName) !== team) {
         throw new Error("Mismatched ESPN injury team");
       }
       injuriesFetched++;

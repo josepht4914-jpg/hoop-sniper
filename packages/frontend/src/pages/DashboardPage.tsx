@@ -2,6 +2,8 @@ import { Link } from "react-router-dom";
 import { BestBet, UpcomingGame } from "../api";
 import { useBestBetsFeed, useGameBoardFeed } from "../hooks/useBoardFeed";
 import { useMinuteClock } from "../hooks/useMinuteClock";
+import { useSlate } from "../hooks/useSlate";
+import { Projections } from "../components/Projections";
 import { ScoreboardFallback } from "../components/ScoreboardFallback";
 import { FeedFailure } from "../components/FeedFailure";
 import { readableTeamColor } from "../lib/teamColors";
@@ -20,6 +22,8 @@ const STAT_LABEL: Record<string, string> = {
 export function DashboardPage() {
   const now = useMinuteClock();
   const props = useBestBetsFeed(now);
+  const slate = useSlate();
+  const forecast = slate.games[0];
   const schedule = useGameBoardFeed(now);
   const usesBackup = schedule.status === "unavailable" || (schedule.status === "loading" && schedule.delayed);
   const picks = props.value?.data ?? [];
@@ -64,35 +68,37 @@ export function DashboardPage() {
         </div>
       </header>
 
-      {/* ─── Tonight's Slate ──────────────────────────────────── */}
-      <section className="dash-section">
-        <div className="dash-section-head">
-          <h2>Games</h2>
-          <Link to="/upcoming" className="dash-section-link">
-            View all games →
-          </Link>
-        </div>
-        {usesBackup ? (
-          <ScoreboardFallback retry={schedule.status === "unavailable" ? schedule.retry : undefined} />
-        ) : schedule.status === "loading" ? (
-          <div className="dash-game-list">
-            {[0, 1, 2].map((i) => (
-              <GameRowSkeleton key={i} />
-            ))}
+      <div className="forecast-split">
+        <section className="dash-section">
+          <div className="dash-section-head">
+            <h2>Games</h2>
+            <Link to="/upcoming" className="dash-section-link">
+              View all games →
+            </Link>
           </div>
-        ) : upcoming.length === 0 ? (
-          <EmptyState
-            title="No games listed"
-            body="The schedule feed returned no matchups. Check back for the next slate."
-          />
-        ) : (
-          <div className="dash-game-list">
-            {upcoming.slice(0, 6).map((g) => (
-              <GameRow key={g.id} g={g} theme={theme} />
-            ))}
-          </div>
-        )}
-      </section>
+          {usesBackup ? (
+            <ScoreboardFallback hasForecasts={!!forecast} retry={schedule.status === "unavailable" ? schedule.retry : undefined} />
+          ) : schedule.status === "loading" ? (
+            <div className="dash-game-list">
+              {[0, 1, 2].map((i) => (
+                <GameRowSkeleton key={i} />
+              ))}
+            </div>
+          ) : upcoming.length === 0 ? (
+            <EmptyState
+              title="No games listed"
+              body="The schedule feed returned no matchups. Check back for the next slate."
+            />
+          ) : (
+            <div className="dash-game-list">
+              {upcoming.slice(0, 6).map((g) => (
+                <GameRow key={g.id} g={g} theme={theme} />
+              ))}
+            </div>
+          )}
+        </section>
+        {forecast && <Projections game={forecast} failed={slate.failed} view="preview" />}
+      </div>
 
       {/* ─── Best Bets — the main event ───────────────────────── */}
       <section className="dash-section">
@@ -103,7 +109,12 @@ export function DashboardPage() {
           </Link>
         </div>
         {props.status === "unavailable" ? (
-          <FeedFailure label="player props" retry={props.retry} />
+          forecast ? (
+            <div className="nba-note" role="status">
+              <span>Current prop lines are unavailable. You can still browse <Link to="/projections">player projections</Link>.</span>
+              <button className="dash-refresh" type="button" onClick={props.retry}>Retry lines</button>
+            </div>
+          ) : <FeedFailure label="player props" retry={props.retry} />
         ) : props.status === "loading" ? (
           <>
             {props.delayed ? <p role="status" className="dash-hero-sub">Checking projections against available lines…</p> : (

@@ -2,6 +2,7 @@ import {
   applyFactorCorrection,
   deriveFactorCorrections,
   getFactorCorrections,
+  reconcilePlayerPropPredictions,
   _resetFactorCorrectionsCache,
   ReconciledPropRow,
 } from "../../src/services/analytics/playerPropCalibration";
@@ -293,5 +294,72 @@ describe("applyFactorCorrection", () => {
     const result = applyFactorCorrection("Heating up", 2, undefined);
     expect(result.delta).toBe(2);
     expect(result.scale).toBe(1);
+  });
+});
+
+describe("live correction reuse between batches", () => {
+  const hour = 3_600_000;
+  const now = Date.parse("2026-12-22T18:00Z");
+  beforeEach(() => {
+    jest.useFakeTimers({ now });
+    _resetFactorCorrectionsCache();
+  });
+  afterEach(() => {
+    _resetFactorCorrectionsCache();
+    jest.useRealTimers();
+  });
+
+  function database() {
+    const training = jest.fn().mockResolvedValue([]);
+    const pending = jest.fn().mockResolvedValue([]);
+    const update = jest.fn().mockResolvedValue({ id: "p" });
+    const db = {
+      playerPropPrediction: {
+        findMany: (args: { where: { reconciledAt: unknown } }) =>
+          args.where.reconciledAt === null ? pending() : training(),
+        update,
+      },
+      $queryRaw: async () => [],
+      game: { findUnique: async () => ({ date: new Date(now - 8 * hour), homeScore: 101, awayScore: 99 }) },
+      playerGameLog: { findMany: async () => [{ playerId: "a", minutes: 34, points: 20 }] },
+    } as unknown as Parameters<typeof getFactorCorrections>[0];
+    return { db, training, pending, update };
+  }
+  const pick = { id: "p", playerId: "a", gameId: "g", stat: "points", bookLine: null };
+
+  it("reuses the live result through staggered tips and no-op runs, expiring at six hours", async () => {
+    const { db, training } = database();
+    const first = await getFactorCorrections(db);
+    jest.setSystemTime(now + 6 * hour - 1);
+    await reconcilePlayerPropPredictions(db);
+    expect(await getFactorCorrections(db)).toBe(first);
+    expect(training).toHaveBeenCalledTimes(1);
+    jest.setSystemTime(now + 6 * hour);
+    expect(await getFactorCorrections(db)).not.toBe(first);
+    expect(training).toHaveBeenCalledTimes(2);
+  });
+
+  it("invalidates after a committed grade even when the next write fails", async () => {
+    const { db, pending, update, training } = database();
+    const first = await getFactorCorrections(db);
+    pending.mockResolvedValue([pick, { ...pick, id: "p2", playerId: "b" }]);
+    update.mockResolvedValueOnce({ id: "p" }).mockRejectedValueOnce(new Error("interrupted"));
+    await expect(reconcilePlayerPropPredictions(db)).rejects.toThrow("interrupted");
+    expect(await getFactorCorrections(db)).not.toBe(first);
+    expect(training).toHaveBeenCalledTimes(2);
+  });
+
+  it("prevents a pending pre-grade query from replacing the post-grade cache", async () => {
+    const { db, pending, training } = database();
+    let release!: () => void;
+    training.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve([]); }));
+    const before = getFactorCorrections(db);
+    pending.mockResolvedValue([{ ...pick, playerId: "b" }]);
+    expect(await reconcilePlayerPropPredictions(db)).toMatchObject({ reconciled: 1 });
+    const current = await getFactorCorrections(db);
+    release();
+    expect(await before).not.toBe(current);
+    expect(await getFactorCorrections(db)).toBe(current);
+    expect(training).toHaveBeenCalledTimes(2);
   });
 });

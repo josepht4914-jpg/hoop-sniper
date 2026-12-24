@@ -1,28 +1,6 @@
-// Background scheduler that keeps the expert_picks table fresh for
-// every upcoming NBA game. Runs on a periodic tick from the backend
-// process — no separate worker / cron / external infra required.
-//
-// Design goals:
-//   1. New games entering the schedule (e.g. NBA.com just published
-//      tomorrow's slate) get refreshed within one tick window — no
-//      manual trigger needed.
-//   2. Already-refreshed games don't get hammered. We track when each
-//      game was last refreshed and skip if it's still fresh.
-//   3. Per-tick concurrency is 1 (refreshes are sequential per game)
-//      to avoid spawning many simultaneous Claude CLI subprocesses.
-//   4. Failures on one game don't block the rest of the slate.
-//
-// Cadence:
-//   - Initial refresh: kicks off ~10s after process start, gives the
-//     server a moment to settle and pages a chance to render before
-//     the heavier subprocess work begins.
-//   - Steady-state tick: every 20 min. Each tick scans upcoming games
-//     and refreshes any that are stale (last refresh > 75 min ago) OR
-//     never refreshed. 75 min staleness pairs with the 20 min cadence
-//     so most games get refreshed every ~3-4 ticks rather than every
-//     tick (saves Claude CLI time for new-content discovery rather
-//     than re-extracting unchanged Reddit comments).
-
+// The backend schedules one sequential consensus pass alongside each
+// slate batch. Keeping this timer-free lets the database sleep between
+// refresh windows. Admin triggers share the same in-flight guard.
 import type { PrismaClient } from "@prisma/client";
 import {
   checkStaleSources,
@@ -31,23 +9,8 @@ import {
 } from "./expertConsensus";
 import { reconcileExpertPicks } from "./expertSourceAccuracy";
 
-// How often a tick fires. Each tick refreshes EVERY upcoming game — we
-// don't skip recently-refreshed ones because articles get edited and
-// new picks publish throughout the day. 20 min is the sweet spot:
-// short enough that newly-published consensus gets surfaced before
-// tip-off, long enough that we're not flooding the source sites or
-// burning the Pro Max budget faster than necessary.
-const TICK_INTERVAL_MS = 20 * 60 * 1000;
-
-// Do not collect new picks after tip, even while scores remain null.
 const UPCOMING_LOOKAHEAD_MS = 30 * 3600 * 1000;
-
-// Wait before the FIRST tick fires after process start. Nonzero so a
-// dev restart doesn't immediately spin up a heavy CLI subprocess on
-// every code change.
-const STARTUP_DELAY_MS = 10 * 1000;
-
-let timer: NodeJS.Timeout | null = null;
+let cleaned = false;
 let inFlightTick = false;
 
 export interface RefreshTickResult {
@@ -57,7 +20,7 @@ export interface RefreshTickResult {
   errors: string[];
 }
 
-// Single tick: find upcoming games, refresh whichever are stale.
+// Refresh the upcoming slate while each game is still pre-tip.
 // Sequential to keep CLI subprocess count low. Returns a summary so
 // callers (admin panel, tests) can introspect.
 export async function runRefreshTick(prisma: PrismaClient): Promise<RefreshTickResult> {
@@ -76,6 +39,14 @@ export async function runRefreshTick(prisma: PrismaClient): Promise<RefreshTickR
   }
   inFlightTick = true;
   try {
+    if (!cleaned) {
+      try {
+        await cleanupUnmatchedExpertPickDuplicates(prisma);
+        cleaned = true;
+      } catch (e) {
+        result.errors.push(`cleanup: ${(e as Error).message}`);
+      }
+    }
     const now = Date.now();
     const upcoming = await prisma.game.findMany({
       where: {
@@ -87,6 +58,7 @@ export async function runRefreshTick(prisma: PrismaClient): Promise<RefreshTickR
         awayScore: null,
       },
       select: { id: true, date: true },
+      take: 30,
       orderBy: { date: "asc" },
     });
     result.scanned = upcoming.length;
@@ -97,6 +69,7 @@ export async function runRefreshTick(prisma: PrismaClient): Promise<RefreshTickR
     // This means newly-published articles get surfaced within one tick
     // window of going live.
     for (const g of upcoming) {
+      if (+g.date <= Date.now()) { result.skipped++; continue; }
       try {
         const r = await fetchExpertConsensus(prisma, g.id);
         if (r.errors.length > 0) {
@@ -134,7 +107,7 @@ export async function runRefreshTick(prisma: PrismaClient): Promise<RefreshTickR
     // on container restart and existing summaries only show what fired
     // recently, not what went missing. The DB-backed check is
     // persistent and surfaces the absence directly. Cheap: one
-    // groupBy query, runs once per 20-min tick.
+    // groupBy query, runs once per batch.
     try {
       await checkStaleSources(prisma);
     } catch (e) {
@@ -143,59 +116,8 @@ export async function runRefreshTick(prisma: PrismaClient): Promise<RefreshTickR
       // eslint-disable-next-line no-console
       console.warn("[expertConsensus] stale-source check failed:", (e as Error).message);
     }
-    // We no longer track skipped because every game gets refreshed.
-    void now;
   } finally {
     inFlightTick = false;
   }
   return result;
-}
-
-// Start the periodic scheduler. Idempotent — safe to call once at
-// process startup. Returns a stop fn for tests / clean shutdown.
-export function startExpertConsensusScheduler(prisma: PrismaClient): () => void {
-  if (timer) return () => {}; // already running
-  // eslint-disable-next-line no-console
-  console.log(
-    `[expertConsensus] scheduler started · first tick in ${(STARTUP_DELAY_MS / 1000).toFixed(0)}s · cadence ${(TICK_INTERVAL_MS / 60000).toFixed(0)} min`,
-  );
-  // First tick after a small startup delay so we don't pay the
-  // CLI-spinup cost on every dev hot-reload.
-  const initial = setTimeout(() => {
-    // Heal duplicate unmatched-pick rows left by the pre-fix upsert
-    // (NULL playerId never matched the unique key, so every tick
-    // re-inserted them). Idempotent, so once-per-start is fine —
-    // fire-and-forget so a slow delete can't delay the first tick.
-    cleanupUnmatchedExpertPickDuplicates(prisma)
-      .then((removed) => {
-        if (removed > 0) {
-          // eslint-disable-next-line no-console
-          console.log(
-            `[expertConsensus] removed ${removed} duplicate unmatched expert_picks rows`,
-          );
-        }
-      })
-      .catch((e) => {
-        // eslint-disable-next-line no-console
-        console.warn(
-          "[expertConsensus] duplicate cleanup failed:",
-          (e as Error).message,
-        );
-      });
-    runRefreshTick(prisma).catch((e) => {
-      // eslint-disable-next-line no-console
-      console.warn("[expertConsensus] initial tick failed:", (e as Error).message);
-    });
-    timer = setInterval(() => {
-      runRefreshTick(prisma).catch((e) => {
-        // eslint-disable-next-line no-console
-        console.warn("[expertConsensus] tick failed:", (e as Error).message);
-      });
-    }, TICK_INTERVAL_MS);
-  }, STARTUP_DELAY_MS);
-  return () => {
-    clearTimeout(initial);
-    if (timer) clearInterval(timer);
-    timer = null;
-  };
 }

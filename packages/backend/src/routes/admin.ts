@@ -9,6 +9,7 @@ import {
   getSourceHealthSummary,
 } from "../services/consensus/expertConsensus";
 import { isMissingTableError } from "../services/util/schemaErrors";
+import { clearGameCaches } from "./games";
 import { writeSnapshot } from "../services/bestBets/bestBetsSnapshot";
 
 type StatKind = "points" | "rebounds" | "assists" | "threes" | "pra";
@@ -586,6 +587,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     const out = await writeSnapshot(prisma, "admin-recompute", {
       logger: app.log,
     });
+    clearGameCaches();
     return {
       data: {
         slateDate: out.slateDate,

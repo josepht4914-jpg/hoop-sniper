@@ -56,6 +56,7 @@ export function UpcomingGamesPage() {
             </p>
           )}
         </div>
+        <Link className="lfg-btn" to="/projections">Player projections →</Link>
       </header>
 
       {(feed.status === "unavailable" || (feed.status === "loading" && feed.delayed)) && (

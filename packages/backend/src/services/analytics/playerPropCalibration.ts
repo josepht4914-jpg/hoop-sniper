@@ -365,7 +365,7 @@ export async function reconcilePlayerPropPredictions(
     select: { id: true, gameId: true, playerId: true, stat: true, bookLine: true },
   });
   // Let Postgres compare timestamps before transferring a fortnight
-  // of graded props and their logs to the worker on every hourly tick.
+  // of graded props and their logs to the worker on every scheduled batch.
   // Missing logs still use the original DNP / pending handling below.
   const recentlyReconciled = await prisma.$queryRaw<Array<{
     id: string; gameId: string; playerId: string; stat: string;
@@ -399,6 +399,13 @@ export async function reconcilePlayerPropPredictions(
     ...recentlyReconciled,
   ];
   let reconciled = 0;
+  // Writes are independent. A later failure must not leave the previous
+  // factors cached for hours after an earlier row was already committed.
+  const graded = () => {
+    correctionCache.delete(prisma);
+    pendingTraining.delete(prisma);
+    reconciled++;
+  };
   let stillPending = 0;
   let skipped = 0;
   // Group by gameId so we read each game's logs once.
@@ -494,7 +501,7 @@ export async function reconcilePlayerPropPredictions(
           select: { id: true },
           data: { dnp: true, actualValue: 0, hitOver: null, reconciledAt: new Date() },
         });
-        reconciled++;
+        graded();
         continue;
       }
       const actual = actualForStat(row.stat as StatKind, log);
@@ -521,10 +528,9 @@ export async function reconcilePlayerPropPredictions(
         select: { id: true },
         data: { actualValue: actual, dnp: false, hitOver, reconciledAt: new Date() },
       });
-      reconciled++;
+      graded();
     }
   }
-  if (reconciled) invalidateCorrections();
   return { reconciled, pending: stillPending, skipped };
 }
 
@@ -1215,18 +1221,13 @@ export function resolveCorrection(
   return statScoped ?? null;
 }
 
-// Module-scope cache. Calibration data only changes when the
-// reconciliation cron runs (hourly) — refetching on every projection
-// would mean a DB query per (player, stat) on every analyze call.
-// Invalidate on reconciliation. A short TTL also picks up changes
-// written by another process. Coalesce concurrent prewarm workers.
+// Reuse one 60-day training read across staggered pregame checks. Local
+// grades invalidate the cache immediately. Six hours bounds the delay for
+// updates from another process and rolling-window changes. Historical
+// cutoffs always compute independently and cannot populate this cache.
 let correctionCache = new WeakMap<PrismaClient, { corrections: FactorCorrections; fetchedAt: number }>();
 let pendingTraining = new WeakMap<PrismaClient, Promise<FactorCorrections>>();
-const CORRECTIONS_TTL_MS = 10 * 60 * 1000;
-function invalidateCorrections(): void {
-  correctionCache = new WeakMap();
-  pendingTraining = new WeakMap();
-}
+const CORRECTIONS_TTL_MS = 6 * 60 * 60 * 1000;
 
 // DISPLAY-ONLY reset cutoff. Used by getPlayerPropAccuracySummary so
 // the displayed W/L counter reflects only post-overhaul predictions.
@@ -1337,7 +1338,8 @@ async function trainCorrections(prisma: PrismaClient, cutoff: number): Promise<F
 // Test helper — exposed so jest can clear cache between tests.
 // Not part of the public API.
 export function _resetFactorCorrectionsCache(): void {
-  invalidateCorrections();
+  correctionCache = new WeakMap();
+  pendingTraining = new WeakMap();
 }
 
 // Apply a correction to a single factor delta. If no correction
