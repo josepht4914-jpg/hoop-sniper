@@ -1,0 +1,70 @@
+.accuracy {
+  max-width: 66rem;
+  margin: 0 auto;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+}
+.accuracy header, .acc-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+}
+.accuracy .lfg-page-title { background: none; color: inherit; -webkit-text-fill-color: currentColor; }
+.acc-filter .lfg-select { width: auto; min-width: 10rem; }
+.accuracy a { color: var(--app-accent); font-weight: 600; text-underline-offset: .18em; }
+[data-theme="light"] .accuracy a { color: #95370f; }
+.accuracy p { margin: .6rem 0 1.4rem; color: var(--text-secondary); }
+.accuracy small, .acc-filter { font-size: .875rem; color: var(--text-secondary); }
+.accuracy small { display: block; }
+.acc-markets {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  margin: .9rem 0;
+  border-block: 1px solid var(--surface-border);
+}
+.acc-markets button {
+  appearance: none;
+  display: grid;
+  background: transparent;
+  gap: .15rem;
+  font: inherit;
+  text-align: left;
+  border: 0;
+  color: inherit;
+  border-bottom: .2rem solid transparent;
+  padding: 1rem;
+  cursor: pointer;
+}
+.acc-markets button:hover, .acc-markets button[aria-pressed="true"] { background: var(--surface-alt); }
+.acc-markets button[aria-pressed="true"] { border-color: var(--app-accent); }
+.acc-markets strong { font-size: 2rem; line-height: 1.35; }
+.acc-lines h2 { margin: 0; font-size: 1.25rem; }
+.acc-lines > p { margin: .2rem 0 .75rem; font-size: .9rem; }
+.acc-lines article {
+  display: grid;
+  grid-template-columns: 1fr 1.2fr .9fr auto;
+  align-items: center;
+  border-top: 1px solid var(--surface-border);
+  gap: .75rem;
+  padding-block: .9rem;
+  overflow-wrap: anywhere;
+}
+.acc-lines [data-result="Won"] { color: var(--success); }
+.acc-lines [data-result="Lost"] { color: var(--danger); }
+@media (max-width: 760px) {
+  .acc-markets { grid-template-columns: 1fr; }
+  .acc-markets button {
+    grid-template-columns: 1fr auto;
+    padding: .75rem;
+    gap: .2rem .55rem;
+    border: 0;
+    border-inline-start: .2rem solid transparent;
+  }
+  .acc-markets button + button { box-shadow: inset 0 1px var(--surface-border); }
+  .acc-markets button strong, .acc-markets button > small { text-align: right; }
+  .acc-markets button strong { font-size: 1.45rem; }
+  .acc-lines article { grid-template-columns: 1fr 1fr; }
+}

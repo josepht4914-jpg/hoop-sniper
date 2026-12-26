@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { BrowserRouter, Routes, Route, NavLink, useLocation } from "react-router-dom";
 import { Analytics } from "@vercel/analytics/react";
 import { SpeedInsights } from "@vercel/speed-insights/react";
@@ -27,6 +27,9 @@ const PlayerPage = lazy(() =>
 );
 const MatchupExplorer = lazy(() =>
   import("./pages/MatchupExplorer").then((m) => ({ default: m.MatchupExplorer })),
+);
+const AccuracyPage = lazy(() =>
+  import("./pages/AccuracyPage").then((m) => ({ default: m.AccuracyPage })),
 );
 const AdminPage = lazy(() =>
   import("./pages/AdminPage").then((m) => ({ default: m.AdminPage })),
@@ -79,6 +82,7 @@ const NAV_LINKS: NavLinkSpec[] = [
   { to: "/matchups", label: "Matchups" },
   { to: "/elo", label: "Team Elo" },
   { to: "/best-bets", label: "Best Bets" },
+  { to: "/accuracy", label: "Accuracy" },
   { to: "/admin", label: "Admin", adminOnly: true },
   { to: "/feedback", label: "Feedback", adminOnly: true },
 ];
@@ -106,6 +110,18 @@ function PrimaryNav() {
   const [open, setOpen] = useState(false);
   const location = useLocation();
   const isAdmin = useIsAdmin();
+  const menu = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setOpen(false);
+        menu.current?.focus();
+      }
+    };
+    document.addEventListener("keydown", close);
+    return () => document.removeEventListener("keydown", close);
+  }, [open]);
   useEffect(() => {
     setOpen(false);
   }, [location.pathname]);
@@ -114,13 +130,14 @@ function PrimaryNav() {
   // the visible nav surface.
   const visibleLinks = NAV_LINKS.filter((l) => !l.adminOnly || isAdmin);
   return (
-    <nav className="lfg-nav" aria-label="Primary">
-      <NavLink to="/dashboard" className="lfg-nav-brand" aria-label="Hoop Sniper home">
+    <nav className={"lfg-nav" + (isAdmin ? " with-operator" : "")} aria-label="Primary">
+      <NavLink to="/" className="lfg-nav-brand" aria-label="Hoop Sniper home">
         <Logo size={26} />
         <span>Hoop Sniper</span>
       </NavLink>
       <button
         type="button"
+        ref={menu}
         className="lfg-nav-toggle"
         aria-expanded={open}
         aria-controls="lfg-nav-links"
@@ -135,6 +152,7 @@ function PrimaryNav() {
             key={l.to}
             to={l.to}
             end={l.end}
+            onClick={() => setOpen(false)}
             className={({ isActive }) => `lfg-nav-link${isActive ? " is-active" : ""}`}
           >
             {l.label}
@@ -183,6 +201,7 @@ function AppShell() {
               <Route path="/nba/players/:id" element={<NbaPlayerPage />} />
               <Route path="/nba/rosters/:id" element={<NbaRosterPage />} />
               <Route path="/matchups" element={<MatchupExplorer />} />
+              <Route path="/accuracy" element={<AccuracyPage />} />
               <Route path="/admin" element={<AdminPage />} />
               <Route path="/feedback" element={<FeedbackInboxPage />} />
               <Route

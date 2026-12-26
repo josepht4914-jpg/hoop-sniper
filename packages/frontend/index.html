@@ -9,7 +9,8 @@
       (() => {
         if (typeof AbortSignal === "undefined" || !AbortSignal.timeout) return;
         const page = location.pathname;
-        const path = page === "/players" ? "/scores/data?feed=directory" :
+        const path = page === "/accuracy" ? "/api/accuracy" :
+          page === "/players" ? "/scores/data?feed=directory" :
           ["/", "/projections", "/dashboard"].includes(page) ? "/api/slate" : null;
         if (path) window.hoopFirstFeed = {
           path, started: Date.now(),
