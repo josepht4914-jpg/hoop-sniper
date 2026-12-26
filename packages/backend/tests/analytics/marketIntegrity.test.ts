@@ -818,3 +818,23 @@ it("does not create a home bet at zero edge or assign an away favorite at zero m
     favorite: "Even", ats: { pickTeam: "NYK", pickLine: 5, edgePoints: 5, result: "won" },
   });
 });
+
+it("keeps old prices visible but ungraded after a model refresh and uses a matching published snapshot", async () => {
+  const later = new Date(+past - 30 * 60_000);
+  const refreshed = { predictedAt: later, calibratedHomeMargin: 12 };
+  expect(await resultRow(refreshed)).toMatchObject({
+    unpairedSpread: { line: -5, book: "Real book" }, spread: { ats: null }, total: null,
+  });
+  const projection = {
+    impliedMargin: 3, impliedTotal: 220, homeWinProb: 0.55,
+    markets: { observedAt: later.toISOString(), homeSpread: -4, spreadBook: "Second book" },
+  };
+  const score = { ...final, matchupAnalyses: [{ generatedAt: later, modelProjection: projection }] };
+  expect(await resultRow(refreshed, score)).toMatchObject({
+    unpairedSpread: null, spread: { ats: { pickTeam: "NYK", pickLine: 4, book: "Second book", result: "won" } },
+  });
+  projection.markets.observedAt = past.toISOString();
+  expect((await resultRow(refreshed, score)).spread.ats).toBeNull();
+  const stale = { ...forecast, predictedAt: now };
+  expect((await computeBestBets(marketDb([stale]).db, now)).gameBets).toEqual([]);
+});

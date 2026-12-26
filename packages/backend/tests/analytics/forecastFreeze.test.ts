@@ -110,6 +110,6 @@ it("excludes post-tip predictions and book prices from the best-bets list", asyn
   const result = await computeBestBets(client);
   expect(result.gameBets).toHaveLength(1);
   expect(findMany.mock.calls[0][0].include.matchupAnalyses.select).toEqual({
-    generatedAt: true, playerProjections: true,
+    generatedAt: true, playerProjections: true, modelProjection: true,
   });
 });

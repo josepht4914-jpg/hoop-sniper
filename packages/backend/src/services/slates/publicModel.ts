@@ -30,7 +30,10 @@ const leagueUrl = "https://site.web.api.espn.com/apis/common/v3/sports/basketbal
 // Share the league feed across a slate and cache *parsed* finals (each
 // ESPN summary also includes a large, unused play-by-play). Failures retry
 // on the next refresh. Bound the cache even if the server runs all season.
-function cached<T>(ttl: number, load: (key: string, read: (url: string) => Promise<Row>) => Promise<T>) {
+function cached<T>(
+  ttl: number, load: (key: string, read: (url: string) => Promise<Row>) => Promise<T>,
+  cacheable?: (value: T) => boolean,
+) {
   type Entry = { expires: number; promise: Promise<T> };
   const stores = new WeakMap<typeof fetch, Map<string, Entry>>();
   return (key: string, request: typeof fetch): Promise<T> => {
@@ -45,7 +48,8 @@ function cached<T>(ttl: number, load: (key: string, read: (url: string) => Promi
       return row(await res.json());
     });
     store.set(key, { expires: Date.now() + ttl, promise });
-    promise.catch(() => { if (store.get(key)?.promise === promise) store.delete(key); });
+    const evict = () => { if (store.get(key)?.promise === promise) store.delete(key); };
+    promise.then(value => { if (cacheable && !cacheable(value)) evict(); }, evict);
     return promise;
   };
 }
@@ -54,18 +58,42 @@ function cached<T>(ttl: number, load: (key: string, read: (url: string) => Promi
 // team response leaves matchup factors absent and usable player data intact.
 const teamTotals = cached(30 * 60_000, async (_, read) => parseTeamTotals(await read(teamUrl)));
 const excluded = /^(out|doubtful|suspended|inactive|ofs|ir|out for season)$/i;
+// Require opposing team-specific prices instead of inferring which
+// team gives points from a single top-level number.
+function parseSpread(data: Row) {
+  const observed = Date.now();
+  const line = (v: unknown) => {
+    const value = text(row(row(v).close).line);
+    return /^(?:[+-]\d{1,2}(?:\.[05])?|0(?:\.0)?)$/.test(value) ? Number(value) : NaN;
+  };
+  for (const pick of rows(data.pickcenter)) {
+    const book = text(row(pick.provider).name), sides = row(pick.pointSpread);
+    const homeLine = line(sides.home), awayLine = line(sides.away);
+    if (book && Number.isFinite(homeLine) && homeLine === -awayLine) {
+      return { book, homeLine, observed };
+    }
+  }
+}
+
 const preview = cached(60_000, async (id, read) => {
   const data = await read(summaryUrl(id));
   const header = row(data.header);
   const comp = rows(header.competitions)[0];
-  requireFeed(header.id === id && comp?.id === id && row(row(comp.status).type).name === "STATUS_SCHEDULED");
-  const side = (where: string) => {
+  const status = row(row(comp?.status).type);
+  requireFeed(header.id === id && comp?.id === id && status.name === "STATUS_SCHEDULED" &&
+    status.completed !== true && (!status.state || status.state === "pre"));
+  const club = (where: string) => {
     const team = row(rows(comp.competitors).find(c => c.homeAway === where)?.team);
-    const teamId = text(team.id);
-    const code = text(team.abbreviation);
+    const teamId = text(team.id), code = text(team.abbreviation);
+    requireFeed(isId(teamId) && code);
+    return { teamId, code };
+  };
+  const home = club("home"), away = club("away");
+  requireFeed(home.teamId !== away.teamId && home.code !== away.code);
+  const side = ({ teamId, code }: ReturnType<typeof club>) => {
     const injuries = rows(data.injuries).find(t => row(t.team).id === teamId)?.injuries;
     // A missing team must not look like a clean injury report.
-    requireFeed(isId(teamId) && code && Array.isArray(injuries));
+    requireFeed(Array.isArray(injuries));
     const flags = rows(injuries).map(injury => {
       const person = row(injury.athlete);
       const id = text(person.id);
@@ -80,18 +108,38 @@ const preview = cached(60_000, async (id, read) => {
       .map(e => ({ id: text(e.id), date: Date.parse(text(e.gameDate)) }));
     return { teamId, code, flags, games };
   };
+  // A valid market does not imply complete injury reports. Let the
+  // projection worker retry partial reports immediately without losing
+  // the independently verified quote from this observation.
+  let sides: ReturnType<typeof side>[] | undefined;
+  try { sides = [side(home), side(away)]; } catch { /* retry next preview */ }
   const season = row(header.season);
-  return { neutral: comp.neutralSite, tip: Date.parse(text(comp.date)), year: season.year, type: season.type, sides: [side("home"), side("away")] };
-});
+  return { neutral: comp.neutralSite, tip: Date.parse(text(comp.date)), year: season.year,
+    type: season.type, home, away, sides, quote: parseSpread(data) };
+}, data => !!data.sides);
+
+// A shared scheduled preview can supply both availability and a spread.
+// Never re-label a cached quote with a later observation time.
+export async function publicSpread(
+  game: Pick<PublicGame, "id" | "tip" | "home" | "away">, request = fetch,
+) {
+  const tip = Date.parse(game.tip);
+  if (!isId(game.id) || !(tip > Date.now())) return;
+  const match = await preview(game.id, request);
+  if (match.tip !== tip || Date.now() >= tip || match.home.code !== game.home ||
+      match.away.code !== game.away || ![2, 3].includes(Number(match.type))) return;
+  return match.quote;
+}
 
 async function pregame(game: PublicGame, opts: Options) {
   const tip = Date.parse(game.tip);
   requireFeed(isId(game.id) && tip > +(opts.now ?? new Date()) && game.homeId !== game.awayId);
   const data = await preview(game.id, opts.fetchImpl ?? fetch);
+  requireFeed(data.sides);
   const [home, away] = data.sides;
   requireFeed(data.tip === tip && home.teamId === game.homeId && away.teamId === game.awayId &&
     home.code === game.home && away.code === game.away);
-  return data;
+  return { ...data, sides: data.sides };
 }
 
 export async function getGameAvailability(game: PublicGame, opts: Options = {}) {

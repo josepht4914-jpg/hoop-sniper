@@ -1,3 +1,4 @@
+import type { AccuracyLedger } from "../services/analytics/accuracy";
 import { hasDecidedScore } from "../services/analytics/scoreEligibility";
 import { FastifyInstance } from "fastify";
 import { analysisFields } from "../services/scheduledMatchups";
@@ -27,7 +28,7 @@ const LINES_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
 const upcomingCache = new Map<string, { expiresAt: number; payload: unknown }>();
 const pendingSlates = new Map<string, Promise<unknown>>();
 const matchupCache = new Map<string, { expiresAt: number; payload: unknown }>();
-let bestBoard: { day: string; expiresAt: number; payload: unknown } | undefined;
+let bestBoard: { day: string; expiresAt: number; payload: Awaited<ReturnType<typeof getOrComputeSnapshot>>["result"] & { _cached: boolean } } | undefined;
 let generation = 0;
 export function clearGameCaches() {
   generation++;
@@ -48,7 +49,9 @@ function hasTipped(game: GameClock): boolean {
 
 const noForecast = "No pregame projection was recorded for this matchup.";
 
-export async function gamesRoutes(app: FastifyInstance): Promise<void> {
+export async function gamesRoutes(
+  app: FastifyInstance, { accuracy }: { accuracy?: Pick<AccuracyLedger, "recordSpreads"> } = {},
+): Promise<void> {
   // GET /api/games/upcoming — today's slate: every game on the current US
   // Central calendar date, whether already played, live, or upcoming. Shows
   // the score when finished so users can glance at the day's results +
@@ -453,6 +456,7 @@ export async function gamesRoutes(app: FastifyInstance): Promise<void> {
     const day = slateDateCT();
     if (bestBoard?.day === day && bestBoard.expiresAt > Date.now()) {
       reply.header("Cache-Control", "public, max-age=30");
+      void accuracy?.recordSpreads(bestBoard.payload.gameBets);
       return bestBoard.payload;
     }
     const version = generation;
@@ -479,6 +483,7 @@ export async function gamesRoutes(app: FastifyInstance): Promise<void> {
       const expiresAt = Math.min(now + 30 * 60_000, ...tips);
       bestBoard = { day, expiresAt, payload: { ...payload, _cached: true } };
     }
+    void accuracy?.recordSpreads(payload.gameBets);
     return payload;
   });
 

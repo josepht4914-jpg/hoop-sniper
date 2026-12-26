@@ -12,6 +12,7 @@ dotenv.config({ override: true });
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { clearGameCaches } from "./routes/games";
+import { AccuracyLedger } from "./services/analytics/accuracy";
 import { SeasonRatings } from "./services/analytics/seasonElo";
 import { SlateService } from "./services/slates/slateService";
 import { readModelBatch } from "./services/slates/slateInputs";
@@ -63,8 +64,12 @@ async function main() {
     file: join(dataDir, "season-elo-v1.json"),
     warn: message => console.warn("[ratings]", message),
   });
-  const server = buildServer(database, slates, ratings);
-  await Promise.all([slates.restore(), ratings.restore()]);
+  const accuracy = new AccuracyLedger({
+    file: join(dataDir, "accuracy-v1.json"),
+    warn: message => console.warn("[accuracy]", message),
+  });
+  const server = buildServer(database, slates, ratings, accuracy);
+  await Promise.all([slates.restore(), ratings.restore(), accuracy.restore()]);
 
   try {
     await server.listen({ port: PORT, host: HOST });
@@ -73,7 +78,11 @@ async function main() {
     // Independent public feed stays available when an operator pauses
     // ingestion or Neon is offline. The minute timer normally does no I/O.
     const updating = process.env.PUBLIC_SLATE_ENABLED !== "false";
-    const refreshPublicData = () => { void slates.tick(); void ratings.tick(); };
+    const refreshPublicData = () => {
+      void slates.tick();
+      void ratings.tick().then(() => accuracy.observe(ratings))
+        .catch(() => server.log.warn("Could not update public forecast history"));
+    };
     if (updating) refreshPublicData();
     const timer = updating ? setInterval(refreshPublicData, 60_000) : undefined;
     const scheduler = process.env.SCHEDULER_ENABLED === "false" ? undefined :
