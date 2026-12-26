@@ -1,4 +1,4 @@
-import { ForecastPicker } from "../components/SeasonRatings";
+import { ForecastPicker, useSeasonRatings } from "../components/SeasonRatings";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { Projections } from "../components/Projections";
@@ -54,18 +54,29 @@ function LineExample() {
 
 function TodaysGames({ forecasts }: { forecasts: Forecast[] }) {
   const { board, failed, retry } = useScoreboard(0);
+  const { value: ratings } = useSeasonRatings();
   // An empty Eastern day can still have a full set of previews for
   // tomorrow. Reuse their schedule without polling a second scoreboard.
   const tomorrow = board && !board.games.length ? scoreboardDay(board.checked, 1) : undefined;
   const previews = tomorrow ? forecasts.filter(g => g.phase !== "locked" && scoreboardDay(new Date(g.tip)) === tomorrow)
     .map(g => ({
-      id: g.id, home: g.home, away: g.away, tip: new Date(g.tip), homeScore: null, awayScore: null,
+      id: g.id, home: g.home, away: g.away, tip: new Date(g.tip), homeScore: null, awayScore: null, scheduled: true,
       status: new Date(g.tip).toLocaleTimeString("en-US", {
         hour: "numeric", minute: "2-digit", timeZone: "America/New_York",
       }) + " ET",
     })) : [];
   const showingTomorrow = previews.length > 0;
   const games = showingTomorrow ? previews : board?.games ?? [];
+  const now = Date.now();
+  // Require the same scheduled fixture, both sides and tip. A delayed feed
+  // must not put pregame odds beside a live game or an unrelated result.
+  const fixtures = games.map(game => {
+    const forecast = game.scheduled && +game.tip > now && ratings && !ratings.stale
+      ? ratings.forecasts.find(f => f.id === game.id && f.home === game.home &&
+          f.away === game.away && Date.parse(f.tip) === +game.tip)
+      : undefined;
+    return { game, home: forecast ? Math.round(forecast.homeWin * 100) : null };
+  });
   const date = showingTomorrow ? previews[0].tip : board?.checked;
   return (
     <section className="lp-fixtures" aria-labelledby="scores-title">
@@ -82,15 +93,25 @@ function TodaysGames({ forecasts }: { forecasts: Forecast[] }) {
       ) : (
         <>
           {showingTomorrow && <p>No NBA games today. Here’s tomorrow’s preview.</p>}
-          {games.map(game => (
-            <Link key={game.id} className="lp-game" to={"/nba/games/" + game.id}>
-              <span className="lp-team"><span aria-hidden="true"><TeamLogo abbr={game.away} size={30} /></span>{game.away}</span>
-              <strong>{game.awayScore}</strong>
-              <span className="lp-status">{game.status}</span>
-              <strong>{game.homeScore}</strong>
-              <span className="lp-team">{game.home}<span aria-hidden="true"><TeamLogo abbr={game.home} size={30} /></span></span>
-            </Link>
+          <div className="lp-columns">
+            <span>Away</span>
+            <span>Tip / score</span>
+            <span>Home</span>
+          </div>
+          {fixtures.map(({ game, home }) => (
+              <Link key={game.id} className="lp-game" to={"/nba/games/" + game.id}>
+                <span className="lp-team"><span aria-hidden="true"><TeamLogo abbr={game.away} size={30} /></span>{game.away}</span>
+                {home === null ? <strong>{game.awayScore}</strong> :
+                  <span className="lp-odds" aria-label={game.away + " Elo win chance " + (100 - home) + "%"}>{100 - home}%</span>}
+                <span className="lp-status">{game.status}</span>
+                {home === null ? <strong>{game.homeScore}</strong> :
+                  <span className="lp-odds" aria-label={game.home + " Elo win chance " + home + "%"}>{home}%</span>}
+                <span className="lp-team">{game.home}<span aria-hidden="true"><TeamLogo abbr={game.home} size={30} /></span></span>
+              </Link>
           ))}
+          {fixtures.some(f => f.home !== null) && (
+            <p className="lp-key">Percentages show <Link to="/elo">pregame Elo win chances</Link>.</p>
+          )}
           {showingTomorrow ? (
             <small>ESPN schedule · Games with player projections · Times may change</small>
           ) : (
@@ -110,7 +131,7 @@ function TodaysGames({ forecasts }: { forecasts: Forecast[] }) {
       )}
       <Link className="lp-open" to="/dashboard"
         onClick={() => track("open_app_clicked", { source: "landing" })}>
-        Open game board <span aria-hidden="true">→</span>
+        Open game board
       </Link>
     </section>
   );
@@ -129,8 +150,9 @@ export function LandingPage() {
           <Link to="/projections">Projections</Link>
           <Link to="/upcoming">Schedule</Link>
           <Link to="/players">Players</Link>
-          <Link to="/matchups">Compare</Link>
+          <Link to="/matchups">Matchups</Link>
           <Link to="/elo">Elo</Link>
+          <Link className="lp-record" to="/accuracy">Accuracy</Link>
         </nav>
       </header>
       <main className="lp-hero">
@@ -138,7 +160,7 @@ export function LandingPage() {
         {slate.loading ? (
           <div className="forecast-pending" role="status">Loading player projections…</div>
         ) : slate.games.length ? (
-          <div>
+          <div className="lp-forecast">
             <ForecastPicker games={slate.games} value={selected.id} onChange={setChoice}/>
             <Projections key={selected.id} game={selected} failed={slate.failed} view="preview" />
             <details className="lp-tutorial">
@@ -146,7 +168,14 @@ export function LandingPage() {
               <LineExample />
             </details>
           </div>
-        ) : <LineExample />}
+        ) : (
+          <div>
+            {slate.failed && <p className="lp-unavailable" role="status">
+              Player projections are unavailable. <button onClick={slate.retry}>Retry projections</button>
+            </p>}
+            <LineExample />
+          </div>
+        )}
       </main>
       <footer className="lp-footer">
         <p>

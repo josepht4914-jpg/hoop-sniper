@@ -1,5 +1,4 @@
-// ESPN IDs and statuses are display data only. They are never passed to
-// Hoop Sniper's matchup, projections or line endpoints.
+// Keep the feed status separate from localized display strings.
 export type ScoreboardGame = {
   id: string;
   tip: Date;
@@ -8,6 +7,7 @@ export type ScoreboardGame = {
   awayScore: number | null;
   homeScore: number | null;
   status: string;
+  scheduled: boolean;
 };
 
 const easternDate = new Intl.DateTimeFormat("en-US", {
@@ -69,7 +69,7 @@ export function parseScoreboard(body: unknown, day: string): ScoreboardGame[] {
       ? tip.toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" }) + " ET"
       : type?.shortDetail;
     if (typeof status !== "string" || !status.trim() || status.length > 50) continue;
-    games.set(id, { id, tip, home: homeName, away: awayName, homeScore, awayScore, status });
+    games.set(id, { id, tip, home: homeName, away: awayName, homeScore, awayScore, status, scheduled });
   }
   // An off-date or malformed payload is not evidence for an empty schedule.
   if (events.length && !games.size) throw new Error("No current scoreboard data");

@@ -13,6 +13,12 @@ const phases = {
 const stamp = new Intl.DateTimeFormat("en-US", {
   month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
 });
+// The scoreboard groups games by Eastern day. Keep its preview tip in
+// that same zone, while "Updated" timestamps remain reader-local.
+const scoreboardTip = new Intl.DateTimeFormat("en-US", {
+  month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+  timeZone: "America/New_York", timeZoneName: "short",
+});
 const stats = { pts: "Points", reb: "Rebounds", ast: "Assists" };
 type Stat = keyof typeof stats;
 
@@ -123,7 +129,7 @@ type Props = {
 export function Projections({ game, failed, view = "full" }: Props) {
   const preview = view === "preview";
   const matchup = game.away + " at " + game.home;
-  const tip = stamp.format(new Date(game.tip));
+  const tip = (preview ? scoreboardTip : stamp).format(new Date(game.tip));
   const checked = game.checkedAt && Date.parse(game.checkedAt) - Date.parse(game.generatedAt) >= 60_000
     ? game.checkedAt : undefined;
   return (
@@ -145,7 +151,14 @@ export function Projections({ game, failed, view = "full" }: Props) {
       </p>
       {view === "full" && <GameOdds game={game}/> }
       <StatTable key={game.id} game={game} limit={preview ? 5 : undefined} />
-      {view !== "full" && <Link className="forecast-link" to={preview ? "/projections" : "/projections?game=" + game.id}>All player projections →</Link>}
+      {view !== "full" && <div className="forecast-links">
+        {preview && <Link className="forecast-link" to={"/projections?game=" + game.id}>
+          Full matchup
+        </Link>}
+        <Link className="forecast-link" to={preview ? "/projections" : "/projections?game=" + game.id}>
+          All player projections
+        </Link>
+      </div>}
     </section>
   );
 }
