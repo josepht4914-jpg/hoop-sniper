@@ -118,6 +118,31 @@ test("neutral venues, chronological updates and rest are reflected, no duplicate
   tie.competitions[0].competitors[0].score = "101";
   expect(() => parse([tie])).toThrow();
 });
+test("a live game affects tomorrow's rest without leaking the score or counting postponed games", () => {
+  const first = game(1, "2026-10-25T19:00:00Z");
+  const live = game(1, "2026-10-27T16:00:00Z");
+  live.id = "51";
+  live.competitions[0].competitors[1].team = club(3);
+  live.competitions[0].competitors[0].score = "31";
+  live.competitions[0].competitors[1].score = "5";
+  const next = game(1, "2026-10-28T20:00:00Z");
+  next.id = "52";
+  next.status.type = { name: "STATUS_SCHEDULED", completed: false };
+  const base = replaySeason(parse([first, next]), 2027, now);
+  for (const name of ["STATUS_IN_PROGRESS", "STATUS_HALFTIME", "STATUS_END_PERIOD", "STATUS_POSTPONED"]) {
+    live.status.type = { name, completed: false };
+    const replay = replaySeason(parse([next, first, live]), 2027, now);
+    const team = replay.teams.get("1")!;
+    expect(team).toEqual(base.teams.get("1"));
+    expect(replay.forecasts.map((f) => f.id)).toEqual(["52"]);
+    const rest = name === "STATUS_POSTPONED" ? 5 : -25;
+    expect(replay.forecasts[0].inputs).toMatchObject({ homeRest: rest, awayRest: 5 });
+    expect(replay.forecasts[0].homeWin).toBeCloseTo(
+      expectedScore(team.rating + rest, replay.teams.get("2")!.rating + 5, 40),
+      10,
+    );
+  }
+});
 test("completed results remain available through an outage, no Prisma or HTTP per reader, partial replay is never published", async () => {
   const dir = await mkdtemp(join(tmpdir(), "ratings-"));
   const file = join(dir, "elo.json");
@@ -141,7 +166,13 @@ test("completed results remain available through an outage, no Prisma or HTTP pe
     const restored = new SeasonRatings(opts);
     await restored.restore();
     expect(restored.read()).toEqual(ratings.read());
-    events = events.slice(1);
+    // A new result fills the count but cannot replace an unrelated final.
+    events = [...events.slice(1), { ...game(1, "2026-10-27T16:00:00Z"), id: "61" }];
+    clock += 21 * 60000;
+    await ratings.tick();
+    expect(ratings.read()?.stale).toBe(true);
+    expect(ratings.read("1")).toHaveProperty("team.history.0.gameId", "1");
+    events = events.slice(0, -1);
     clock += 21 * 60000;
     await ratings.tick();
     expect(ratings.read()?.stale).toBe(true);
