@@ -141,6 +141,9 @@ export interface PlayerScoringProjection {
 }
 
 export interface ModelProjectionSummary {
+  // This quote belongs to this exact published projection. Never pair a
+  // refreshed margin with the first price from an older prediction.
+  markets?: CapturedLine & { observedAt: string };
   favoredTeam: "home" | "away";
   favoriteName: string;
   homeWinProb: number;
@@ -678,6 +681,7 @@ export async function analyzeMatchup(
     game.homeTeam.abbreviation,
     game.date,
   );
+  const marketsObservedAt = new Date().toISOString();
 
   // ─── Series + H2H Monte-Carlo adjustments ─────────────────────────
   // Two complementary corrections applied AFTER the standard calibrated
@@ -2248,6 +2252,9 @@ export async function analyzeMatchup(
     game.homeTeam.name,
     game.awayTeam.name,
   );
+  if (capturedLine && Date.parse(marketsObservedAt) < +game.date) {
+    modelProjection.markets = { ...capturedLine, observedAt: marketsObservedAt };
+  }
 
   // Describe the same eligible players, ranges and reconciled team numbers
   // as the cards. Running the scorer a second time can change its sampled

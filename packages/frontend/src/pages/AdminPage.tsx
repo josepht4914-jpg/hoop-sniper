@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { apiTimeout, getAdminToken, setAdminToken } from "../api";
 import { notifyAdminTokenChanged } from "../hooks/useIsAdmin";
 import { DocumentHead } from "../components/DocumentHead";
@@ -59,6 +60,7 @@ interface ResultRow {
     lean: "over" | "under" | "neutral";
     result: "won" | "lost" | "push" | "no_pick";
   };
+  unpairedSpread?: { line: number; book: string } | null;
   spread: null | {
     favorite: string;
     dog: string;
@@ -105,10 +107,24 @@ export function AdminPage() {
   const [refreshingActuals, setRefreshingActuals] = useState(false);
   const [refreshingExperts, setRefreshingExperts] = useState(false);
 
+  const requestId = useRef(0);
+  const [reload, setReload] = useState(0);
   useEffect(() => {
-    if (token) loadResults(token, days);
+    const lock = (event: StorageEvent) => {
+      if (event.key === null || event.key === "hoopsniper.adminToken") {
+        setRows([]);
+        setToken(getAdminToken() ?? "");
+      }
+    };
+    window.addEventListener("storage", lock);
+    return () => window.removeEventListener("storage", lock);
+  }, []);
+
+  useEffect(() => {
+    if (token) void loadResults(token, days);
+    return () => { requestId.current++; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token]);
+  }, [token, days, reload]);
 
   function saveToken() {
     const t = tokenInput.trim();
@@ -128,15 +144,21 @@ export function AdminPage() {
   }
 
   async function loadResults(authToken: string, windowDays: number) {
+    const id = ++requestId.current;
+    setRows([]);
     setLoading(true);
     setError("");
     try {
       const res = await fetch(`${API_BASE}/api/admin/results?days=${windowDays}`, {
         headers: { "x-admin-token": authToken },
         signal: apiTimeout(12_000),
+        cache: "no-store",
+        redirect: "error",
       });
+      if (id !== requestId.current) return;
       if (res.status === 401 || res.status === 503) {
         const body = await res.json().catch(() => null);
+        if (id !== requestId.current) return;
         setError(
           res.status === 401
             ? "Token rejected by the server. Clear it and paste the current ADMIN_TOKEN."
@@ -148,11 +170,12 @@ export function AdminPage() {
       }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = (await res.json()) as { data: ResultRow[] };
-      setRows(json.data);
+      if (!Array.isArray(json.data)) throw Error("Invalid response");
+      if (id === requestId.current) setRows(json.data);
     } catch (e) {
-      setError(`Failed to load: ${(e as Error).message}`);
+      if (id === requestId.current) setError(`Failed to load: ${(e as Error).message}`);
     } finally {
-      setLoading(false);
+      if (id === requestId.current) setLoading(false);
     }
   }
 
@@ -160,7 +183,7 @@ export function AdminPage() {
   // with the stored token.
   async function handleTryAgain() {
     setError("");
-    void loadResults(token, days);
+    setReload(n => n + 1);
   }
 
   async function refreshActuals() {
@@ -184,7 +207,7 @@ export function AdminPage() {
           json.data.errors.length ? ` Errors: ${json.data.errors.join("; ")}` : ""
         }`,
       );
-      await loadResults(token, days);
+      setReload(n => n + 1);
     } catch (e) {
       setRefreshMsg(`Refresh failed: ${(e as Error).message}`);
     } finally {
@@ -232,10 +255,10 @@ export function AdminPage() {
     return (
       <div style={{ maxWidth: 420, margin: "60px auto" }}>
         <DocumentHead title="Admin" noIndex />
-        <h1 className="lfg-page-title" style={{ marginBottom: 8 }}>Operator console</h1>
+        <h1 className="lfg-page-title" style={{ marginBottom: 8 }}>Private results</h1>
         <p style={{ color: "var(--text-muted)", marginBottom: 16 }}>
-          Paste the ADMIN_TOKEN configured on the backend. It's stored
-          only in this browser and sent as the x-admin-token header.
+          Enter your operator token to see the original moneyline, spread and player results.
+          This browser will remember it until you lock the console.
         </p>
         <form
           onSubmit={(e) => {
@@ -250,13 +273,14 @@ export function AdminPage() {
             onChange={(e) => setTokenInput(e.target.value)}
             placeholder="ADMIN_TOKEN"
             className="lfg-select"
-            style={{ flex: 1 }}
+            style={{ flex: 1, minWidth: 0 }}
             aria-label="Admin token"
           />
           <button type="submit" className="lfg-btn lfg-btn--primary lfg-btn--sm">
             Unlock
           </button>
         </form>
+        <p><Link to="/accuracy">Return to public accuracy</Link></p>
       </div>
     );
   }
@@ -283,7 +307,7 @@ export function AdminPage() {
         <div>
           <h1 className="lfg-page-title">Recent Picks vs Results</h1>
           <div className="lfg-page-lead" style={{ marginTop: 4 }}>
-            How the model's predictions stacked up against actual outcomes.
+            Private matchup model · Pregame picks against final scores. <Link to="/accuracy">Public accuracy</Link>
           </div>
         </div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
@@ -297,10 +321,11 @@ export function AdminPage() {
             <option value={7}>Last 7 days</option>
             <option value={14}>Last 14 days</option>
             <option value={30}>Last 30 days</option>
+            <option value={60}>Last 60 days</option>
           </select>
           <button
             type="button"
-            onClick={() => loadResults(token, days)}
+            onClick={() => setReload(n => n + 1)}
             disabled={loading}
             aria-busy={loading}
             className="lfg-btn lfg-btn--sm"
@@ -342,6 +367,8 @@ export function AdminPage() {
           {refreshMsg}
         </div>
       )}
+
+      <SummaryStrip rows={rows} />
 
       {/* Self-calibration / model accuracy panel. Lives ONLY on the admin
           tab now — used to render on the public Dashboard and on the
@@ -387,20 +414,14 @@ export function AdminPage() {
         </div>
       )}
 
-      <SummaryStrip rows={rows} />
-
       <LineSourceHealth />
 
       <SubscribersPanel />
 
       <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-        {rows.length === 0 && !loading && (
+        {rows.length === 0 && !loading && !error && (
           <div className="lfg-empty">
             <div className="lfg-empty-title">No completed games with predictions</div>
-            <div>
-              Click <strong>↻ Pull box scores</strong> to fetch actuals from NBA.com for
-              this window.
-            </div>
           </div>
         )}
         {rows.map((r) => (
@@ -470,7 +491,7 @@ function SummaryStrip({ rows }: { rows: ResultRow[] }) {
   }
   if (rows.length === 0) return null;
   const marginMae = marginErrCount > 0 ? marginErrSum / marginErrCount : 0;
-  const hasAts = rows.some(row => row.spread?.ats != null);
+  const pairs = rows.filter(row => row.spread?.ats != null).length;
   return (
     <div
       style={{
@@ -482,19 +503,19 @@ function SummaryStrip({ rows }: { rows: ResultRow[] }) {
     >
       <SummaryTile label="Moneyline" wins={mlWon} losses={mlLost} accent="var(--info)" />
       <SummaryTile label="Total O/U" wins={totalWon} losses={totalLost} pushes={totalPush} accent="var(--accent)" />
-      {hasAts ? (
-        <SummaryTile
-          label="ATS (vs book)"
-          wins={atsWon}
-          losses={atsLost}
-          pushes={atsPush}
-          accent="var(--warn)"
-        />
-      ) : (
+      <SummaryTile
+        label="Spread (ATS)"
+        wins={atsWon}
+        losses={atsLost}
+        pushes={atsPush}
+        sublabel={`${pairs} verified · ${rows.length - pairs} ungraded`}
+        accent="var(--warn)"
+      />
+      {!pairs && (
         <MetricTile
           label="Margin MAE"
           value={marginErrCount > 0 ? `${marginMae.toFixed(1)} pts` : "—"}
-          sublabel={`${marginErrCount} graded · no line captured yet`}
+          sublabel={`${marginErrCount} margins · no verified spread pairs`}
           accent="var(--warn)"
         />
       )}
@@ -718,10 +739,7 @@ function GameCard({ row: r }: { row: ResultRow }) {
 
       {!r.hadPrediction ? (
         <div style={{ color: "var(--text-muted)", fontSize: 13, paddingTop: 8 }}>
-          No prediction snapshot was recorded for this game. Either the analyzer
-          never ran before tipoff, or the prediction-recorder failed silently
-          (most often the calibration version string outgrew the column width —
-          fixed in May 2026; older games stay un-graded).
+          No verified pregame prediction was recorded for this game.
         </div>
       ) : (
         <div
@@ -762,7 +780,9 @@ function GameCard({ row: r }: { row: ResultRow }) {
             />
           ) : r.spread ? (
             <PickTile
-              label="Margin (no line captured)"
+              label={r.unpairedSpread
+                ? `Ungraded spread · ${r.unpairedSpread.book} · ${r.home.abbreviation} ${signedLine(r.unpairedSpread.line)} · no matching forecast`
+                : "Margin (no verified line)"}
               pick={`Model ${marginLabel}`}
               actualLabel={`Actual ${signedAbbr(r.spread.actualMargin, r.home.abbreviation, r.away.abbreviation)} · ${signed(r.spread.error)} model error`}
               outcome={accuracyToOutcome(r.spread.accuracy)}

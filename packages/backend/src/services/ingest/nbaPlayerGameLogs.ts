@@ -10,6 +10,7 @@
 
 import prisma from "../../db";
 import { lastRosterSyncCompletedAt } from "./nbaRosters";
+import { readStatsTable, toFloat } from "./nbaStatsFeed";
 
 const STATS_URL = "https://stats.nba.com/stats/leaguegamelog";
 
@@ -25,13 +26,50 @@ const STATS_HEADERS: Record<string, string> = {
   Connection: "keep-alive",
 };
 
-interface StatsResponse {
-  resultSets: Array<{
-    name: string;
-    headers: string[];
-    rowSet: Array<Array<string | number | null>>;
-  }>;
+const REQUIRED_COLUMNS = [
+  "PLAYER_ID", "GAME_ID", "PTS", "REB", "AST", "FG3M", "MIN", "FGM", "FGA", "FTM", "FTA",
+];
+
+// The three season phases can publish different column layouts. Decode
+// each row under the headers it arrived with, before merging the phases.
+function parseGameLog(columns: Map<string, number>, row: unknown[]) {
+  const value = (key: string) => row[columns.get(key) ?? -1];
+  const text = (key: string) => {
+    const v = value(key);
+    return typeof v === "string" || typeof v === "number" ? String(v).trim() : "";
+  };
+  const count = (key: string) => {
+    const n = toFloat(value(key));
+    return n != null && Number.isInteger(n) && Math.abs(n) <= 2147483647 &&
+      (n >= 0 || key === "PLUS_MINUS") ? n : null;
+  };
+  const rawPlayerId = text("PLAYER_ID");
+  const rawGameId = text("GAME_ID");
+  const points = count("PTS"), rebounds = count("REB"), assists = count("AST");
+  const threesMade = count("FG3M"), minutes = toFloat(value("MIN"));
+  const fgMade = count("FGM"), fgAttempted = count("FGA");
+  const ftMade = count("FTM"), ftAttempted = count("FTA");
+
+  // Missing counts must never become graded zeroes or replace good logs.
+  // Explicit zeroes and fractional minutes are meaningful.
+  if (!/^\d+$/.test(rawPlayerId) || !/^\d+$/.test(rawGameId) ||
+      points == null || rebounds == null || assists == null || threesMade == null ||
+      minutes == null || minutes < 0 || fgMade == null || fgAttempted == null ||
+      ftMade == null || ftAttempted == null) return;
+
+  return {
+    rawPlayerId, rawGameId, playerName: text("PLAYER_NAME") || rawPlayerId,
+    teamAbbr: text("TEAM_ABBREVIATION").toUpperCase(), ts: Date.parse(text("GAME_DATE")),
+    data: {
+      points, rebounds, assists, threesMade, minutes, fgMade, fgAttempted, ftMade, ftAttempted,
+      threesAttempted: count("FG3A"), steals: count("STL"), blocks: count("BLK"),
+      turnovers: count("TOV"), personalFouls: count("PF"), offensiveReb: count("OREB"),
+      defensiveReb: count("DREB"), plusMinus: count("PLUS_MINUS"),
+    },
+  };
 }
+type DecodedLog = NonNullable<ReturnType<typeof parseGameLog>>;
+type StatData = DecodedLog["data"];
 
 export interface PlayerGameLogIngestResult {
   rowsFetched: number;
@@ -43,9 +81,8 @@ export interface PlayerGameLogIngestResult {
   dateTo: string;
   // Per-seasonType bucket telemetry. Lets the caller see whether
   // playoff or play-in data was lost on a chunk so it can decide
-  // whether to retry. `failed=true` only on transient (5xx/timeout/parse)
-  // errors — 400 responses for out-of-window phase queries are
-  // expected and not flagged.
+  // whether to retry. An out-of-season playoff phase can return 400.
+  // Partial and malformed responses are flagged even if other rows succeeded.
   buckets?: Record<string, { rows: number; failed: boolean; reason?: string }>;
   // Players whose Player.teamId was corrected from the game-log feed's
   // TEAM_ABBREVIATION — the fastest trade signal we ingest.
@@ -72,8 +109,8 @@ export async function ingestPlayerGameLogs(opts: {
   // have to ask for each phase or player projections will use stale data.
   // PlayIn is a separate type from Playoffs (since the 2020 reformat).
   const seasonTypes = ["Regular Season", "PlayIn", "Playoffs"] as const;
-  const allRows: Array<Array<string | number | null>> = [];
-  let headers: string[] | null = null;
+  const allRows: DecodedLog[] = [];
+  let rowsFetched = 0;
   // Fix (May 2026 review): the prior implementation accumulated rows
   // into a single `allRows[]` and reported only an aggregate `errors[]`.
   // If e.g. Regular Season returned 200 rows but PlayIn/Playoffs 503'd
@@ -114,82 +151,53 @@ export async function ingestPlayerGameLogs(opts: {
       // 400 is normal for SeasonType=Playoffs before the playoffs start —
       // don't treat that as a hard failure.
       errors.push(`NBA Stats ${res.status} (${seasonType})`);
-      // Mark 5xx as failed so caller can decide whether to retry the
-      // chunk; 4xx (especially 400 for out-of-phase requests) is
-      // expected and should not block "chunk done" logic.
-      if (res.status >= 500) {
+      if (res.status !== 400 || seasonType === "Regular Season") {
         perBucket[seasonType].failed = true;
         perBucket[seasonType].reason = `${res.status}`;
       }
       continue;
     }
-    let json: StatsResponse;
+    let json: unknown;
     try {
-      json = (await res.json()) as StatsResponse;
+      json = await res.json();
     } catch (err) {
       errors.push(`Parse error (${seasonType}): ${(err as Error).message}`);
       perBucket[seasonType].failed = true;
       perBucket[seasonType].reason = "parse";
       continue;
     }
-    // NBA.com's leaguegamelog endpoint names the result set "LeagueGameLog"
-    // (singular). We previously looked for "PlayerGameLogs" and never found
-    // it, which silently dropped every row. Fall back to the first result
-    // set if the name ever changes again — there's only one set in the
-    // response either way.
-    const dash =
-      json.resultSets?.find((s) => s.name === "LeagueGameLog") ??
-      json.resultSets?.[0];
+    const dash = readStatsTable(json, "LeagueGameLog");
+    const bucket = perBucket[seasonType];
+    bucket.rows = dash?.rowSet.length ?? 0;
+    rowsFetched += bucket.rows;
     if (!dash) {
-      errors.push(`Missing result set (${seasonType})`);
+      errors.push(`Malformed LeagueGameLog table (${seasonType})`);
+      bucket.failed = true;
+      bucket.reason = "table";
       continue;
     }
-    if (!headers) headers = dash.headers;
-    for (const row of dash.rowSet) allRows.push(row);
-    perBucket[seasonType].rows = dash.rowSet.length;
+    const columns = new Map(dash.headers.map((key, i) => [key, i]));
+    if (columns.size !== dash.headers.length || REQUIRED_COLUMNS.some(key => !columns.has(key))) {
+      errors.push(`Missing or duplicate game log columns (${seasonType})`);
+      bucket.failed = true;
+      bucket.reason = "columns";
+      continue;
+    }
+    let rejected = 0;
+    for (const row of dash.rowSet) {
+      const parsed = parseGameLog(columns, row);
+      if (parsed) allRows.push(parsed);
+      else rejected++;
+    }
+    if (rejected) {
+      errors.push(`Skipped ${rejected} invalid game log rows (${seasonType})`);
+      bucket.failed = true;
+      bucket.reason = "invalid rows";
+    }
   }
-  if (!headers || allRows.length === 0) {
+  if (!allRows.length) {
     return {
-      rowsFetched: 0,
-      rowsWritten: 0,
-      unmatchedPlayers: [],
-      unmatchedGames: 0,
-      errors,
-      dateFrom: mmddyyyy(dateFrom),
-      dateTo: mmddyyyy(dateTo),
-      buckets: perBucket,
-    };
-  }
-  const dash = { headers, rowSet: allRows };
-  const idx = (col: string) => dash.headers.indexOf(col);
-  const i = {
-    playerId: idx("PLAYER_ID"),
-    playerName: idx("PLAYER_NAME"),
-    teamAbbr: idx("TEAM_ABBREVIATION"),
-    gameId: idx("GAME_ID"),
-    gameDate: idx("GAME_DATE"),
-    pts: idx("PTS"),
-    reb: idx("REB"),
-    ast: idx("AST"),
-    fg3m: idx("FG3M"),
-    fg3a: idx("FG3A"),
-    min: idx("MIN"),
-    fgm: idx("FGM"),
-    fga: idx("FGA"),
-    ftm: idx("FTM"),
-    fta: idx("FTA"),
-    stl: idx("STL"),
-    blk: idx("BLK"),
-    tov: idx("TOV"),
-    pf: idx("PF"),
-    oreb: idx("OREB"),
-    dreb: idx("DREB"),
-    plusMinus: idx("PLUS_MINUS"),
-  };
-  if (i.playerId < 0 || i.gameId < 0 || i.pts < 0) {
-    errors.push("Required columns missing");
-    return {
-      rowsFetched: dash.rowSet.length,
+      rowsFetched,
       rowsWritten: 0,
       unmatchedPlayers: [],
       unmatchedGames: 0,
@@ -206,12 +214,8 @@ export async function ingestPlayerGameLogs(opts: {
   // but NBA.com's leaguegamelog returns the raw numeric IDs. Without the
   // prefix every lookup misses and rowsWritten stays 0 — which is exactly
   // what was happening before this fix.
-  const rawPlayerIds = Array.from(
-    new Set(dash.rowSet.map((r) => String(r[i.playerId] ?? "")).filter(Boolean)),
-  );
-  const rawGameIds = Array.from(
-    new Set(dash.rowSet.map((r) => String(r[i.gameId] ?? "")).filter(Boolean)),
-  );
+  const rawPlayerIds = Array.from(new Set(allRows.map(r => r.rawPlayerId)));
+  const rawGameIds = Array.from(new Set(allRows.map(r => r.rawGameId)));
   const playerExternalIds = rawPlayerIds.map((id) => `nba_player_${id}`);
   // Games can show up under either prefix — older regular-season ingests
   // wrote `nba_<id>` while the schedule ingest writes `nbagame_<id>`. Query
@@ -240,8 +244,8 @@ export async function ingestPlayerGameLogs(opts: {
   const unmatchedPlayers = new Set<string>();
   let unmatchedGames = 0;
 
-  // Stat columns compared when deciding whether an existing row needs a
-  // rewrite. Keep in sync with the `parsed` shape below.
+  // Compare only fields with fresh observations. An omitted optional
+  // column must not erase a previously measured stat.
   const STAT_FIELDS = [
     "points",
     "rebounds",
@@ -261,26 +265,6 @@ export async function ingestPlayerGameLogs(opts: {
     "defensiveReb",
     "plusMinus",
   ] as const;
-  type StatData = {
-    points: number;
-    rebounds: number;
-    assists: number;
-    threesMade: number;
-    minutes: number;
-    fgMade: number;
-    fgAttempted: number;
-    ftMade: number;
-    ftAttempted: number;
-    threesAttempted: number | null;
-    steals: number | null;
-    blocks: number | null;
-    turnovers: number | null;
-    personalFouls: number | null;
-    offensiveReb: number | null;
-    defensiveReb: number | null;
-    plusMinus: number | null;
-  };
-
   // Parse first, write second. Batching lets us do ONE findMany of
   // existing (playerId, gameId) rows + ONE createMany for new rows,
   // instead of ~450 serial awaited upserts per hourly tick — most of
@@ -295,56 +279,21 @@ export async function ingestPlayerGameLogs(opts: {
   // max game date rather than first-seen order.
   const latestTeamByPlayer = new Map<string, { ts: number; teamAbbr: string }>();
 
-  for (const row of dash.rowSet) {
-    const rawPlayerId = String(row[i.playerId] ?? "");
-    const rawGameId = String(row[i.gameId] ?? "");
+  for (const { rawPlayerId, rawGameId, playerName, teamAbbr, ts, data } of allRows) {
     const playerId = playerIdByExt.get(`nba_player_${rawPlayerId}`);
     const gameId = gameIdByRaw.get(rawGameId);
     if (!playerId) {
-      unmatchedPlayers.add(String(row[i.playerName] ?? rawPlayerId));
+      unmatchedPlayers.add(playerName);
       continue;
     }
     if (!gameId) {
       unmatchedGames++;
       continue;
     }
-    if (i.teamAbbr >= 0 && i.gameDate >= 0) {
-      const teamAbbr = String(row[i.teamAbbr] ?? "").toUpperCase();
-      const ts = Date.parse(String(row[i.gameDate] ?? ""));
-      if (teamAbbr && Number.isFinite(ts)) {
-        const cur = latestTeamByPlayer.get(playerId);
-        if (!cur || ts > cur.ts) latestTeamByPlayer.set(playerId, { ts, teamAbbr });
-      }
+    if (teamAbbr && Number.isFinite(ts)) {
+      const cur = latestTeamByPlayer.get(playerId);
+      if (!cur || ts > cur.ts) latestTeamByPlayer.set(playerId, { ts, teamAbbr });
     }
-    // Pull every column NBA.com gives us. The required base stats
-    // default to 0 if missing; the extended fields (steals, blocks,
-    // etc.) stay null so we can tell "not ingested" from a real 0
-    // when older rows surface in the player page.
-    const safeIdx = (col: number): number | null => (col >= 0 ? col : null);
-    const readInt = (col: number | null): number | null => {
-      if (col == null) return null;
-      const v = toInt(row[col]);
-      return v ?? null;
-    };
-    const data: StatData = {
-      points: toInt(row[i.pts]) ?? 0,
-      rebounds: toInt(row[i.reb]) ?? 0,
-      assists: toInt(row[i.ast]) ?? 0,
-      threesMade: toInt(row[i.fg3m]) ?? 0,
-      minutes: toFloat(row[i.min]) ?? 0,
-      fgMade: toInt(row[i.fgm]) ?? 0,
-      fgAttempted: toInt(row[i.fga]) ?? 0,
-      ftMade: toInt(row[i.ftm]) ?? 0,
-      ftAttempted: toInt(row[i.fta]) ?? 0,
-      threesAttempted: readInt(safeIdx(i.fg3a)),
-      steals: readInt(safeIdx(i.stl)),
-      blocks: readInt(safeIdx(i.blk)),
-      turnovers: readInt(safeIdx(i.tov)),
-      personalFouls: readInt(safeIdx(i.pf)),
-      offensiveReb: readInt(safeIdx(i.oreb)),
-      defensiveReb: readInt(safeIdx(i.dreb)),
-      plusMinus: readInt(safeIdx(i.plusMinus)),
-    };
     parsedByKey.set(`${playerId}:${gameId}`, { playerId, gameId, data });
   }
 
@@ -383,15 +332,20 @@ export async function ingestPlayerGameLogs(opts: {
     );
     const fetchedAt = new Date();
     const creates: Array<{ playerId: string; gameId: string; fetchedAt: Date } & StatData> = [];
-    const updates: Array<{ playerId: string; gameId: string; data: StatData }> = [];
+    const updates: Array<{ playerId: string; gameId: string; data: Partial<StatData> }> = [];
     for (const p of parsed) {
       const prev = existingByKey.get(`${p.playerId}:${p.gameId}`);
       if (!prev) {
         creates.push({ playerId: p.playerId, gameId: p.gameId, fetchedAt, ...p.data });
         continue;
       }
-      if (STAT_FIELDS.some((f) => prev[f] !== p.data[f])) {
-        updates.push({ playerId: p.playerId, gameId: p.gameId, data: p.data });
+      const changes: Partial<StatData> = {};
+      for (const key of STAT_FIELDS) {
+        const value = p.data[key];
+        if (value != null && value !== prev[key]) changes[key] = value;
+      }
+      if (Object.keys(changes).length) {
+        updates.push({ playerId: p.playerId, gameId: p.gameId, data: changes });
       }
     }
     if (creates.length > 0) {
@@ -471,7 +425,7 @@ export async function ingestPlayerGameLogs(opts: {
   }
 
   return {
-    rowsFetched: dash.rowSet.length,
+    rowsFetched,
     rowsWritten,
     unmatchedPlayers: Array.from(unmatchedPlayers).slice(0, 20),
     unmatchedGames,
@@ -507,17 +461,6 @@ async function triggerTeammateEffectsRecompute(): Promise<void> {
     }
   })();
   return recomputeInFlight;
-}
-
-function toInt(v: string | number | null): number | null {
-  if (v == null) return null;
-  const n = Number(v);
-  return Number.isFinite(n) ? Math.round(n) : null;
-}
-function toFloat(v: string | number | null): number | null {
-  if (v == null) return null;
-  const n = Number(v);
-  return Number.isFinite(n) ? n : null;
 }
 
 // NBA.com expects MM/DD/YYYY in DateFrom/DateTo params.

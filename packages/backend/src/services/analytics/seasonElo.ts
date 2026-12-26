@@ -39,6 +39,7 @@ const result = z.object({
   home: team,
   away: team,
   neutral: z.boolean(),
+  inProgress: z.literal(true).optional(),
   final: z.object({ home: score, away: score }).optional(),
 });
 type Result = z.infer<typeof result>;
@@ -84,7 +85,10 @@ export function parseResults(body: unknown, key: string, seasonEnd: number, now:
     )
       continue;
     const done = e.status.type.name === "STATUS_FINAL" && e.status.type.completed === true;
-    if (!done && e.status.type.name !== "STATUS_SCHEDULED") continue;
+    // Keep a live game in the calendar only. Dropping it until the final
+    // whistle gives its teams a fictitious rest day in tomorrow's forecast.
+    const inProgress = ["STATUS_IN_PROGRESS", "STATUS_HALFTIME", "STATUS_END_PERIOD"].includes(e.status.type.name);
+    if (!done && !inProgress && e.status.type.name !== "STATUS_SCHEDULED") continue;
     const home = c.competitors.find((t) => t.homeAway === "home");
     const away = c.competitors.find((t) => t.homeAway === "away");
     const tip = Date.parse(e.date);
@@ -98,6 +102,7 @@ export function parseResults(body: unknown, key: string, seasonEnd: number, now:
       home: home.team,
       away: away.team,
       neutral: !!c.neutralSite,
+      ...(inProgress ? { inProgress: true } : {}),
       final: done ? { home: Number(home.score), away: Number(away.score) } : undefined,
     });
     if (
@@ -177,7 +182,7 @@ export function replaySeason(games: Result[], seasonEnd: number, now: number) {
     // Use the same venue adjustment to rate past results and to forecast future games.
     const homeCourtOverride = g.neutral ? 0 : SEASON_HOME_COURT;
     if (!g.final) {
-      if (Date.parse(g.tip) > now && when < cutoff && home.history.length && away.history.length) {
+      if (!g.inProgress && Date.parse(g.tip) > now && when < cutoff && home.history.length && away.history.length) {
         forecasts.push({
           id: g.id,
           tip: g.tip,
@@ -194,8 +199,8 @@ export function replaySeason(games: Result[], seasonEnd: number, now: number) {
           },
         });
       }
-      // Scheduled opponents affect projected rest only, never ratings.
-      if (Date.parse(g.tip) > now) {
+      // Scheduled and live games affect projected rest only, never ratings.
+      if (g.inProgress || Date.parse(g.tip) > now) {
         previous.set(g.home.id, when);
         previous.set(g.away.id, when);
       }
@@ -339,8 +344,10 @@ export class SeasonRatings {
         );
         if (!res.ok) throw Error("Scoreboard unavailable");
         const games = parseResults(await res.json(), k, end, now);
-        if (!games.length || (prev && games.filter((g) => g.final).length < prev.games.filter((g) => g.final).length))
-          throw Error("Partial scoreboard");
+        // A new final must not hide the loss of an older final. A matching
+        // count can still yield an incomplete replay and altered probabilities.
+        const finals = new Set(games.filter((g) => g.final).map((g) => g.id));
+        if (!games.length || prev?.games.some((g) => g.final && !finals.has(g.id))) throw Error("Partial scoreboard");
         blocks.set(k, { timestamp: now, games });
       }
     };

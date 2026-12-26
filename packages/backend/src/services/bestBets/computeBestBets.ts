@@ -11,6 +11,7 @@
 // dedupe so a single star doesn't crowd out the slate.
 
 import type { PrismaClient } from "@prisma/client";
+import { marketPair } from "../analytics/marketPair";
 import { SOURCE_TIER, type SourceTier } from "../consensus/expertConsensus";
 import { getSourceWeights } from "../consensus/expertSourceAccuracy";
 import { filterClosedPlayoffSeries } from "../playoffSeries";
@@ -49,6 +50,7 @@ export interface BestGameBet {
   bookLine: number;
   bookSource: string;
   modelValue: number;
+  observedAt?: string;
   edge: number;
   score: number;
   rationale: string;
@@ -183,7 +185,7 @@ export async function computeBestBets(prisma: PrismaClient, now = new Date()): P
     include: {
       homeTeam: { select: { abbreviation: true } },
       awayTeam: { select: { abbreviation: true } },
-      matchupAnalyses: { take: 1, select: { generatedAt: true, playerProjections: true } },
+      matchupAnalyses: { take: 1, select: { generatedAt: true, playerProjections: true, modelProjection: true } },
     },
   });
   // Drop "if necessary" Game-N placeholders for series that are
@@ -504,18 +506,16 @@ export async function computeBestBets(prisma: PrismaClient, now = new Date()): P
   const predictions = await prisma.matchupPrediction.findMany({
     where: {
       gameId: { in: upcoming.map((g) => g.id) },
-      OR: [{ bookTotal: { not: null } }, { bookSpreadHome: { not: null } }],
     },
   });
   for (const mp of predictions) {
     const game = gameById.get(mp.gameId);
-    if (!game || !(mp.predictedAt <= now && mp.predictedAt < game.date) ||
-        !mp.bookCapturedAt || !(mp.bookCapturedAt <= now && mp.bookCapturedAt < game.date)) continue;
+    if (!game) continue;
+    const pair = marketPair(mp, game.matchupAnalyses[0], game.date, now);
+    if (!pair) continue;
     const label = `${game.awayTeam.abbreviation} @ ${game.homeTeam.abbreviation}`;
-    if (mp.bookTotal != null && mp.bookTotal > 0) {
-      const edge = mp.calibratedTotal != null
-        ? mp.calibratedTotal - mp.bookTotal
-        : mp.predictedTotal - mp.bookTotal;
+    if (pair.total != null && pair.total > 0) {
+      const edge = pair.projectedTotal - pair.total;
       if (Number.isFinite(edge) && Math.abs(edge) >= TOTAL_EDGE) {
         const side: "over" | "under" = edge > 0 ? "over" : "under";
         gameBets.push({
@@ -524,20 +524,19 @@ export async function computeBestBets(prisma: PrismaClient, now = new Date()): P
           gameDate: game.date.toISOString(),
           market: "total",
           side,
-          bookLine: mp.bookTotal,
-          bookSource: mp.bookTotalBook ?? "book",
+          bookLine: pair.total,
+          bookSource: pair.totalBook ?? "book",
           modelValue:
-            mp.calibratedTotal != null ? mp.calibratedTotal : mp.predictedTotal,
+            pair.projectedTotal,
           edge,
           score: Math.abs(edge) / TOTAL_EDGE,
-          rationale: `Model expects ${(mp.calibratedTotal ?? mp.predictedTotal).toFixed(1)}, book line ${mp.bookTotal.toFixed(1)} — ${Math.abs(edge).toFixed(1)} pts ${side === "over" ? "above" : "below"} the line`,
+          rationale: `Model expects ${pair.projectedTotal.toFixed(1)}, book line ${pair.total.toFixed(1)} — ${Math.abs(edge).toFixed(1)} pts ${side === "over" ? "above" : "below"} the line`,
         });
       }
     }
-    if (mp.bookSpreadHome != null) {
-      const modelHomeMargin =
-        mp.calibratedHomeMargin != null ? mp.calibratedHomeMargin : mp.predictedHomeMargin;
-      const bookHomeMargin = -mp.bookSpreadHome;
+    if (pair.homeSpread != null && pair.spreadBook) {
+      const modelHomeMargin = pair.margin;
+      const bookHomeMargin = -pair.homeSpread;
       const edge = modelHomeMargin - bookHomeMargin;
       if (Number.isFinite(edge) && Math.abs(edge) >= SPREAD_EDGE) {
         const side: "home" | "away" = edge > 0 ? "home" : "away";
@@ -547,12 +546,13 @@ export async function computeBestBets(prisma: PrismaClient, now = new Date()): P
           gameDate: game.date.toISOString(),
           market: "spread",
           side,
-          bookLine: mp.bookSpreadHome,
-          bookSource: mp.bookSpreadBook ?? "book",
+          bookLine: pair.homeSpread,
+          bookSource: pair.spreadBook,
+          observedAt: pair.observedAt,
           modelValue: modelHomeMargin,
           edge,
           score: Math.abs(edge) / SPREAD_EDGE,
-          rationale: `Model expects home ${modelHomeMargin >= 0 ? "+" : ""}${modelHomeMargin.toFixed(1)} margin, book spread ${mp.bookSpreadHome.toFixed(1)} — model picks ${side === "home" ? game.homeTeam.abbreviation : game.awayTeam.abbreviation} to cover by ${Math.abs(edge).toFixed(1)}`,
+          rationale: `Model expects home ${modelHomeMargin >= 0 ? "+" : ""}${modelHomeMargin.toFixed(1)} margin, book spread ${pair.homeSpread.toFixed(1)} — model picks ${side === "home" ? game.homeTeam.abbreviation : game.awayTeam.abbreviation} to cover by ${Math.abs(edge).toFixed(1)}`,
         });
       }
     }

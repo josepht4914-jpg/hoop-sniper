@@ -1,3 +1,4 @@
+import type { AccuracyLedger } from "./services/analytics/accuracy";
 import type { SeasonRatings } from "./services/analytics/seasonElo";
 import type { SlateService } from "./services/slates/slateService";
 import { readFileSync } from "node:fs";
@@ -51,7 +52,12 @@ function deploymentRevision(): string | null {
 
 const publicDatabaseRead = /^\/api\/(?:games|players|analytics|matchups|elo|form|picks)(?:\/|$)/;
 
-export function buildServer(database = new DatabaseAvailability(prisma), slates?: Pick<SlateService, "read">, ratings?: Pick<SeasonRatings, "read">): FastifyInstance {
+export function buildServer(
+  database = new DatabaseAvailability(prisma),
+  slates?: Pick<SlateService, "read">,
+  ratings?: Pick<SeasonRatings, "read">,
+  accuracy?: Pick<AccuracyLedger, "read" | "recordSpreads">,
+): FastifyInstance {
   // Initialize Sentry before constructing Fastify so any boot-time
   // errors get reported. No-op when SENTRY_DSN isn't set.
   initSentry();
@@ -244,6 +250,13 @@ export function buildServer(database = new DatabaseAvailability(prisma), slates?
     return payload;
   });
 
+  app.get("/api/accuracy", async (_req, reply) => {
+    const payload = accuracy?.read();
+    if (!payload) return reply.code(503).header("Cache-Control", "no-store").header("Retry-After", "30")
+      .send({ error: "Waiting for pregame forecasts" });
+    return reply.header("Cache-Control", "public, max-age=30, s-maxage=60").send(payload);
+  });
+
   app.get("/api/ratings", async (req, reply) => {
     const {team} = req.query as {team?: string};
     if (team !== undefined && (typeof team !== "string" || !/^(?:[1-9]|[12]\d|30)$/.test(team)))
@@ -287,7 +300,7 @@ export function buildServer(database = new DatabaseAvailability(prisma), slates?
   app.register(matchupRoutes, { prefix: "/api/matchups" });
   app.register(eloRoutes, { prefix: "/api/elo" });
   app.register(formRoutes, { prefix: "/api/form" });
-  app.register(gamesRoutes, { prefix: "/api/games" });
+  app.register(gamesRoutes, { prefix: "/api/games", accuracy });
   app.register(picksRoutes, { prefix: "/api/picks" });
   app.register(subscriberRoutes, { prefix: "/api/subscribers" });
   // Feedback — public submit + admin-token-gated list/resolve.

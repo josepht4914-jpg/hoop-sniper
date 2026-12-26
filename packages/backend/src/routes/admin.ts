@@ -1,4 +1,5 @@
 import { FastifyInstance } from "fastify";
+import { marketPair } from "../services/analytics/marketPair";
 import { requireAdminToken } from "../services/auth/adminToken";
 import prisma from "../db";
 import { ingestPlayerGameLogs } from "../services/ingest/nbaPlayerGameLogs";
@@ -105,6 +106,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
   // routes gate on the shared ADMIN_TOKEN secret sent via the
   // x-admin-token header. Fail-closed: 503 when the env var is unset.
   app.addHook("preHandler", async (req, reply) => {
+    reply.header("Cache-Control", "private, no-store");
     if (!(await requireAdminToken(req, reply))) return;
   });
 
@@ -220,7 +222,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
   // "Recent Picks" section to grade the model's accuracy.
   app.get("/results", async (request) => {
     const { days } = request.query as { days?: string };
-    const windowDays = Math.min(Math.max(parseInt(days ?? "7", 10), 1), 60);
+    const windowDays = Math.min(Math.max(parseInt(days ?? "7", 10) || 7, 1), 60);
     const sinceWindow = new Date(Date.now() - windowDays * 86_400_000);
     // Anchor to the calibration reset date — same cutoff used by the
     // calibration loop. Pre-reset predictions used factor logic that
@@ -315,7 +317,8 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       lockedByGame.set(p.gameId, rows);
     }
 
-    const rows = games.filter(g => +g.date < Date.now() && (g.homeScore ?? 0) > 0 &&
+    const asOf = new Date();
+    const rows = games.filter(g => +g.date < +asOf && (g.homeScore ?? 0) > 0 &&
       (g.awayScore ?? 0) > 0 && g.homeScore !== g.awayScore).map((g) => {
       const homeScore = g.homeScore ?? 0;
       const awayScore = g.awayScore ?? 0;
@@ -324,24 +327,21 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       const actualHomeWon = homeScore > awayScore;
 
       const pred = g.predictions.find(p => p.predictedAt < g.date);
-      const validCapture = pred?.bookCapturedAt != null && pred.bookCapturedAt < g.date;
-      const totalRow = pred && validCapture && pred.bookTotalBook && pred.bookTotal != null &&
-          Number.isFinite(pred.bookTotal) && pred.bookTotal > 0
-        ? buildTotalRow(pred.calibratedTotal ?? pred.predictedTotal, actualTotal, pred.bookTotal)
+      const analysis = g.matchupAnalyses.find(a => a.generatedAt < g.date);
+      const pair = pred && marketPair(pred, analysis, g.date, asOf);
+      const totalRow = pair && pair.totalBook && pair.total != null &&
+          Number.isFinite(pair.total) && pair.total > 0 && Number.isFinite(pair.projectedTotal)
+        ? buildTotalRow(pair.projectedTotal, actualTotal, pair.total)
         : null;
-      const spreadRow = pred
+      const margin = pair?.margin ?? pred?.calibratedHomeMargin ?? pred?.predictedHomeMargin;
+      const spreadRow = margin != null && Number.isFinite(margin)
         ? buildSpreadRow(
-            pred.calibratedHomeMargin ?? pred.predictedHomeMargin,
-            actualHomeMargin,
-            g.homeTeam.abbreviation,
-            g.awayTeam.abbreviation,
-            validCapture ? pred.bookSpreadHome : null,
-            pred.bookSpreadBook,
+            margin, actualHomeMargin, g.homeTeam.abbreviation, g.awayTeam.abbreviation,
+            pair?.homeSpread, pair?.spreadBook,
           )
         : null;
       // The prediction table stores raw training probabilities. Grade only
       // the forecast actually displayed on the saved pregame matchup.
-      const analysis = g.matchupAnalyses.find(a => a.generatedAt < g.date);
       const published = analysis?.modelProjection as { homeWinProb?: unknown } | null;
       const probability = published?.homeWinProb;
       const moneylineRow = pred && typeof probability === "number" &&
@@ -415,6 +415,12 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
         actuals: { actualTotal, actualHomeMargin, actualHomeWon },
         total: totalRow,
         spread: spreadRow,
+        // Preserve the historical line for inspection without claiming
+        // that a revised model made a pick when the line was available.
+        unpairedSpread: !spreadRow?.ats && pred?.bookSpreadHome != null &&
+          Number.isFinite(pred.bookSpreadHome) && pred.bookSpreadBook
+          ? { line: pred.bookSpreadHome, book: pred.bookSpreadBook }
+          : null,
         moneyline: moneylineRow,
         players,
         hadPrediction: !!pred,

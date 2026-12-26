@@ -69,6 +69,7 @@ export function DashboardPage() {
             </p>
           )}
         </div>
+        <Link className="dash-accuracy" to="/accuracy">Forecast accuracy</Link>
       </header>
 
       {usesBackup && <GameForecasts/>}

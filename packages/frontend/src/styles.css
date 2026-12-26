@@ -37,8 +37,8 @@
 .lp-page {
   --ink: #152335;
   --court: #b5370a;
-  --rule: #c9c8c1;
-  background: #faf9f4;
+  --rule: #d6dce1;
+  background: #fff;
   color: var(--ink);
   min-height: 100vh;
   font-family: var(--lp-font-body);
@@ -54,18 +54,18 @@
   gap: 1rem;
 }
 .lp-nav {
-  border-bottom: 3px solid var(--ink);
-  padding-block: 1.35rem;
+  border-bottom: 2px solid var(--ink);
+  padding-block: 1.15rem;
 }
-.lp-nav nav { gap: clamp(1rem, 3vw, 2rem); font-size: .9rem; }
+.lp-nav nav { gap: clamp(.9rem, 2.5vw, 2rem); font-size: .95rem; }
 .lp-nav nav a { font-weight: 650; padding-block: .7rem; }
 .lp-page :focus-visible { outline: 3px solid #2288ca; outline-offset: 3px; }
 .lp-hero {
   display: grid;
-  grid-template-columns: minmax(0, 1.24fr) minmax(0, 1fr);
-  gap: clamp(2rem, 5vw, 4.5rem);
+  grid-template-columns: minmax(0, 1.13fr) minmax(0, 1fr);
+  gap: clamp(2rem, 4.2vw, 4rem);
   align-items: start;
-  padding-block: clamp(2rem, 4vw, 3.75rem);
+  padding-block: clamp(1.8rem, 3vw, 3rem);
 }
 .lp-dateline {
   display: flex;
@@ -90,7 +90,7 @@
 }
 .lp-game {
   display: grid;
-  grid-template-columns: 1fr 3.4ch minmax(5.4rem, 31%) 3.4ch 1fr;
+  grid-template-columns: minmax(0,1fr) 4.35ch minmax(5rem, 26%) 4.35ch minmax(0,1fr);
   align-items: center;
   min-height: 3.95rem;
   border-bottom: 1px solid var(--rule);
@@ -98,11 +98,11 @@
   font-size: clamp(.95rem, 1.6vw, 1.2rem);
   font-variant-numeric: tabular-nums;
 }
-.lp-game:hover { background: #efece1; }
+.lp-game:hover { background: #f2f5f8; }
 .lp-team { display: flex; gap: .45rem; align-items: center; font-weight: 770; }
 .lp-team > span { display: flex; }
 .lp-team:last-child { justify-content: flex-end; }
-.lp-status { font-size: .81rem; font-weight: 600; color: #4d5866; overflow-wrap: anywhere; }
+.lp-status { font-size: .9rem; font-weight: 600; color: #364558; overflow-wrap: anywhere; }
 .lp-fixtures p { margin-block: 1.5rem; }
 .lp-fixtures p a { text-decoration: underline; }
 .lp-fixtures small { display: block; color: #526171; font-size: .76rem; margin-top: .8rem; line-height: 1.6; }
@@ -187,17 +187,80 @@
 @media (max-width: 850px) {
   .lp-hero { grid-template-columns: minmax(0, 1fr); gap: 2rem; padding-block: 1.7rem; }
 }
+@media (max-width: 850px) {
+  .lp-nav { position: relative; padding-block: 1.05rem .25rem; gap: .5rem; }
+  .lp-nav nav { width: 100%; gap: .15rem .3rem; font-size: clamp(.81rem, 3.54vw, .95rem); }
+  .lp-nav .lp-record { position: absolute; right: 0; top: .7rem; }
+}
 @media (max-width: 580px) {
-  .lp-nav { padding-block: .9rem .2rem; gap: .4rem; }
-  .lp-nav nav { width: 100%; gap: .15rem; font-size: clamp(.74rem, 3.55vw, .85rem); }
   .lp-game { font-size: .9rem; min-height: 3.55rem; }
   .lp-team { gap: .2rem; }
-  .lp-status { font-size: .74rem; }
+  .lp-status { font-size: .79rem; }
   .lp-page .lp-open { display: flex; justify-content: space-between; }
 }
 @media (max-width: 365px) {
   .lp-team > span { display: none; }
   .lp-nav nav a { letter-spacing: -.015em; }
+  .lp-nav nav { font-size: .8rem; gap: .15rem .2rem; }
+  .lp-nav > span > span { font-size: 1.2rem !important; }
+}
+
+/* Keep game time, scores and probabilities on separate axes. */
+.lp-nav nav .lp-record {
+  color: #973407;
+  padding: .6rem .9rem;
+  border: 1px solid #c5663b;
+  border-radius: 4px;
+}
+.lp-nav nav .lp-record:hover { background: #fff3e9; }
+.lp-columns {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  color: #526171;
+  font-weight: 600;
+  font-size: .875rem;
+  padding: .7rem 0;
+  border-bottom: 1px solid var(--rule);
+}
+.lp-columns span:last-child { text-align: right; }
+.lp-odds { color: #45576c; font-size: .9rem; font-weight: 600; }
+.lp-fixtures .lp-key { font-size: .9rem; color: #45576c; margin: 1rem 0 .4rem; }
+.lp-unavailable { margin: 0 0 1rem; }
+.lp-unavailable button { padding: .6rem 0; color: var(--court); border: 0; background: transparent; cursor: pointer; font-weight: 600; }
+.lp-forecast .match-picker {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(7rem, 100%), 1fr));
+  gap: 1px;
+  border: 1px solid #d2dae2;
+  background: #d2dae2;
+  margin: 0;
+}
+.lp-page .lp-forecast .match-picker button {
+  font: 650 .875rem/1.4 var(--lp-font-body);
+  padding: .5rem .22rem;
+  background: #f3f6f9;
+  border: none;
+  border-radius: 0;
+  white-space: nowrap;
+}
+.lp-page .lp-forecast .match-picker button:hover { background: #fff1e6; }
+.lp-page .lp-forecast .match-picker button[aria-pressed="true"] {
+  background: #fff;
+  color: #943006;
+  box-shadow: inset 0 -3px var(--court);
+}
+.lp-forecast .match-picker small { font-size: .8125rem; margin: 0; }
+.forecast-links { display: flex; flex-wrap: wrap; gap: 0 1rem; justify-content: space-between; }
+.forecast-links a { text-decoration: underline; text-underline-offset: .22em; }
+.lp-page .lp-forecast .forecast { padding: clamp(1rem, 2vw, 1.65rem); }
+.lp-page .lp-forecast .forecast table { font-size: 1rem; }
+.lp-page .lp-forecast .forecast small, .lp-page .lp-forecast .forecast .forecast-source { font-size: .83rem; }
+@media(max-width: 520px) {
+  .lp-forecast .match-picker {grid-template-columns: repeat(auto-fit,minmax(6.5rem,1fr));}
+  .lp-page .lp-forecast .forecast table { font-size: .91rem; }
+  .lp-odds { font-size: .81rem; }
+  .lp-team > span { max-width: 1.55rem; }
+  .lp-team > span > * { max-width: 100%; object-fit: contain; }
 }
 
 /* Recovery buttons in ErrorBoundary */
@@ -463,7 +526,7 @@ body {
   font-size: 1.05rem;
   line-height: 1;
 }
-@media (max-width: 980px) {
+@media (max-width: 1060px) {
   .lfg-nav { flex-wrap: nowrap; gap: .55rem; }
   .lfg-nav-toggle {
     display: inline-flex;
@@ -1577,9 +1640,9 @@ h4 { font-size: 1rem; }
 @media (max-width: 1199px) {
   .fb-trigger-label { display: none; }
 }
-@media (min-width: 981px) and (max-width: 1199px) {
+@media (min-width: 1061px) and (max-width: 1299px) {
   .lfg-nav { gap: .75rem; }
-  .lfg-nav-link { padding-inline: .55rem; }
+  .lfg-nav-link { padding-inline: .52rem; }
 }
 @media (min-width: 1200px) {
   .lfg-nav { padding-right: 166px; }
@@ -2422,4 +2485,22 @@ h4 { font-size: 1rem; }
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
   }
+}
+
+/* Let an operator's two additional links wrap within the sticky header
+   without obstructing the theme or feedback buttons. */
+.lfg-nav-brand,.lfg-nav-link { white-space: nowrap; }
+.lfg-nav-brand,.lfg-theme-toggle { flex-shrink: 0; }
+.lfg-nav-link { min-height: 44px; display: flex; align-items: center; }
+.lfg-nav .lfg-nav-links { min-width: 0; }
+.dash-accuracy {
+  display: inline-block;
+  color: var(--app-accent);
+  font-weight: 650;
+  text-underline-offset: .2rem;
+  padding-block: .7rem;
+}
+@media (min-width: 1061px) {
+  .lfg-nav-links { flex-wrap: wrap; }
+  .lfg-nav.with-operator .lfg-nav-link { padding-inline: .5rem; }
 }
