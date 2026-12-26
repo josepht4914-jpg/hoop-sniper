@@ -50,6 +50,7 @@ export class AccuracyLedger {
   private retiring?: Archive;
   private writing = Promise.resolve();
   private volatile = false;
+  private preserveFile = false;
   private stale = false;
   constructor(private options: {
     file?: string; now?: () => number; warn?: (message: string) => void;
@@ -65,15 +66,24 @@ export class AccuracyLedger {
           new Set(data.games.map(g => g.id)).size !== data.games.length ||
           data.games.some(g => Date.parse(g.captured) > now ||
             (g.experimental && Date.parse(g.experimental.captured) > now) ||
-            (g.spread && Date.parse(g.spread.captured) > now) || (g.final && Date.parse(g.tip) >= Date.parse(data.checked)))) return;
+            (g.spread && Date.parse(g.spread.captured) > now) || (g.final && Date.parse(g.tip) >= Date.parse(data.checked)))) {
+        throw new Error("Untrusted forecast archive");
+      }
       this.data = data;
+      this.preserveFile = false;
+      this.volatile = false;
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "ENOENT") this.options.warn?.("Accuracy archive unavailable");
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
+      // A read failure is not an empty season. Keep observing in memory
+      // while preserving the on-disk record for inspection and recovery.
+      this.preserveFile = true;
+      this.volatile = true;
+      this.options.warn?.("Accuracy archive unavailable, original preserved");
     }
   }
   private persist() {
     const file = this.options.file;
-    if (!file) return Promise.resolve();
+    if (!file || this.preserveFile) return Promise.resolve();
     this.writing = this.writing.then(async () => {
       await mkdir(dirname(file), { recursive: true });
       const store = async (target: string, data: Archive) => {

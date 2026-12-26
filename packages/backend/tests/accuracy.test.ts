@@ -149,3 +149,22 @@ test("persists the old season before replacing the active file", async () => {
     expect(JSON.parse(await readFile(file, "utf8")).season).toBe("2027-28");
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test("keeps an unreadable or inconsistent archive intact when observing new games", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "accuracy-preserve-"));
+  const now = tip - 25 * 3_600_000;
+  const file = join(dir, "accuracy-v1.json");
+  try {
+    for (const content of ["{", JSON.stringify({
+      season: "2026-27", checked: iso(now + 1000), started: iso(now), games: [],
+    })]) {
+      await writeFile(file, content);
+      const store = new AccuracyLedger({ file, now: () => now });
+      await store.restore();
+      await store.observe(board(now));
+      expect(store.read()?.volatile).toBe(true);
+      expect(store.read()?.games).toHaveLength(1);
+      expect(await readFile(file, "utf8")).toBe(content);
+    }
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
