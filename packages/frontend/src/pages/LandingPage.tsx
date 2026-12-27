@@ -8,6 +8,7 @@ import { Logo } from "../components/Logo";
 import { DocumentHead } from "../components/DocumentHead";
 import { TeamLogo } from "../components/TeamLogo";
 import { useScoreboard } from "../hooks/useScoreboard";
+import { teamColor } from "../lib/teamColors";
 import { track } from "../lib/analytics";
 
 // An explicitly fictional game log keeps the tutorial usable in the
@@ -77,6 +78,12 @@ function TodaysGames({ forecasts }: { forecasts: Forecast[] }) {
       : undefined;
     return { game, home: forecast ? Math.round(forecast.homeWin * 100) : null };
   });
+  const record = (abbr: string) => {
+    const team = ratings?.rows.find(row => row.abbreviation === abbr);
+    return team && <span className="lp-record-line" aria-label={team.wins + " wins, " + team.losses + " losses"}>
+      {team.wins}–{team.losses}
+    </span>;
+  };
   const date = showingTomorrow ? previews[0].tip : board?.checked;
   return (
     <section className="lp-fixtures" aria-labelledby="scores-title">
@@ -85,6 +92,10 @@ function TodaysGames({ forecasts }: { forecasts: Forecast[] }) {
         {date && <span>{date.toLocaleDateString("en-US", {
           weekday: "short", month: "short", day: "numeric", timeZone: "America/New_York",
         })} ET</span>}
+        <Link className="lp-open" to="/dashboard"
+          onClick={() => track("open_app_clicked", { source: "landing" })}>
+          Open game board
+        </Link>
       </div>
       {!board ? (
         <p role="status">{failed ? "We couldn’t reach ESPN for today’s games." : "Checking today’s games…"}</p>
@@ -100,17 +111,29 @@ function TodaysGames({ forecasts }: { forecasts: Forecast[] }) {
           </div>
           {fixtures.map(({ game, home }) => (
               <Link key={game.id} className="lp-game" to={"/nba/games/" + game.id}>
-                <span className="lp-team"><span aria-hidden="true"><TeamLogo abbr={game.away} size={30} /></span>{game.away}</span>
+                <span className="lp-team">
+                  <span className="lp-emblem" aria-hidden="true"><TeamLogo abbr={game.away} size={34} /></span>
+                  <span>{game.away}{home !== null && record(game.away)}</span>
+                </span>
                 {home === null ? <strong>{game.awayScore}</strong> :
                   <span className="lp-odds" aria-label={game.away + " Elo win chance " + (100 - home) + "%"}>{100 - home}%</span>}
-                <span className="lp-status">{game.status}</span>
+                <span className="lp-status">
+                  {game.status}
+                  {home !== null && <span className="lp-balance" aria-hidden="true">
+                    <span style={{ width: (100 - home) + "%", background: teamColor(game.away) }} />
+                    <span style={{ width: home + "%", background: teamColor(game.home) }} />
+                  </span>}
+                </span>
                 {home === null ? <strong>{game.homeScore}</strong> :
                   <span className="lp-odds" aria-label={game.home + " Elo win chance " + home + "%"}>{home}%</span>}
-                <span className="lp-team">{game.home}<span aria-hidden="true"><TeamLogo abbr={game.home} size={30} /></span></span>
+                <span className="lp-team">
+                  <span>{game.home}{home !== null && record(game.home)}</span>
+                  <span className="lp-emblem" aria-hidden="true"><TeamLogo abbr={game.home} size={34} /></span>
+                </span>
               </Link>
           ))}
           {fixtures.some(f => f.home !== null) && (
-            <p className="lp-key">Percentages show <Link to="/elo">pregame Elo win chances</Link>.</p>
+            <p className="lp-key">Percentages show <Link to="/elo">pregame Elo win chances</Link>. Records show wins and losses.</p>
           )}
           {showingTomorrow ? (
             <small>ESPN schedule · Games with player projections · Times may change</small>
@@ -129,10 +152,6 @@ function TodaysGames({ forecasts }: { forecasts: Forecast[] }) {
           <button className="dash-refresh" type="button" onClick={retry}>Retry ESPN scores</button>
         </div>
       )}
-      <Link className="lp-open" to="/dashboard"
-        onClick={() => track("open_app_clicked", { source: "landing" })}>
-        Open game board
-      </Link>
     </section>
   );
 }
@@ -144,6 +163,7 @@ export function LandingPage() {
   return (
     <div className="lp-page">
       <DocumentHead title="NBA scores, player projections and matchups" canonical="/" />
+      <a className="lfg-skip-link" href="#scores">Skip to scores</a>
       <header className="lp-nav">
         <Logo size={32} withWordmark variant="mono" />
         <nav aria-label="Basketball tools">
@@ -155,7 +175,7 @@ export function LandingPage() {
           <Link className="lp-record" to="/accuracy">Accuracy</Link>
         </nav>
       </header>
-      <main className="lp-hero">
+      <main className="lp-hero" id="scores">
         <TodaysGames forecasts={slate.games} />
         {slate.loading ? (
           <div className="forecast-pending" role="status">Loading player projections…</div>

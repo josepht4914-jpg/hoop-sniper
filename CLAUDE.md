@@ -6,6 +6,8 @@ and all automated email were removed). Backend in `packages/backend/`
 (Fastify + Prisma + TypeScript), frontend in `packages/frontend/`
 (Vite + React, route-level code splitting).
 
+Read [DESIGN.md](DESIGN.md) before UI work. Follow its component and responsive checks, and keep it current when shared design decisions change.
+
 ## Architecture invariants
 
 - **No auth for users.** Every read endpoint is public; abuse control is

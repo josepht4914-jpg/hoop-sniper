@@ -74,7 +74,10 @@ function Explanation({ player: p, opponent }: { player: ForecastPlayer; opponent
 function StatTable({ game, limit }: { game: Forecast; limit?: number }) {
   const [expanded, setExpanded] = useState("");
   const [sort, setSort] = useState<{ key: Stat; desc: boolean }>({ key: "pts", desc: true });
+  // The bars compare only the displayed players within this game's active sort.
   const rows = [...game.players].sort((a, b) => (b[sort.key] - a[sort.key]) * (sort.desc ? 1 : -1));
+  const visible = rows.slice(0, limit);
+  const max = visible.reduce((value, player) => Math.max(value, player[sort.key]), 0);
   return (
     <table aria-label={game.away + " at " + game.home + " player projections"}>
       <thead><tr>
@@ -89,7 +92,7 @@ function StatTable({ game, limit }: { game: Forecast; limit?: number }) {
         ))}
       </tr></thead>
       <tbody>
-        {rows.slice(0, limit).map(player => {
+        {visible.map(player => {
           const key = player.team + "/" + (player.id ?? player.name);
           const open = expanded === key;
           return (
@@ -105,9 +108,16 @@ function StatTable({ game, limit }: { game: Forecast; limit?: number }) {
                     </button>
                   ) : <>{player.name}<small>{player.team}{player.status && <strong> · {player.status}</strong>}</small></>}
                 </th>
-                <td>{player.pts.toFixed(1)}</td>
-                <td>{player.reb.toFixed(1)}</td>
-                <td>{player.ast.toFixed(1)}</td>
+                {(Object.keys(stats) as Stat[]).map(stat => (
+                  <td key={stat} className={stat === sort.key ? "forecast-selected" : undefined}>
+                    {player[stat].toFixed(1)}
+                    {stat === sort.key && max > 0 && (
+                      <span className="forecast-meter" aria-hidden="true">
+                        <span style={{ width: (100 * Math.max(0, player[stat]) / max) + "%" }} />
+                      </span>
+                    )}
+                  </td>
+                ))}
               </tr>
               {open && <tr><td colSpan={4}>
                 <Explanation player={player} opponent={player.team === game.home ? game.away : game.home}/>

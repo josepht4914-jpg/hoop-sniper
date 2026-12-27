@@ -29,6 +29,7 @@
   /* Type families: Display vs body. Inter is fine fallback; if you
      ever bring in real fonts (e.g. Inter Display, Söhne, GT America
      Mono for stats), update these and the rest cascades. */
+  --headline: Georgia, "Times New Roman", serif;
   --lp-font-display: "Inter Display", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --lp-font-body: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --lp-font-mono: "JetBrains Mono", "SF Mono", Consolas, monospace;
@@ -37,6 +38,7 @@
 .lp-page {
   --ink: #152335;
   --court: #b5370a;
+  --accent: #ff985e;
   --rule: #d6dce1;
   background: #fff;
   color: var(--ink);
@@ -54,30 +56,35 @@
   gap: 1rem;
 }
 .lp-nav {
-  border-bottom: 2px solid var(--ink);
-  padding-block: 1.15rem;
+  border-top: 5px solid var(--ink);
+  border-bottom: 1px solid var(--ink);
+  padding-block: .9rem;
 }
+.lp-nav > span > span { letter-spacing: -.055em !important; }
 .lp-nav nav { gap: clamp(.9rem, 2.5vw, 2rem); font-size: .95rem; }
-.lp-nav nav a { font-weight: 650; padding-block: .7rem; }
+.lp-nav nav a { display: flex; align-items: center; min-height: 44px; font-weight: 600; padding-block: .55rem; }
+.lp-nav nav a:hover { text-decoration: underline; text-underline-offset: .3em; }
 .lp-page :focus-visible { outline: 3px solid #2288ca; outline-offset: 3px; }
 .lp-hero {
   display: grid;
-  grid-template-columns: minmax(0, 1.13fr) minmax(0, 1fr);
-  gap: clamp(2rem, 4.2vw, 4rem);
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: clamp(1.5rem, 3vw, 3rem);
   align-items: start;
-  padding-block: clamp(1.8rem, 3vw, 3rem);
+  padding-block: clamp(1.6rem, 2.4vw, 2.4rem);
 }
 .lp-dateline {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: .35rem;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: 1.25rem auto;
+  align-items: center;
+  gap: .3rem .5rem;
   padding-bottom: 1rem;
-  border-bottom: 1px solid var(--ink);
+  border-bottom: 2px solid var(--ink);
 }
+.lp-dateline > span { grid-area: 1 / 1; }
 .lp-dateline h1 {
-  font: 700 clamp(2rem, 3.5vw, 3.1rem)/1.05 Georgia, serif;
+  grid-area: 2 / 1;
+  font: 700 clamp(2rem, 3.2vw, 2.95rem)/1.05 var(--headline);
   color: var(--ink);
   letter-spacing: -.045em;
   margin: 0;
@@ -92,30 +99,44 @@
   display: grid;
   grid-template-columns: minmax(0,1fr) 4.35ch minmax(5rem, 26%) 4.35ch minmax(0,1fr);
   align-items: center;
-  min-height: 3.95rem;
+  min-height: 4.4rem;
   border-bottom: 1px solid var(--rule);
   text-align: center;
-  font-size: clamp(.95rem, 1.6vw, 1.2rem);
+  font-size: clamp(.94rem, 1.4vw, 1.15rem);
   font-variant-numeric: tabular-nums;
 }
-.lp-game:hover { background: #f2f5f8; }
-.lp-team { display: flex; gap: .45rem; align-items: center; font-weight: 770; }
-.lp-team > span { display: flex; }
-.lp-team:last-child { justify-content: flex-end; }
+.lp-page .lp-game:hover { background: #f2f5f8; color: var(--ink); }
+.lp-game:hover .lp-status { text-decoration: underline; text-underline-offset: 2px; }
+.lp-game strong { font-size: 1.2em; letter-spacing: -.035em; }
+.lp-record-line { display: block; color: #526171; font: 500 .75rem/1.35 var(--lp-font-mono); }
+.lp-balance { display: flex; width: 82%; height: 5px; margin: .42rem auto 0; }
+.lp-balance span + span { box-shadow: inset 2px 0 white; }
+.lp-team { display: flex; gap: .55rem; align-items: center; font-weight: 750; text-align: left; line-height: 1.3; }
+.lp-emblem { display: flex; }
+.lp-team:last-child { justify-content: flex-end; text-align: right; }
 .lp-status { font-size: .9rem; font-weight: 600; color: #364558; overflow-wrap: anywhere; }
 .lp-fixtures p { margin-block: 1.5rem; }
 .lp-fixtures p a { text-decoration: underline; }
 .lp-fixtures small { display: block; color: #526171; font-size: .76rem; margin-top: .8rem; line-height: 1.6; }
 .lp-page .lp-open {
+  grid-area: 1 / 2 / 3;
   display: inline-flex;
   align-items: center;
-  color: #fff;
+  justify-content: center;
+  align-self: start;
+  min-height: 44px;
+  color: white;
   background: var(--court);
-  gap: 1rem;
-  margin-top: 1.3rem;
-  padding: .9rem 1.15rem;
-  border-radius: 3px;
-  font-weight: 750;
+  padding: .6rem .85rem;
+  border-radius: 2px;
+  font-size: .9rem;
+  font-weight: 650;
+}
+@media (max-width: 600px), (min-width: 851px) and (max-width: 1120px) {
+  .lp-dateline { grid-template-rows: auto auto; gap: .55rem .25rem; }
+  .lp-dateline h1 { grid-column: 1 / -1; }
+  .lp-page .lp-open { grid-row: 1; font-size: .8rem; padding: .4rem .6rem; }
+  .lp-dateline > span { font-size: .73rem; letter-spacing: .035em; }
 }
 .lp-page .lp-open:hover { background: #902d0b; color: #fff; }
 .lp-tutorial { font-size: .87rem; }
@@ -193,37 +214,39 @@
   .lp-nav .lp-record { position: absolute; right: 0; top: .7rem; }
 }
 @media (max-width: 580px) {
-  .lp-game { font-size: .9rem; min-height: 3.55rem; }
+  .lp-game { font-size: .9rem; min-height: 3.95rem; grid-template-columns: minmax(0,1fr) 4.2ch minmax(5.45rem, 25%) 4.2ch minmax(0,1fr); }
   .lp-team { gap: .2rem; }
   .lp-status { font-size: .79rem; }
-  .lp-page .lp-open { display: flex; justify-content: space-between; }
+}
+@media (max-width: 444px) {
+  .lp-emblem { display: none; }
 }
 @media (max-width: 365px) {
-  .lp-team > span { display: none; }
   .lp-nav nav a { letter-spacing: -.015em; }
-  .lp-nav nav { font-size: .8rem; gap: .15rem .2rem; }
+  .lp-nav nav { font-size: .77rem; gap: .15rem .2rem; }
   .lp-nav > span > span { font-size: 1.2rem !important; }
 }
 
 /* Keep game time, scores and probabilities on separate axes. */
 .lp-nav nav .lp-record {
-  color: #973407;
-  padding: .6rem .9rem;
-  border: 1px solid #c5663b;
-  border-radius: 4px;
+  color: var(--court);
+  padding: .5rem .75rem;
+  border: 1px solid currentColor;
+  border-radius: 2px;
 }
 .lp-nav nav .lp-record:hover { background: #fff3e9; }
 .lp-columns {
   display: grid;
   grid-template-columns: 1fr auto 1fr;
-  color: #526171;
-  font-weight: 600;
-  font-size: .875rem;
+  color: #46576a;
+  font: 600 .76rem/1.4 var(--lp-font-mono);
+  text-transform: uppercase;
+  letter-spacing: .06em;
   padding: .7rem 0;
   border-bottom: 1px solid var(--rule);
 }
 .lp-columns span:last-child { text-align: right; }
-.lp-odds { color: #45576c; font-size: .9rem; font-weight: 600; }
+.lp-odds { color: var(--ink); font-size: 1em; font-weight: 650; }
 .lp-fixtures .lp-key { font-size: .9rem; color: #45576c; margin: 1rem 0 .4rem; }
 .lp-unavailable { margin: 0 0 1rem; }
 .lp-unavailable button { padding: .6rem 0; color: var(--court); border: 0; background: transparent; cursor: pointer; font-weight: 600; }
@@ -259,8 +282,6 @@
   .lp-forecast .match-picker {grid-template-columns: repeat(auto-fit,minmax(6.5rem,1fr));}
   .lp-page .lp-forecast .forecast table { font-size: .91rem; }
   .lp-odds { font-size: .81rem; }
-  .lp-team > span { max-width: 1.55rem; }
-  .lp-team > span > * { max-width: 100%; object-fit: contain; }
 }
 
 /* Recovery buttons in ErrorBoundary */
@@ -320,22 +341,23 @@
 /* Global app design system */
 :root,
 [data-theme="dark"] {
-  --app-bg: #0b1020;
-  --app-bg-soft: #0f1528;
-  --app-surface: #131a2c;
-  --app-surface-2: #1a2240;
+  --app-bg: #0c131e;
+  --app-bg-soft: #101a28;
+  --app-surface: #152335;
+  --app-surface-2: #203146;
   --app-surface-hover: rgba(180, 195, 230, 0.04);
-  --app-border: rgba(180, 195, 230, 0.09);
-  --app-border-strong: rgba(180, 195, 230, 0.18);
+  --app-border: #334357;
+  --app-border-strong: #44566c;
   --app-border-active: rgba(255, 122, 61, 0.4);
 
   --app-text: #ecf0fa;
   --app-text-2: #b8c1d9;
-  --app-text-3: #7d869f;
-  --app-text-4: #525b73;
+  --app-text-3: #a5b4c7;
+  --app-text-4: #99a9bc;
 
-  --app-accent: #ff7a3d;
-  --app-accent-hot: #ff5e1a;
+  --app-accent: #ff985e;
+  --app-on-accent: #0c131e;
+  --app-accent-hot: #ffb384;
   --app-accent-soft: rgba(255, 122, 61, 0.12);
   --app-accent-glow: rgba(255, 122, 61, 0.25);
 
@@ -350,10 +372,10 @@
   --app-font-body: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --app-font-mono: "JetBrains Mono", "SF Mono", Consolas, monospace;
 
-  --app-radius-sm: 6px;
-  --app-radius: 10px;
-  --app-radius-lg: 14px;
-  --app-radius-xl: 18px;
+  --app-radius-sm: 2px;
+  --app-radius: 4px;
+  --app-radius-lg: 6px;
+  --app-radius-xl: 8px;
 
   /* Tier tokens — shared between BestBetsPage's inline tierStyles()
      function (lib/betDisplay.ts) and Dashboard's CSS-class PickCard
@@ -372,30 +394,31 @@
 }
 
 [data-theme="light"] {
-  --app-bg: #f7f8fb;
+  --app-bg: #f6f8fa;
   --app-bg-soft: #ffffff;
   --app-surface: #ffffff;
   --app-surface-2: #f1f4fa;
   --app-surface-hover: rgba(15, 21, 40, 0.03);
-  --app-border: rgba(15, 21, 40, 0.08);
-  --app-border-strong: rgba(15, 21, 40, 0.15);
+  --app-border: #d6dce1;
+  --app-border-strong: #b9c4cf;
   --app-border-active: rgba(255, 122, 61, 0.5);
 
-  --app-text: #0b1020;
+  --app-text: #152335;
   --app-text-2: #3a425a;
-  --app-text-3: #6b7390;
-  --app-text-4: #9aa1b8;
+  --app-text-3: #526171;
+  --app-text-4: #586779;
 
-  --app-accent: #ea580c;
-  --app-accent-hot: #c2410c;
+  --app-accent: #a23409;
+  --app-on-accent: #fff;
+  --app-accent-hot: #812803;
   --app-accent-soft: rgba(234, 88, 12, 0.1);
   --app-accent-glow: rgba(234, 88, 12, 0.18);
 
-  --app-pos: #16a34a;
+  --app-pos: #147339;
   --app-pos-soft: rgba(22, 163, 74, 0.1);
-  --app-neg: #dc2626;
+  --app-neg: #b42324;
   --app-neg-soft: rgba(220, 38, 38, 0.1);
-  --app-warn: #d97706;
+  --app-warn: #905008;
   --app-warn-soft: rgba(217, 119, 6, 0.1);
 }
 
@@ -482,18 +505,20 @@ body {
 .lfg-nav {
   display: flex;
   align-items: center;
-  gap: 1.25rem;
-  padding: 0.85rem clamp(1rem, 3vw, 2rem);
-  background: rgba(11, 16, 32, 0.75);
-  backdrop-filter: saturate(180%) blur(14px);
-  -webkit-backdrop-filter: saturate(180%) blur(14px);
-  border-bottom: 1px solid var(--app-border);
+  gap: 1rem;
+  padding: .65rem max(clamp(1rem, 3vw, 2rem), calc((100% - 1336px) / 2));
+  background: var(--app-bg-soft);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-bottom: 1px solid var(--app-border-strong);
   position: sticky;
   top: 0;
   z-index: 30;
 }
-[data-theme="light"] .lfg-nav {
-  background: rgba(255, 255, 255, 0.85);
+.lfg-main :focus-visible, .lfg-nav :focus-visible {
+  outline: 2px solid var(--app-accent);
+  outline-offset: 2px;
+  scroll-margin-top: 6rem;
 }
 
 .lfg-nav-brand {
@@ -566,7 +591,7 @@ body {
   color: var(--app-text-2);
   font-size: 0.9rem;
   font-weight: 500;
-  padding: 0.5rem 0.85rem;
+  padding: .5rem clamp(.4rem, .7vw, .85rem);
   border-radius: var(--app-radius-sm);
   transition: color 0.15s, background 0.15s;
 }
@@ -575,11 +600,16 @@ body {
   background: var(--app-surface-hover);
 }
 .lfg-nav-link.is-active {
+  font-weight: 650;
   color: var(--app-accent);
-  background: var(--app-accent-soft);
+  background: transparent;
+  box-shadow: inset 0 -2px currentColor;
 }
 
 .lfg-theme-toggle {
+  min-width: 44px;
+  min-height: 44px;
+  justify-content: center;
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
@@ -612,8 +642,8 @@ body {
   top: 0.5rem;
   left: 0.5rem;
   z-index: 100;
-  background: var(--app-accent);
-  color: #fff;
+  background: var(--app-text);
+  color: var(--app-bg);
   padding: 0.5rem 0.85rem;
   border-radius: var(--app-radius);
   text-decoration: none;
@@ -648,12 +678,10 @@ body {
   letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--app-text-3);
-  opacity: 0.75;
 }
 .lfg-footer-disclaimer {
   max-width: 60ch;
   color: var(--app-text-3);
-  opacity: 0.78;
 }
 
 /* ─────────────────────────────────────────────────────────────────
@@ -677,23 +705,23 @@ body {
 }
 .dash-hero-content {
   flex: 1;
-  min-width: 280px;
+  min-width: min(100%, 280px);
 }
 .dash-hero-eyebrow {
   font-family: var(--app-font-mono);
   font-size: 0.78rem;
   font-weight: 600;
-  letter-spacing: 0.18em;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--app-accent);
   margin-bottom: 0.5rem;
   display: block;
 }
 .dash-hero-title {
-  font-family: var(--app-font-display);
-  font-size: clamp(1.8rem, 3.5vw, 2.6rem);
-  font-weight: 800;
-  letter-spacing: -0.025em;
+  font-family: var(--headline);
+  font-size: clamp(2.1rem, 3.8vw, 3.4rem);
+  font-weight: 700;
+  letter-spacing: -.045em;
   margin: 0 0 0.5rem;
   line-height: 1.1;
 }
@@ -1040,17 +1068,18 @@ body {
 .dash-game-list {
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
+  gap: 1px;
+  background: var(--app-border);
+  border: 1px solid var(--app-border);
 }
 .dash-game-row {
   display: grid;
   grid-template-columns: 80px 1fr auto 1fr 24px;
   align-items: center;
-  gap: 0.85rem;
+  gap: .7rem;
   background: var(--app-surface);
-  border: 1px solid var(--app-border);
-  border-radius: var(--app-radius);
-  padding: 0.85rem 1.1rem;
+  font-variant-numeric: tabular-nums;
+  padding: .85rem 1rem;
   text-decoration: none;
   color: inherit;
   transition: border-color 0.15s, background 0.15s;
@@ -1276,10 +1305,12 @@ body {
   margin-bottom: 0.5rem;
 }
 .lfg-page-title {
-  font-family: var(--app-font-display);
-  font-size: clamp(1.6rem, 3vw, 2.2rem);
-  font-weight: 800;
-  letter-spacing: -0.025em;
+  font-family: var(--headline);
+  font-size: clamp(2rem, 3.5vw, 3rem);
+  font-weight: 700;
+  letter-spacing: -.04em;
+  background: none;
+  -webkit-text-fill-color: currentColor;
   margin: 0 0 0.5rem;
 }
 .lfg-page-lead {
@@ -1314,14 +1345,16 @@ body {
   cursor: not-allowed;
 }
 .lfg-btn-primary {
+  box-shadow: none;
   background: var(--app-accent);
   border-color: var(--app-accent);
-  color: #fff;
+  color: var(--app-on-accent);
 }
 .lfg-btn-primary:hover:not(:disabled) {
+  box-shadow: none;
   background: var(--app-accent-hot);
   border-color: var(--app-accent-hot);
-  color: #fff;
+  color: var(--app-on-accent);
 }
 
 .lfg-error-banner {
@@ -1903,8 +1936,9 @@ h4 { font-size: 1rem; }
   color: var(--app-text);
 }
 .fb-btn-primary {
+  box-shadow: none;
   background: var(--app-accent);
-  color: #fff;
+  color: var(--app-on-accent);
   border: 1px solid var(--app-accent);
   font-family: inherit;
   font-size: 0.9rem;
@@ -1915,6 +1949,7 @@ h4 { font-size: 1rem; }
   transition: background 0.15s, border-color 0.15s, transform 0.1s;
 }
 .fb-btn-primary:hover:not(:disabled) {
+  box-shadow: none;
   background: var(--app-accent-hot);
   border-color: var(--app-accent-hot);
   transform: translateY(-1px);
@@ -2194,14 +2229,16 @@ h4 { font-size: 1rem; }
    referenced on AdminPage, MatchupExplorer, UpcomingGamesPage etc but
    only the single-dash `.lfg-btn-primary` was defined. */
 .lfg-btn--primary {
+  box-shadow: none;
   background: var(--app-accent);
   border-color: var(--app-accent);
-  color: #fff;
+  color: var(--app-on-accent);
 }
 .lfg-btn--primary:hover:not(:disabled) {
+  box-shadow: none;
   background: var(--app-accent-hot);
   border-color: var(--app-accent-hot);
-  color: #fff;
+  color: var(--app-on-accent);
 }
 .lfg-btn--ghost {
   background: transparent;
@@ -2481,8 +2518,12 @@ h4 { font-size: 1rem; }
   }
 }
 @media (min-width: 1000px) {
+  .scoreboard-backup .dash-game-row { border: 1px solid var(--app-border); }
   .scoreboard-backup .dash-game-list {
     display: grid;
+    background: transparent;
+    border: 0;
+    gap: .5rem;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
   }
 }
@@ -2496,9 +2537,13 @@ h4 { font-size: 1rem; }
 .dash-accuracy {
   display: inline-block;
   color: var(--app-accent);
+  background: transparent;
   font-weight: 650;
+  text-decoration: underline;
   text-underline-offset: .2rem;
-  padding-block: .7rem;
+  border: 0;
+  padding: .7rem 0;
+  margin: 0;
 }
 @media (min-width: 1061px) {
   .lfg-nav-links { flex-wrap: wrap; }
