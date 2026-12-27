@@ -1,0 +1,122 @@
+name: Public navigation check
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [".github/workflows/public-navigation.yml"]
+
+# Exercise the public site without checkout, credentials or write requests.
+permissions: {}
+jobs:
+  navigation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check live navigation on desktop and phone
+        run: |
+          npm install --ignore-scripts --no-audit --no-fund --no-save playwright-core@1.56.1
+          node <<'JS'
+          const { chromium } = require('playwright-core');
+          const assert = require('node:assert/strict');
+          const baseURL = 'https://hoopsniper.vercel.app';
+          async function check(browser, width) {
+            const phone = width < 600;
+            const page = await browser.newPage({ baseURL, viewport: { width, height: 900 },
+              isMobile: phone, hasTouch: phone, serviceWorkers: 'block' });
+            const errors = [];
+            page.on('pageerror', err => errors.push(err.message));
+            const site = new Set(['/accuracy','/dashboard','/projections','/upcoming','/players',
+              '/matchups','/elo','/best-bets','/intelligence']);
+            const feeds = new Set(['/scores/data','/scores/nba','/api/defenders','/api/gamelog',
+              '/api/shots','/api/accuracy','/api/reviews','/api/ratings','/api/slate']);
+            const primary = new Set(['/api/players','/api/elo','/api/games/upcoming']);
+            await page.context().route('**/*', r => {
+              const u = new URL(r.request().url());
+              if (!['GET','HEAD','OPTIONS'].includes(r.request().method()) ||
+                  [...u.searchParams.keys()].some(k => /refresh|force|recompute/i.test(k))) return r.abort();
+              const allowed = u.origin === baseURL
+                ? site.has(u.pathname) || feeds.has(u.pathname) || primary.has(u.pathname) ||
+                  /^\/nba\/(players|games)\/\d+$/.test(u.pathname) ||
+                  /^\/assets\/[\w.-]+\.(js|css|woff2?|svg|webp|png)$/.test(u.pathname)
+                : u.origin === 'https://propedge-api-k9p03.azurewebsites.net' && primary.has(u.pathname);
+              return allowed ? r.continue() : r.abort();
+            });
+            page.setDefaultTimeout(15000);
+            const first = selector => page.locator(selector).first();
+            const activate = item => phone ? item.tap() : item.click();
+            const visit = path => page.goto(path, { waitUntil: 'domcontentloaded' });
+            const path = () => new URL(page.url()).pathname;
+            const fit = async () => {
+              await first('main h1').waitFor();
+              assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), path());
+            };
+            await visit('/accuracy');
+            await first('.acc-markets').waitFor();
+            await activate(page.getByRole('link', { name: 'Calibration', exact: true }));
+            await first('.model-validation').waitFor();
+            assert.equal(new URL(page.url()).searchParams.get('view'), 'calibration');
+            await fit();
+            await activate(page.getByRole('link', { name: 'Game review', exact: true }));
+            await first('.mr-score').waitFor();
+            await activate(page.getByRole('link', { name: /Game details/ }).first());
+            await page.waitForURL('**/nba/games/*');
+            await page.goBack();
+            await first('.mr-score').waitFor();
+            assert.equal(path(), '/intelligence');
+            await page.goBack();
+            await first('.model-validation').waitFor();
+            await page.goBack();
+            await first('.acc-markets').waitFor();
+            assert.equal(path(), '/accuracy');
+            console.log(width, 'Accuracy, calibration, review and game history passed');
+            if (!phone) {
+              for (const [label, url] of Object.entries({
+                Dashboard:'/dashboard', Projections:'/projections', Schedule:'/upcoming',
+                Players:'/players', Matchups:'/matchups', 'Team Elo':'/elo',
+                'Best Bets':'/best-bets', Accuracy:'/accuracy',
+              })) {
+                await activate(page.locator('nav[aria-label="Primary"]').getByRole('link', { name: label, exact: true }));
+                await page.waitForURL(baseURL + url);
+                await fit();
+              }
+              console.log('All eight destinations passed. Best Bets data and matchup regeneration requests are blocked.');
+            }
+            await visit('/matchups');
+            const season = first('.tracking-controls select');
+            await first('.tracking-controls select, main [role="combobox"]').waitFor();
+            if (await season.isVisible()) {
+              await season.selectOption('prior');
+              const pickers = page.locator('.nba-comparison');
+              for (const i of [0,1]) await activate(pickers.nth(i).locator('button.nba-player').first());
+              await activate(page.getByRole('button', { name: 'Swap roles' }));
+              const links = page.locator('.nba-comparison a');
+              const choices = () => links.evaluateAll(items => items.map(a => a.pathname));
+              const expected = await choices();
+              assert.equal(new Set(expected).size, 2);
+              await activate(links.first());
+              await page.waitForURL(baseURL + expected[0]);
+              await activate(first('.nba-bar a[href="/matchups"]'));
+              await links.nth(1).waitFor();
+              assert.deepEqual(await choices(), expected);
+              assert.equal(await season.inputValue(), 'prior');
+              await page.goForward();
+              await page.waitForURL(baseURL + expected[0]);
+              await page.goBack();
+              await links.nth(1).waitFor();
+              assert.deepEqual(await choices(), expected);
+              assert.equal(await season.inputValue(), 'prior');
+              await fit();
+              console.log(width, 'Matchups kept both players and season after Back, Forward and return link');
+            } else {
+              await page.getByRole('combobox').nth(1).waitFor();
+              console.log(width, 'Primary matchup picker available. Backup branch not active.');
+            }
+            assert.deepEqual(errors, []);
+            await page.close();
+          }
+          (async () => {
+            const browser = await chromium.launch({ channel: 'chrome', headless: true });
+            try { for (const width of [1440,390]) await check(browser, width); }
+            finally { await browser.close(); }
+          })().catch(err => { console.error(err); process.exitCode = 1; });
+          JS
