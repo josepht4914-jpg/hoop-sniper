@@ -223,14 +223,11 @@ export async function computeBestBets(prisma: PrismaClient, now = new Date()): P
   // placeholder (after MIN swept the series) and ATL@NYK's Game 7
   // (NYK won) would surface in tonight's best-bets list even though
   // the games will never be played.
-  const upcoming = await filterClosedPlayoffSeries(prisma, rawUpcoming, now);
-
-  // Dynamic source weights. Each source has a multiplier based on its
-  // empirical hit rate, Bayesian-shrunk so cold-start sources start at
-  // neutral 1.0 and only diverge as data accumulates.
-  const weightCutoff = new Date(Math.min(+now, ...upcoming.map(g => +g.date)));
-  const sourceWeights = await getSourceWeights(prisma, weightCutoff);
-  const weightFor = (source: string): number => sourceWeights[source] ?? 1.0;
+  const upcoming = (await filterClosedPlayoffSeries(prisma, rawUpcoming, now))
+    .filter(g => g.date <= now || (g.homeScore == null && g.awayScore == null));
+  if (!upcoming.length) {
+    return { data: [], gameBets: [], totalQualifying: 0, totalQualifyingGames: 0 };
+  }
 
   // Compare the same player, stat and exact line as the pick detail
   // endpoint. A vote on another threshold can imply the opposite side.
@@ -253,7 +250,8 @@ export async function computeBestBets(prisma: PrismaClient, now = new Date()): P
     if (!ep.gameId || !ep.playerId || !ep.stat || !Number.isFinite(ep.line) ||
         (ep.side !== "over" && ep.side !== "under")) continue;
     const game = gameById.get(ep.gameId);
-    if (!game || ep.fetchedAt >= game.date || ep.fetchedAt > now) continue;
+    if (!game || ep.fetchedAt >= game.date || ep.fetchedAt > now ||
+        (game.date > now && game.updatedAt > ep.fetchedAt)) continue;
     const key = JSON.stringify([ep.gameId, ep.playerId, ep.stat, ep.line, ep.source]);
     if (seen.has(key)) continue;
     seen.add(key);
@@ -261,6 +259,14 @@ export async function computeBestBets(prisma: PrismaClient, now = new Date()): P
     cur.push(ep);
     expertPicksByGameId.set(ep.gameId, cur);
   }
+
+  // Dynamic source weights. Each source has a multiplier based on its
+  // empirical hit rate, Bayesian-shrunk so cold-start sources start at
+  // neutral 1.0 and only diverge as data accumulates.
+  const weightCutoff = new Date(Math.min(+now, ...upcoming.map(g => +g.date)));
+  const sourceWeights: Record<string, number> = expertPicksByGameId.size
+    ? await getSourceWeights(prisma, weightCutoff) : {};
+  const weightFor = (source: string): number => sourceWeights[source] ?? 1.0;
 
   type CrossSide = {
     highOver: number; highUnder: number;

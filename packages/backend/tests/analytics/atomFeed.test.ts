@@ -1,5 +1,5 @@
 import { buildAtomXml } from "../../src/routes/feed";
-import type { BestGameBet } from "../../src/services/bestBets/computeBestBets";
+import type { BestBet, BestGameBet } from "../../src/services/bestBets/computeBestBets";
 
 jest.mock("../../src/db", () => ({ __esModule: true, default: {} }));
 const now = new Date("2026-12-27T19:00:00Z");
@@ -26,4 +26,11 @@ it("drops expired and unverified picks before applying display limits, including
   expect(xml).not.toContain("expired");
   expect(feed(archived, { ...pick, modelValue: null as unknown as number }, { ...pick, observedAt: undefined }, { ...pick, bookSource: "unknown" },
     { ...pick, generatedAt: pick.gameDate })).toContain("No open picks right now");
+});
+
+it("does not syndicate inconsistent selections or crash on a game in the props array", () => {
+  const invalid = buildAtomXml({ data: [pick as unknown as BestBet], gameBets: [
+    { ...pick, edge: 4.5 }, { ...pick, side: "home" }, { ...pick, edge: -2 },
+  ] }, now);
+  expect(invalid).toContain("No open picks");
 });

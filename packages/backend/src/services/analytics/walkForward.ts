@@ -54,6 +54,7 @@ export function correctedForecast(market: string, predicted: number, adjustment:
 type Game = {
   tip: number; captured: number; settled: number;
   targets: Map<string, CalibrationRow>;
+  captures: Map<string, CalibrationRow>;
   conflict: boolean;
 };
 type Score = { original: number; proposed: number; secondaryGain: number };
@@ -188,21 +189,31 @@ export function assessCalibration(rows: readonly CalibrationRow[], asOf = Date.n
     const key = JSON.stringify([model, market]);
     if (!groups.has(key)) groups.set(key, new Map());
     const group = groups.get(key)!;
-    if (!group.has(gameId)) group.set(gameId, { tip, captured, settled, targets: new Map(), conflict: false });
+    if (!group.has(gameId)) group.set(gameId, { tip, captured, settled, targets: new Map(), captures: new Map(), conflict: false });
     const g = group.get(gameId)!;
     const old = g.targets.get(targetId);
-    // One target per fixture, never select the version that scored best.
-    if (tip !== g.tip || (old && (old.actual !== actual ||
-        (Date.parse(old.captured) === captured && (old.predicted !== predicted || old.challenger !== challenger))))) {
+    // Keep the earliest prediction for scoring, but compare every same-time
+    // pair, including later updates. An early row must not mask a conflict.
+    const captureKey = JSON.stringify([targetId, captured]);
+    const same = g.captures.get(captureKey);
+    if (tip !== g.tip || (old && old.actual !== actual) ||
+        (same && (same.predicted !== predicted || same.challenger !== challenger))) {
       g.conflict = true;
     }
+    if (!same) g.captures.set(captureKey, row);
     if (!old || captured < Date.parse(old.captured)) g.targets.set(targetId, row);
     g.captured = Math.min(g.captured, issued);
     g.settled = Math.max(g.settled, settled);
   }
   const results: CalibrationResult[] = [];
   for (const group of groups.values()) {
-    const games = [...group.values()].filter(g => !g.conflict);
+    // Stable summation order for simultaneous settlements and players.
+    const games = [...group.keys()].sort().map(id => group.get(id)!).filter(g => !g.conflict);
+    for (const g of games) {
+      if (g.targets.size > 1) {
+        g.targets = new Map([...g.targets.keys()].sort().map(id => [id, g.targets.get(id)!] as const));
+      }
+    }
     if (!games.length) continue;
     const row = [...games[0].targets.values()][0];
     results.push(evaluate(row.model, row.market, games));

@@ -246,7 +246,14 @@ try {
     assert.match(await page.locator(".dash-hero-eyebrow").innerText(),/December 24.*CT/i);
     await page.clock.runFor(61_000);
     for (const days of Object.values(calls)) assert.deepEqual(days,["2026-12-23","2026-12-24"]);
-    await page.clock.runFor(240_000);
+    const visibility = hidden => page.evaluate(value => {
+      Object.defineProperty(document,"hidden",{value, configurable:true});
+      document.dispatchEvent(new Event("visibilitychange"));
+    },hidden);
+    await visibility(true);
+    await page.clock.runFor(900_000);
+    for (const days of Object.values(calls)) assert.deepEqual(days,["2026-12-23","2026-12-24"]);
+    await visibility(false);
     await row("refreshed").waitFor();
     assert.equal(await row("today").count(),0);
     assert.deepEqual(calls.upcoming,["2026-12-23","2026-12-24","2026-12-24"]);

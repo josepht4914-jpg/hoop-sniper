@@ -131,7 +131,12 @@ export async function recomputeDefenderEffects(
   // as "the defender held the star scoreless" when really they
   // never overlapped during competitive minutes.
   const rows = await prisma.playerDefenderMatchup.findMany({
-    where: { game: effectHistory(asOf), partialPossessions: { gt: 0 } },
+    where: {
+      game: effectHistory(asOf), partialPossessions: { gt: 0 },
+      // Exclude short, low-possession stints before transferring them.
+      // Keep the margin-dependent check and defensive checks below.
+      NOT: { matchupMinutes: { gt: 0, lt: 1 }, partialPossessions: { lt: 5 } },
+    },
     select: {
       gameId: true,
       defenderId: true,
@@ -242,7 +247,7 @@ export async function recomputeDefenderEffects(
   result.pairsConsidered = byPair.size;
   // eslint-disable-next-line no-console
   console.log(
-    `[defenderEffects] garbage-time filtered ${garbageTimeFiltered} of ${rows.length} matchup rows`,
+    `[defenderEffects] additional garbage-time exclusions ${garbageTimeFiltered} of ${rows.length} transferred rows`,
   );
 
   // Compute per-shooter baselines once.

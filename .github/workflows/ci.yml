@@ -75,7 +75,7 @@ jobs:
             npx --yes bun@1.3.5 test "./$suite"
           done
       - run: npm run build -w packages/frontend
-      - name: Run all six headless suites with isolated fixture data
+      - name: Run headless suites with isolated fixture data
         run: |
           npm install --ignore-scripts --no-audit --no-fund --no-save playwright-core@1.56.1
           export PLAYWRIGHT_MODULE=playwright-core

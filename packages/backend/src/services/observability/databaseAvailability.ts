@@ -14,6 +14,19 @@ export function databaseConnectionCode(err: unknown): string | undefined {
 
 const COOLDOWN_MS = 30_000;
 const HEALTH_TIMEOUT_MS = 2_000;
+const QUOTA_COOLDOWN_MS = 60 * 60_000;
+
+function quotaMessage(error: unknown) {
+  return error instanceof Error &&
+    /\b(?:quota (?:has been )?(?:exceeded|exhausted|overage)|exceeded (?:(?:its|the|your|free|monthly|data|transfer|compute|time) ){0,6}quota)\b/i.test(error.message);
+}
+
+// A sportsbook or model provider may have its own quota. Only a Prisma
+// failure or a rejected database probe can pause access to Postgres.
+export function isDatabaseQuotaError(error: unknown): boolean {
+  return (error instanceof Prisma.PrismaClientKnownRequestError ||
+    error instanceof Prisma.PrismaClientInitializationError) && quotaMessage(error);
+}
 
 // Shared by the API and scheduler within one worker. Healthy production reads
 // incur no extra SQL. After a connection failure, one SELECT reopens traffic.
@@ -24,8 +37,15 @@ export class DatabaseAvailability {
 
   constructor(private readonly db: PrismaClient) {}
 
-  unavailable(): void {
-    this.retryAt = Date.now() + COOLDOWN_MS;
+  get retryAfterMs(): number {
+    return Math.max(0, this.retryAt - Date.now());
+  }
+
+  unavailable(error?: unknown): void {
+    const quota = quotaMessage(error);
+    // A probe started before a quota denial must not clear it on late success.
+    if (quota) this.inFlight = undefined;
+    this.retryAt = Math.max(this.retryAt, Date.now() + (quota ? QUOTA_COOLDOWN_MS : COOLDOWN_MS));
   }
 
   // Coalesce overlapping scheduler and readiness probes. A successful *late*
@@ -33,18 +53,24 @@ export class DatabaseAvailability {
   // driver must not permanently prevent subsequent recovery attempts.
   probe(): Promise<void> {
     if (this.inFlight && Date.now() - this.startedAt < COOLDOWN_MS) return this.inFlight;
+    // Health checks and worker batches must share the same negative cache.
+    // Never report success from memory on a readiness check.
+    if (this.retryAfterMs) return Promise.reject(new Error("Database retry pending"));
     this.startedAt = Date.now();
     const attempt = Promise.resolve().then(() => this.db.$queryRaw`SELECT 1`).then(
       () => {
         if (this.inFlight === attempt) {
           this.inFlight = undefined;
           this.retryAt = 0;
+        } else if (this.retryAfterMs) {
+          // A quota denial superseded this probe while the worker waited.
+          throw new Error("Database retry pending");
         }
       },
       (error: unknown) => {
         if (this.inFlight === attempt) {
           this.inFlight = undefined;
-          this.unavailable();
+          this.unavailable(error);
         }
         throw error;
       },
@@ -54,6 +80,7 @@ export class DatabaseAvailability {
   }
 
   async healthy(): Promise<boolean> {
+    if (this.retryAfterMs && !this.inFlight) return false;
     const attempt = this.probe();
     let deadline: NodeJS.Timeout | undefined;
     try {

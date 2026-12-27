@@ -1,11 +1,12 @@
 import type { PrismaClient } from "@prisma/client";
+import { getSourceWeights } from "../../src/services/consensus/expertSourceAccuracy";
 import { computeBestBets } from "../../src/services/bestBets/computeBestBets";
 import { currentBoard, getOrComputeSnapshot } from "../../src/services/bestBets/bestBetsSnapshot";
 import { bestRows, matchupRows } from "../../src/services/analytics/reviewPredictions";
 import { PLAYER_PROJECTION_VERSION } from "../../src/services/analytics/projectionVersion";
 
 jest.mock("../../src/services/consensus/expertSourceAccuracy", () => ({
-  getSourceWeights: async () => ({}),
+  getSourceWeights: jest.fn().mockResolvedValue({}),
 }));
 jest.mock("../../src/services/consensus/expertConsensus", () => ({
   SOURCE_TIER: { editorial: "high" },
@@ -224,8 +225,8 @@ it("keeps unclocked legacy picks visible without issuing them again at cache rea
   expect(save).not.toHaveBeenCalled();
 });
 
-it("refreshes an empty fallback after two minutes and shares concurrent work", async () => {
-  const computedAt = new Date(+now - 120_000);
+it("refreshes an empty fallback after fifteen minutes and shares concurrent work", async () => {
+  const computedAt = new Date(+now - 15 * 60_000);
   const { db, games, snapshot } = setup({ ...fallback, computedAt });
   const results = await Promise.all([getOrComputeSnapshot(db, { now }), getOrComputeSnapshot(db, { now })]);
   expect(results[0].result.data).toHaveLength(1);
@@ -287,4 +288,37 @@ it("validates only upcoming saved picks against one schedule and report lookup w
     expect((await currentBoard(db, snap, +now)).data).toEqual([archive]);
     expect(snap.result.data).toEqual([active, archive]);
   }
+});
+
+
+it("does not rebuild empty boards every two minutes or load votes on an off day", async () => {
+  const { db, games, votes } = setup({ ...fallback, computedAt: new Date(+now - 2 * 60_000) });
+  expect((await getOrComputeSnapshot(db, { now })).cached).toBe(true);
+  expect(games).not.toHaveBeenCalled();
+  games.mockResolvedValue([]);
+  expect(await computeBestBets(db, now)).toEqual(empty);
+  expect(votes).not.toHaveBeenCalled();
+});
+
+it("rejects scored future games and pre-edit expert votes without changing the archived record", async () => {
+  const { db, game, games, votes } = setup();
+  games.mockResolvedValueOnce([{ ...game, homeScore: 0 }]);
+  expect(await computeBestBets(db, now)).toEqual(empty);
+  Object.assign(game, { updatedAt: earlier });
+  votes.mockResolvedValue([{ ...vote, fetchedAt: new Date(+earlier - 1) }]);
+  const result = await computeBestBets(db, now);
+  expect(result.data[0].expertAgree).toBe(0);
+});
+
+it("skips historical weights when no usable expert vote exists", async () => {
+  const { db, votes } = setup();
+  const weights = jest.mocked(getSourceWeights);
+  weights.mockClear();
+  await computeBestBets(db, now);
+  votes.mockResolvedValue([{...vote, fetchedAt: later}]);
+  await computeBestBets(db, now);
+  expect(weights).not.toHaveBeenCalled();
+  votes.mockResolvedValue([vote]);
+  await computeBestBets(db, now);
+  expect(weights).toHaveBeenCalledTimes(1);
 });

@@ -143,6 +143,7 @@ test("pregame checkpoints group tips, skip unchanged teams and never rebuild on 
   expect(f.analyze.mock.calls[3][1]).toBe("1");
   expect(f.persist).toHaveBeenCalledTimes(2);
   expect(f.books).toHaveBeenCalledTimes(1);
+  expect(f.afterRefresh).toHaveBeenCalledTimes(2);
   f.books.mockResolvedValue({ lines: [{
     book: "Underdog", playerTeam: "DAL", playerName: "Test", market: "player_points",
     line: 23.5, eventStart: new Date(tip).toISOString(), fetchedAt: new Date().toISOString(),
@@ -152,7 +153,8 @@ test("pregame checkpoints group tips, skip unchanged teams and never rebuild on 
   expect(f.persist).toHaveBeenCalledTimes(2);
   expect(f.reprice).toHaveBeenCalledTimes(1);
   expect(f.reprice.mock.calls[0][1]).toBe("2");
-  expect(f.afterRefresh).toHaveBeenCalledTimes(3);
+  expect(f.clearGameCaches).toHaveBeenCalledTimes(3);
+  expect(f.afterRefresh).toHaveBeenCalledTimes(2);
   expect(f.query).toHaveBeenCalledTimes(1);
   expect(f.gameFind).toHaveBeenCalledTimes(1);
   f.schedule.mockResolvedValue({ gamesUpserted: 1 } as never);
@@ -163,8 +165,27 @@ test("pregame checkpoints group tips, skip unchanged teams and never rebuild on 
   });
   expect(f.analyze).toHaveBeenCalledTimes(4);
   expect(f.clearGameCaches).toHaveBeenCalledTimes(5);
-  expect(f.afterRefresh).toHaveBeenCalledTimes(3);
+  expect(f.afterRefresh).toHaveBeenCalledTimes(2);
   job.cancel();
+});
+
+test("an odds-only pass discovering a newer on-demand forecast still publishes the public model", async () => {
+  const f = fixture([game("1", "BOS", "NYK")]);
+  const job = f.launch();
+  await jest.advanceTimersByTimeAsync(119 * minute);
+  f.books.mockResolvedValue({ lines: [{
+    book: "Underdog", playerTeam: "BOS", playerName: "Test", market: "player_points",
+    line: 23.5, eventStart: new Date(tip).toISOString(), fetchedAt: new Date().toISOString(),
+  }], errors: [] });
+  f.reprice.mockImplementationOnce(async (_db, _id, onSaved) => {
+    onSaved?.(new Date(start + minute));
+    return [];
+  });
+  await jest.advanceTimersByTimeAsync(minute);
+  job.cancel();
+  expect(f.analyze).toHaveBeenCalledTimes(1);
+  expect(f.reprice).toHaveBeenCalledTimes(1);
+  expect(f.afterRefresh).toHaveBeenCalledTimes(2);
 });
 
 test("a quote refresh keeps the DB forecast clock even when the scheduling metadata is older", async () => {
@@ -230,7 +251,7 @@ test("a moved matchup cannot supply old player lines or accept a price-only upda
 
 test("a prolonged outage backs off, then performs one recovery in the current slot", async () => {
   const f = fixture([]);
-  f.query.mockRejectedValue(new Error("quota exceeded"));
+  f.query.mockRejectedValue(new Error("connection failed"));
   const job = f.launch();
   await jest.advanceTimersByTimeAsync(6 * 60 * minute);
   expect(f.query).toHaveBeenCalledTimes(10);
@@ -239,6 +260,20 @@ test("a prolonged outage backs off, then performs one recovery in the current sl
   await jest.advanceTimersByTimeAsync(60 * minute);
   expect(f.schedule).toHaveBeenCalledTimes(1);
   job.cancel();
+});
+
+test("an explicit database quota failure waits an hour instead of probing every five minutes", async () => {
+  const f = fixture([]);
+  f.query.mockRejectedValueOnce(Error("quota exceeded"));
+  const job = f.launch();
+  await jest.advanceTimersByTimeAsync(59 * minute);
+  expect(f.query).toHaveBeenCalledTimes(1);
+  expect(f.schedule).not.toHaveBeenCalled();
+  await jest.advanceTimersByTimeAsync(minute);
+  job.cancel();
+  expect(f.query).toHaveBeenCalledTimes(2);
+  expect(f.schedule).toHaveBeenCalledTimes(1);
+  expect(ingestPlayerGameLogs).toHaveBeenCalledTimes(1);
 });
 
 test("unchanged ESPN player statuses skip roster and injury reads even when notes change", async () => {
@@ -415,6 +450,19 @@ function resumeCheckpoint(rows: ReturnType<typeof game>[], version?: string) {
   jest.spyOn(files, "rename").mockResolvedValue(undefined);
   return () => JSON.parse(contents);
 }
+
+test("the service data directory prevents an idle restart from waking the database outside Azure", async () => {
+  resumeCheckpoint([], PLAYER_PROJECTION_VERSION);
+  delete process.env.SLATE_DATA_DIR;
+  const f = fixture([]);
+  const job = startScheduler(f.db, undefined, undefined, { dataDir: "/tmp/scheduler-checkpoint-test" });
+  await jest.advanceTimersByTimeAsync(60 * minute);
+  job.cancel();
+  expect(fs.readFileSync).toHaveBeenCalledWith("/tmp/scheduler-checkpoint-test/scheduler-v1.json", "utf8");
+  expect(f.query).not.toHaveBeenCalled();
+  expect(f.schedule).not.toHaveBeenCalled();
+  expect(f.gameFind).not.toHaveBeenCalled();
+});
 
 test.each([undefined, "v35"])("upgrades a %s checkpoint with a narrow active-slate pass and no history replay", async version => {
   const rows = [

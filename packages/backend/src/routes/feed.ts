@@ -11,8 +11,7 @@
 // of each response, including requests that share a snapshot read.
 
 import { FastifyInstance } from "fastify";
-import prisma from "../db";
-import { currentBoard, getOrComputeSnapshot, slateDateCT } from "../services/bestBets/bestBetsSnapshot";
+import { publicBoard } from "../services/bestBets/publicBoard";
 import type { BestBet, BestGameBet } from "../services/bestBets/computeBestBets";
 import { identifiedBook } from "../services/analytics/marketPair";
 
@@ -23,13 +22,8 @@ const FEED_SUBTITLE = "Model-vetted NBA prop picks and game lines, refreshed dai
 export async function feedRoutes(app: FastifyInstance): Promise<void> {
   app.get("/feed.xml", async (_req, reply) => {
     reply.header("Cache-Control", "no-store");
-    const snapshot = await getOrComputeSnapshot(prisma);
-    const board = await currentBoard(prisma, snapshot);
-    const now = new Date();
-    if (snapshot.slateDate !== slateDateCT(now) || (snapshot.expiresAt ?? Infinity) <= +now) {
-      return reply.code(503).send({ error: "The board is refreshing. Try again shortly." });
-    }
-    return reply.type("application/atom+xml").send(buildAtomXml(board, now));
+    const { result } = await publicBoard(app.log);
+    return reply.type("application/atom+xml").send(buildAtomXml(result, new Date()));
   });
 }
 
@@ -58,8 +52,18 @@ export function buildAtomXml(
       (!("isPregame" in pick) || pick.isPregame !== false) &&
       identifiedBook(pick.bookSource) && Number.isFinite(pick.bookLine) && Number.isFinite(pick.edge);
   };
-  const bets = result.data.filter(open);
-  const gameBets = result.gameBets.filter(open);
+  function matches(edge: number, expected: number, positive: boolean) {
+    return (positive ? edge > 0 : edge < 0) && Math.sign(edge) === Math.sign(expected) &&
+      Math.abs(edge - expected) <= 0.05 + 1e-9;
+  }
+  const bets = result.data.filter(b => !("market" in b) && open(b) && b.bookLine > 0 &&
+    matches(b.edge, b.modelMid - b.bookLine, b.side === "over"));
+  const gameBets = result.gameBets.filter(g => {
+    if (!("market" in g) || !open(g)) return false;
+    if (g.market === "spread") return matches(g.edge, g.modelValue + g.bookLine, g.side === "home");
+    if (g.market === "total") return g.bookLine > 0 && matches(g.edge, g.modelValue - g.bookLine, g.side === "over");
+    return g.bookLine > 0 && g.bookLine < 1 && g.modelValue >= 0 && g.modelValue <= 1;
+  });
   const updatedIso = now.toISOString();
   const entries: string[] = [];
 
@@ -148,6 +152,7 @@ function buildEntry(opts: {
 
 function escapeXml(s: string): string {
   return s
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")

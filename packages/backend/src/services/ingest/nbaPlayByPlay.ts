@@ -134,12 +134,20 @@ export async function ingestGamePlayByPlay(
   const json = (await res.json()) as RawPlayByPlay;
   const actions = json.game?.actions ?? [];
 
-  // Preload player + team mappings once (faster than per-shot lookups).
+  // A backfill visits many games. Resolve only the distinct shooters whose
+  // events can be stored, using the same indexed IDs as the roster ingest.
+  const attempts = actions.filter(a => {
+    const type = (a.actionType ?? "").toLowerCase();
+    return type === "2pt" || type === "3pt";
+  });
+  const shots = attempts.filter((a): a is RawAction & { xLegacy: number; yLegacy: number } =>
+    typeof a.xLegacy === "number" && typeof a.yLegacy === "number");
+  const shooterIds = new Set(shots.map(a => a.personId).filter(Number.isFinite));
   const [players, homeTeam, awayTeam] = await Promise.all([
-    prisma.player.findMany({
-      where: { externalId: { startsWith: "nba_player_" } },
+    shooterIds.size ? prisma.player.findMany({
+      where: { externalId: { in: Array.from(shooterIds, id => `nba_player_${id}`) } },
       select: { id: true, externalId: true, teamId: true },
-    }),
+    }) : [],
     prisma.team.findUnique({ where: { id: game.homeTeamId }, select: { id: true, externalId: true } }),
     prisma.team.findUnique({ where: { id: game.awayTeamId }, select: { id: true, externalId: true } }),
   ]);
@@ -155,8 +163,8 @@ export async function ingestGamePlayByPlay(
     if (Number.isFinite(nbaId)) teamByNbaId.set(nbaId, t.id);
   }
 
-  const skip = { noCoords: 0, unknownPlayer: 0, unknownTeam: 0 };
-  let shotsFetched = 0;
+  const skip = { noCoords: attempts.length - shots.length, unknownPlayer: 0, unknownTeam: 0 };
+  const shotsFetched = attempts.length;
   let shotsWritten = 0;
 
   // Pull existing shot externalIds for this game in one query — avoids a
@@ -168,15 +176,8 @@ export async function ingestGamePlayByPlay(
   const existingIds = new Set(existing.map((s) => s.externalId));
 
   const toCreate: Prisma.ShotCreateManyInput[] = [];
-  for (const a of actions) {
+  for (const a of shots) {
     const type = (a.actionType ?? "").toLowerCase();
-    const isShot = type === "2pt" || type === "3pt";
-    if (!isShot) continue;
-    shotsFetched++;
-    if (typeof a.xLegacy !== "number" || typeof a.yLegacy !== "number") {
-      skip.noCoords++;
-      continue;
-    }
     const personId = a.personId ?? 0;
     const playerEntry = playerByPersonId.get(personId);
     if (!playerEntry) {

@@ -195,7 +195,7 @@ test("an outage and 100 concurrent public reads trigger zero SQL and no addition
   } finally { await app.close(); }
 });
 
-test("empty picks expire after two minutes independently of the schedule and scheduled writes", async () => {
+test("empty picks expire after fifteen minutes independently of the schedule and scheduled writes", async () => {
   const app = buildServer();
   const fetch = jest.spyOn(best, "getOrComputeSnapshot").mockResolvedValue({
     source: "route-fallback", slateDate: best.slateDateCT(), cached: false,
@@ -214,6 +214,9 @@ test("empty picks expire after two minutes independently of the schedule and sch
     await read();
     expect(fetch).toHaveBeenCalledTimes(1);
     time.mockReturnValue(clock + 2 * 60_000);
+    await read();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    time.mockReturnValue(clock + 15 * 60_000);
     await read();
     expect(fetch).toHaveBeenCalledTimes(2);
     expect(games).toHaveBeenCalledTimes(1);
@@ -339,4 +342,59 @@ test("includes compact full-model context without exporting the raw input or dro
   });
   expect(batch.players[1]).toEqual(players[1]);
   expect(JSON.stringify(batch)).not.toContain("Never sent");
+});
+
+test("Atom and Best Bets share one cold snapshot and open-game check, then read from memory", async () => {
+  const app = buildServer();
+  const gameDate = new Date(Date.now() + h);
+  const generatedAt = new Date(Date.now() - 30_000);
+  const price = { gameId: "g", gameLabel: "NY @ GS", gameDate: gameDate.toISOString(),
+    generatedAt: generatedAt.toISOString(), observedAt: generatedAt.toISOString(),
+    market: "spread" as const, side: "away" as const, bookSource: "QA", bookLine: -5,
+    modelValue: 1, edge: -4, score: 1, rationale: "" };
+  const read = jest.spyOn(best, "getOrComputeSnapshot").mockResolvedValue({
+    source: "scheduler", slateDate: best.slateDateCT(), cached: true,
+    result: { data: [], gameBets: [price], totalQualifying: 0, totalQualifyingGames: 1 },
+  });
+  const lookup = jest.spyOn(prisma.game, "findMany").mockResolvedValue([
+    { id: "g", date: gameDate, matchupAnalyses: [{ generatedAt }] } as never,
+  ]);
+  try {
+    const requests = Array.from({ length: 60 }, (_, i) => i % 2 ? "/feed.xml" : "/api/games/best-bets");
+    const responses = await Promise.all(requests.map(path => app.inject(path)));
+    expect(responses.every(r => r.statusCode === 200)).toBe(true);
+    expect(responses[1].body).toContain("AWAY +5.0");
+    expect((await app.inject("/api/games/best-bets")).json().gameBets).toEqual([price]);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(lookup).toHaveBeenCalledTimes(1);
+    clearGameCaches();
+    lookup.mockResolvedValueOnce([]);
+    expect((await app.inject("/feed.xml")).body).toContain("No open picks");
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(lookup).toHaveBeenCalledTimes(2);
+  } finally { await app.close(); }
+});
+
+test("all concurrent readers discard a board invalidated during a database read", async () => {
+  const { publicBoard } = await import("../src/services/bestBets/publicBoard");
+  const app = buildServer();
+  const row = { source: "scheduler", slateDate: best.slateDateCT(), cached: true,
+    result: { data: [], gameBets: [], totalQualifying: 0, totalQualifyingGames: 0 },
+  } as const;
+  const saved = { computedAt: new Date(Date.now() - 1000), source: row.source, payload: row.result };
+  let release!: () => void;
+  const pause = new Promise<void>(resolve => { release = resolve; });
+  const read = jest.spyOn(prisma.dailyBestBetSnapshot, "findUnique")
+    .mockImplementationOnce(() => pause.then(() => saved) as never).mockResolvedValue(saved as never);
+  try {
+    const first = Promise.allSettled(Array.from({ length: 20 }, () => publicBoard(app.log)));
+    expect(read).toHaveBeenCalledTimes(1);
+    clearGameCaches();
+    const next = publicBoard(app.log);
+    release();
+    const old = await first;
+    expect(old.every(x => x.status === "rejected")).toBe(true);
+    expect((await next).result).toEqual(row.result);
+    expect(read).toHaveBeenCalledTimes(2);
+  } finally { release(); await app.close(); }
 });

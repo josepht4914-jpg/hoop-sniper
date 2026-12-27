@@ -95,6 +95,9 @@ it("never trains a defender from an undecided, current or future game", async ()
   const result = await recomputeDefenderEffects(prisma,tip);
   expect(result.pairsConsidered).toBe(1);
   expect(db.playerDefenderMatchup.findMany.mock.calls[0][0].where.game).toMatchObject(windowWhere);
+  expect(db.playerDefenderMatchup.findMany.mock.calls[0][0].where.NOT).toEqual({
+    matchupMinutes: {gt:0, lt:1}, partialPossessions: {lt:5},
+  });
   const output = db.defenderShooterEffect.createMany.mock.calls[0][0].data[0];
   expect(output).toMatchObject({defenderId:"valid",computedAt:tip});
   expect(output.samples).toBeCloseTo(14 * 2 ** (-1/60));

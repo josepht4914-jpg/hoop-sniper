@@ -9,7 +9,7 @@ import { analyzeMatchup, PLAYER_PROJECTION_VERSION } from "../services/analytics
 import { getLinesForGame } from "../services/lines/sportsbookLines";
 import { getCalibrationSummary } from "../services/analytics/calibration";
 import { getSourceAccuracy } from "../services/consensus/expertSourceAccuracy";
-import { currentBoard, getOrComputeSnapshot, slateDateCT } from "../services/bestBets/bestBetsSnapshot";
+import { publicBoard, clearPublicBoard } from "../services/bestBets/publicBoard";
 import {
   filterClosedPlayoffSeries as filterClosedPlayoffSeriesShared,
   computeSeriesContexts,
@@ -25,14 +25,13 @@ const LINES_TTL_MS = 5 * 60_000;
 const upcomingCache = new Map<string, { expiresAt: number; payload: unknown }>();
 const pendingSlates = new Map<string, Promise<unknown>>();
 const matchupCache = new Map<string, { expiresAt: number; payload: unknown }>();
-let bestBoard: { day: string; expiresAt: number; payload: Awaited<ReturnType<typeof getOrComputeSnapshot>>["result"] & { _cached: boolean } } | undefined;
 let generation = 0;
 export function clearGameCaches() {
   generation++;
   upcomingCache.clear();
   pendingSlates.clear();
   matchupCache.clear();
-  bestBoard = undefined;
+  clearPublicBoard();
   linesCache.clear();
 }
 
@@ -476,40 +475,16 @@ export async function gamesRoutes(
   // Read the current CT slate. Provisional boards are refreshed by
   // the snapshot service, while already-started picks stay frozen.
   app.get("/best-bets", async (_req, reply) => {
-    const day = slateDateCT();
-    if (bestBoard?.day === day && bestBoard.expiresAt > Date.now()) {
-      reply.header("Cache-Control", "public, max-age=30");
-      reviews?.best(bestBoard.payload);
-      void accuracy?.recordSpreads(bestBoard.payload.gameBets);
-      return bestBoard.payload;
-    }
-    const version = generation;
-    const snap = await withRetry(() =>
-      getOrComputeSnapshot(prisma, { logger: app.log }),
-    );
-    if (snap.cached) {
-      reply.header("Cache-Control", "public, max-age=60");
-    } else {
-      reply.header("Cache-Control", "no-store");
-    }
-    const board = await currentBoard(prisma, snap);
-    if (version !== generation || snap.slateDate !== slateDateCT() || (snap.expiresAt ?? Infinity) <= Date.now()) {
-      return reply.code(503).header("Cache-Control", "no-store").send({ message: "The board is refreshing. Try again shortly." });
-    }
+    const snap = await publicBoard(app.log);
+    // Do not add a downstream cache lifetime to a near-tip board.
+    reply.header("Cache-Control", "no-store");
     const payload = {
-      ...board,
+      ...snap.result,
       _source: snap.source,
       _cached: snap.cached,
       _slateDate: snap.slateDate,
       _schemaMissing: snap.schemaMissing,
     };
-    if (version === generation && !snap.schemaMissing && snap.slateDate === day) {
-      // Never mask expiry of the underlying provisional snapshot.
-      const now = Date.now();
-      const tips = [...board.data, ...board.gameBets].map(b => Date.parse(b.gameDate)).filter(t => t > now);
-      const expiresAt = Math.min(snap.expiresAt ?? Infinity, now + 2 * 60_000, ...tips);
-      bestBoard = { day, expiresAt, payload: { ...payload, _cached: true } };
-    }
     reviews?.best(payload);
     void accuracy?.recordSpreads(payload.gameBets);
     return payload;

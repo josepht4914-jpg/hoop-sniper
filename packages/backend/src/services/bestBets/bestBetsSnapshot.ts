@@ -43,6 +43,13 @@ export function slateDateCT(date: Date = new Date()): string {
 }
 
 const pending = new WeakMap<PrismaClient, Map<string, Promise<SnapshotResult>>>();
+// Keep an old in-flight read from becoming the new board after a worker
+// publish. Older provisional rows must refresh on the next actual visit.
+const published = new WeakMap<PrismaClient, number>();
+export function invalidateProvisional(prisma: PrismaClient) {
+  pending.delete(prisma);
+  published.set(prisma, Date.now());
+}
 type ReadOptions = { logger?: Logger; now?: Date };
 
 export async function getOrComputeSnapshot(
@@ -64,7 +71,7 @@ export async function getOrComputeSnapshot(
   try {
     return await task;
   } finally {
-    reads.delete(readKey);
+    if (reads.get(readKey) === task) reads.delete(readKey);
   }
 }
 
@@ -126,10 +133,12 @@ async function readBoard(
       }
       previous = saved;
       computedAt = existing.computedAt;
-      // A board populated before analysis finishes can have game lines
-      // but no player props. Retry those boards sooner.
-      const ttl = previous.data.length ? 15 * 60_000 : 2 * 60_000;
-      if (existing.source !== "route-fallback" || +now - +computedAt < ttl) {
+      // Even an empty board requires a full-slate model read to rebuild.
+      // New writes invalidate immediately. Otherwise bound the cost of
+      // repeated requests independently of the number of qualifying props.
+      const ttl = 15 * 60_000;
+      const changed = !opts.now && (published.get(prisma) ?? 0) >= +computedAt;
+      if (existing.source !== "route-fallback" || (!changed && +now - +computedAt < ttl)) {
         return { result: previous, source: existing.source as SnapshotSource, cached: true, slateDate,
           expiresAt: existing.source === "route-fallback" ? +computedAt + ttl : undefined };
       }

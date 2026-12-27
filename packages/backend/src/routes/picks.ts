@@ -401,7 +401,7 @@ async function loadAnalysis(
   // Pull expert picks for this player+game so the UI can render the
   // agree/disagree breakdown with each source's rationale.
   const expertPicks = await prisma.expertPick.findMany({
-    where: { gameId, playerId, side: { in: ["over", "under"] }, fetchedAt: { lt: game.date, lte: new Date() } },
+    where: { gameId, playerId, side: { in: ["over", "under"] }, fetchedAt: { lt: game.date, lte: new Date(), ...(!tipped ? { gte: game.updatedAt } : {}) } },
     orderBy: { fetchedAt: "desc" },
     select: {
       source: true,

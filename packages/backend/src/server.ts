@@ -20,7 +20,7 @@ import { feedbackRoutes } from "./routes/feedback";
 import { sitemapRoutes } from "./routes/sitemap";
 import { feedRoutes } from "./routes/feed";
 import prisma, { isDatabaseUnreachable, isTransientPrismaError } from "./db";
-import { DatabaseAvailability } from "./services/observability/databaseAvailability";
+import { DatabaseAvailability, isDatabaseQuotaError } from "./services/observability/databaseAvailability";
 import {
   initSentry,
   registerSentryErrorReporting,
@@ -50,7 +50,7 @@ function deploymentRevision(): string | null {
   } catch { return null; }
 }
 
-const publicDatabaseRead = /^(?:\/feed\.xml$|\/api\/(?:games|players|analytics|matchups|elo|form|picks)(?:\/|$))/;
+const publicDatabaseRead = /^(?:\/(?:feed|sitemap)\.xml$|\/api\/(?:games|players|analytics|matchups|elo|form|picks)(?:\/|$))/;
 
 export function buildServer(
   database = new DatabaseAvailability(prisma),
@@ -278,12 +278,13 @@ export function buildServer(
     return reply.header("Cache-Control", payload.stale ? "no-store" : "public, max-age=60, s-maxage=300").send(payload);
   });
 
+  const retryAfter = () => String(Math.max(30, Math.ceil((database.retryAfterMs ?? 0) / 1000)));
   app.get("/api/health", async (_req, reply) => {
     reply.header("Cache-Control", "no-store");
     if (await database.healthy()) {
       return { status: "ok", db: "ok", timestamp: new Date().toISOString() };
     }
-    reply.code(503).header("Retry-After", "30");
+    reply.code(503).header("Retry-After", retryAfter());
     return {
       status: "degraded",
       db: "error",
@@ -298,7 +299,7 @@ export function buildServer(
     if (req.method !== "GET" && req.method !== "HEAD") return;
     if (!publicDatabaseRead.test(req.routeOptions.url ?? "")) return;
     if (await database.allowRead()) return;
-    return reply.code(503).header("Cache-Control", "no-store").header("Retry-After", "30").send({
+    return reply.code(503).header("Cache-Control", "no-store").header("Retry-After", retryAfter()).send({
       error: true,
       message: "Data temporarily unavailable. Please try again shortly.",
       statusCode: 503,
@@ -334,16 +335,17 @@ export function buildServer(
 
   // Global error handler — consistent JSON responses
   app.setErrorHandler((error, request, reply) => {
-    if (isDatabaseUnreachable(error) && publicDatabaseRead.test(request.routeOptions.url ?? "")) {
-      database.unavailable();
+    const quota = isDatabaseQuotaError(error);
+    if ((isDatabaseUnreachable(error) || quota) && publicDatabaseRead.test(request.routeOptions.url ?? "")) {
+      database.unavailable(error);
     }
-    const unavailable = isTransientPrismaError(error);
+    const unavailable = quota || isTransientPrismaError(error);
     const statusCode = unavailable ? 503 : error.statusCode ?? 500;
     if (statusCode >= 500) {
       request.log.error({ err: error }, "Request failed");
       reply.header("Cache-Control", "no-store");
     }
-    if (unavailable) reply.header("Retry-After", "30");
+    if (unavailable) reply.header("Retry-After", retryAfter());
     reply.status(statusCode).send({
       error: true,
       message: unavailable ? "Data temporarily unavailable. Please try again shortly."
