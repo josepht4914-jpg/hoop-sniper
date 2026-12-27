@@ -13,9 +13,8 @@ import { useIsAdmin } from "./hooks/useIsAdmin";
 import { LandingPage } from "./pages/LandingPage";
 import { PlayersPage } from "./pages/PlayersPage";
 import { ProjectionsPage } from "./pages/ProjectionsPage";
-const NbaRosterPage = lazy(() =>
-  import("./components/NbaDirectory").then((m) => ({ default: m.NbaRosterPage })),
-);
+// PlayersPage already imports the directory, including the shared roster view.
+import { NbaRosterPage } from "./components/NbaDirectory";
 const NbaPlayerPage = lazy(() =>
   import("./pages/NbaPlayerPage").then((m) => ({ default: m.NbaPlayerPage })),
 );

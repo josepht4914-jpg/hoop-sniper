@@ -84,7 +84,7 @@ async function getRatings() {
       )
         throw Error("Incomplete results");
       data.rows.sort((a, b) => b.rating - a.rating);
-      current = { value: data, expires: Date.now() + 300_000 };
+      current = data.stale ? undefined : { value: data, expires: Date.now() + 300_000 };
       return data;
     })
     .finally(() => {

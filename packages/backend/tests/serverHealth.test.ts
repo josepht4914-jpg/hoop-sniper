@@ -175,3 +175,25 @@ describe("process liveness and outage isolation", () => {
     expect(find).toHaveBeenCalledTimes(4);
   });
 });
+
+test("stale public snapshots stay readable without delaying the next refresh", async () => {
+  let stale = true;
+  const checked = "2026-12-26T13:00:00Z";
+  const app = buildServer(undefined,
+    { read: () => ({ updatedAt: checked, games: [], stale }) },
+    { read: () => ({ checked, season: "2026-27", rows: [], forecasts: [], stale }) },
+  );
+  try {
+    for (const [url, lifetime] of [["/api/slate", "s-maxage=60"], ["/api/ratings", "s-maxage=300"]]) {
+      stale = true;
+      const fallback = await app.inject(url);
+      expect(fallback.statusCode).toBe(200);
+      expect(fallback.json().stale).toBe(true);
+      expect(fallback.headers["cache-control"]).toBe("no-store");
+      stale = false;
+      const refreshed = await app.inject(url);
+      expect(refreshed.json().stale).toBe(false);
+      expect(refreshed.headers["cache-control"]).toContain(lifetime);
+    }
+  } finally { await app.close(); }
+});

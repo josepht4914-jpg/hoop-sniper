@@ -45,11 +45,11 @@ export default async function scoreboard(req, res) {
   }
   try {
     if (!pending.has(day)) {
-      pending.set(day, getScores(day).finally(() => pending.delete(day)));
+      pending.set(day, getScores(day).then(scores => JSON.stringify(scores)).finally(() => pending.delete(day)));
     }
     const result = await pending.get(day);
     res.setHeader("Cache-Control", "public, max-age=0, s-maxage=15");
-    res.end(JSON.stringify(result));
+    res.end(result);
   } catch {
     res.statusCode = 503;
     res.end('{"error":"Scores unavailable"}');

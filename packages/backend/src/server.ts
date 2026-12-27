@@ -246,7 +246,7 @@ export function buildServer(
       return reply.code(503).header("Cache-Control", "no-store").header("Retry-After", "15")
         .send({ error: "Preparing the next slate" });
     }
-    reply.header("Cache-Control", "public, max-age=15, s-maxage=60, stale-while-revalidate=60");
+    reply.header("Cache-Control", payload.stale ? "no-store" : "public, max-age=15, s-maxage=60, stale-while-revalidate=60");
     return payload;
   });
 
@@ -264,7 +264,7 @@ export function buildServer(
     const payload = ratings?.read(team);
     if (!payload) return reply.code(503).header("Cache-Control","no-store").header("Retry-After","30")
       .send({error:"Season ratings are being updated"});
-    return reply.header("Cache-Control","public, max-age=60, s-maxage=300").send(payload);
+    return reply.header("Cache-Control", payload.stale ? "no-store" : "public, max-age=60, s-maxage=300").send(payload);
   });
 
   app.get("/api/health", async (_req, reply) => {

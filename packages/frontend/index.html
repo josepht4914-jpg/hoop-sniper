@@ -4,20 +4,37 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <script>
-      // Start only the public feed for this page, in parallel with JS and CSS.
+      // Start the page's public requests in parallel with JS and CSS.
       // Do not include the current query string, a user ID or any credentials.
       (() => {
-        if (typeof AbortSignal === "undefined" || !AbortSignal.timeout) return;
+        if (typeof AbortController === "undefined" || typeof fetch !== "function") return;
         const page = location.pathname;
         const path = page === "/accuracy" ? "/api/accuracy" :
           page === "/players" ? "/scores/data?feed=directory" :
           ["/", "/projections", "/dashboard"].includes(page) ? "/api/slate" : null;
-        if (path) window.hoopFirstFeed = {
-          path, started: Date.now(),
-          response: fetch(path, {
-            credentials: "omit", referrerPolicy: "no-referrer", signal: AbortSignal.timeout(8000),
-          }).catch(() => null),
-        };
+        if (!path) return;
+        const feeds = window.hoopFirstFeeds = new Map();
+        function start(url, cache = "default") {
+          const controller = new AbortController();
+          const response = fetch(url, {
+            credentials: "omit", referrerPolicy: "no-referrer", signal: controller.signal, cache,
+          }).catch(() => null);
+          feeds.set(url, { started: Date.now(), response, controller });
+          setTimeout(() => {
+            feeds.delete(url);
+            controller.abort();
+          }, 8000);
+        }
+        start(path);
+        if (page !== "/") return;
+        start("/api/ratings");
+        // The scoreboard is keyed by Eastern day, including late games.
+        // The app recomputes this URL and only adopts an exact match.
+        const parts = new Intl.DateTimeFormat("en-US", {
+          timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit",
+        }).formatToParts(new Date());
+        const day = ["year", "month", "day"].map(type => parts.find(p => p.type === type).value).join("");
+        start("/scores/nba?dates=" + day, "no-store");
       })();
     </script>
     <meta name="color-scheme" content="dark light" />
@@ -53,13 +70,9 @@
       ]
     }
     </script>
-    <!-- Brand mark — single P with gradient + wavy chart line on
-         rounded-square dark background. Used as favicon, apple-
-         touch-icon, and default og:image fallback. Lives at
-         /hoopsniper-logo.png in the public dir; served unchanged
-         by Vercel under the same URL. -->
-    <link rel="icon" type="image/png" sizes="512x512" href="/hoopsniper-logo.png" />
-    <link rel="apple-touch-icon" sizes="180x180" href="/hoopsniper-logo.png" />
+    <!-- Use the small crosshair in browser tabs. Keep the full logo for shares. -->
+    <link rel="icon" type="image/png" sizes="64x64" href="/hoopsniper-favicon.png" />
+    <link rel="apple-touch-icon" sizes="192x192" href="/hoopsniper-logo-192.png" />
     <meta property="og:image" content="https://hoopsniper.vercel.app/hoopsniper-logo.png" />
     <meta name="twitter:image" content="https://hoopsniper.vercel.app/hoopsniper-logo.png" />
     <meta property="og:type" content="website" />

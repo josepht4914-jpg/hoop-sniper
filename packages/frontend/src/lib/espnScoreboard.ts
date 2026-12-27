@@ -1,3 +1,5 @@
+import { takeFirstFeed } from "./publicFeed";
+
 // Keep the feed status separate from localized display strings.
 export type ScoreboardGame = {
   id: string;
@@ -78,13 +80,28 @@ export function parseScoreboard(body: unknown, day: string): ScoreboardGame[] {
 
 export async function loadScoreboard(signal: AbortSignal, offset: DayOffset = 0) {
   const day = scoreboardDay(new Date(), offset);
-  const response = await fetch(
-    `/scores/nba?dates=${day}`,
-    { signal, cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer" },
-  );
-  if (!response.ok) throw new Error("ESPN scoreboard unavailable");
-  const games = parseScoreboard(await response.json(), day);
-  const checked = new Date();
-  if (scoreboardDay(checked, offset) !== day) throw new Error("Scoreboard date changed");
-  return { games, checked, day };
+  const path = `/scores/nba?dates=${day}`;
+  const first = takeFirstFeed(path);
+  const cancel = () => first?.controller.abort();
+  if (signal.aborted) cancel();
+  if (first) signal.addEventListener("abort", cancel, { once: true });
+  try {
+    // Count a dropped early connection as the first attempt. The hook
+    // owns the single short retry, even if the next request also stalls.
+    const early = first && await first.response;
+    if (signal.aborted || first?.controller.signal.aborted) {
+      throw new DOMException("Scoreboard request cancelled", "AbortError");
+    }
+    if (early === null) throw new DOMException("Scoreboard connection dropped", "NetworkError");
+    const response = early ?? await fetch(path, {
+      signal, cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer",
+    });
+    if (!response.ok) throw new Error("ESPN scoreboard unavailable");
+    const games = parseScoreboard(await response.json(), day);
+    const checked = new Date();
+    if (scoreboardDay(checked, offset) !== day) throw new Error("Scoreboard date changed");
+    return { games, checked, day };
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
 }

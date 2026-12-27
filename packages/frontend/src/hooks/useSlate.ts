@@ -80,8 +80,12 @@ function readSlate() {
       throw new Error("Invalid slate");
     const games = body.games.filter(validGame);
     if (body.games.length && !games.length) throw new Error("Invalid projections");
-    current = { games, fetched: Date.now(), stale: response.headers.get("X-Slate-Stale") === "1" };
-    return current;
+    const stale = body.stale === true || response.headers.get("X-Slate-Stale") === "1"
+      || games.length !== body.games.length;
+    const snapshot = { games, fetched: Date.now(), stale };
+    // Keep a degraded result visible here, but let retry or a new visit recheck it.
+    current = stale ? undefined : snapshot;
+    return snapshot;
   }).finally(() => { pending = undefined; });
 }
 

@@ -1,22 +1,32 @@
 import { apiTimeout } from "../api";
 
-// index.html can begin one anonymous request before the application bundle
-// arrives. Consume it once. Validation and the regular per-feed caches still
-// live in the hooks, including on a cold start or manual retry.
+// Only the first reader of an exact URL can take its response body.
+// Validation and per-feed caches still live in the hooks.
 declare global {
   interface Window {
-    hoopFirstFeed?: { path: string; started: number; response: Promise<Response | null> };
+    hoopFirstFeeds?: Map<string, {
+      started: number; response: Promise<Response | null>; controller: AbortController;
+    }>;
   }
 }
 
+export function takeFirstFeed(path: string) {
+  const feeds = typeof window !== "undefined" ? window.hoopFirstFeeds : undefined;
+  const first = feeds?.get(path);
+  if (!first) return;
+  feeds?.delete(path);
+  const age = Date.now() - first.started;
+  if (age >= 0 && age < 8_000 && !first.controller.signal.aborted) return first;
+  first.controller.abort();
+}
+
 export async function publicFeed(path: string): Promise<Response> {
-  const first = typeof window !== "undefined" ? window.hoopFirstFeed : undefined;
+  const first = takeFirstFeed(path);
   const get = (ms: number) => fetch(path, {
     credentials: "omit", referrerPolicy: "no-referrer", signal: apiTimeout(ms),
   });
   let response: Response | null;
-  if (first?.path === path && Date.now() - first.started < 20_000) {
-    delete window.hoopFirstFeed;
+  if (first) {
     response = await first.response;
   } else {
     response = await get(8_000).catch(() => null);

@@ -177,7 +177,7 @@ const feeds = {
 
 export type NbaFeeds = { [K in keyof typeof feeds]: Awaited<ReturnType<typeof feeds[K]["load"]>> };
 
-const pending = new Map<string, Promise<unknown>>();
+const pending = new Map<string, Promise<string>>();
 export default async function nba(req: NbaRequest, res: NbaResponse) {
   res.setHeader("Content-Type", "application/json");
   res.setHeader("Cache-Control", "no-store");
@@ -201,12 +201,15 @@ export default async function nba(req: NbaRequest, res: NbaResponse) {
     const requestKey = key + "/" + id;
     let promise = pending.get(requestKey);
     if (!promise) {
-      promise = feed.load(id).finally(() => pending.delete(requestKey));
+      // Serialize once for all callers that share the same provider response.
+      promise = feed.load(id)
+        .then(data => JSON.stringify({ feed: key, id, checked: new Date().toISOString(), data }))
+        .finally(() => pending.delete(requestKey));
       pending.set(requestKey, promise);
     }
-    const data = await promise;
+    const body = await promise;
     res.setHeader("Cache-Control", "public, max-age=0, s-maxage=" + feed.ttl);
-    res.end(JSON.stringify({ feed: key, id, checked: new Date().toISOString(), data }));
+    res.end(body);
   } catch {
     res.statusCode = 503;
     res.end('{"error":"NBA data unavailable"}');

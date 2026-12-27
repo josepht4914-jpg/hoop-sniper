@@ -37,10 +37,12 @@ export function useScoreboard(offset: DayOffset) {
           setBoard(result);
           setFailed(false);
         }
-      } catch {
-        // One short second attempt for a stalled first connection. HTTP
+      } catch (error) {
+        // One short second attempt for a stalled or dropped preload. HTTP
         // errors and failed background refreshes keep the normal interval.
-        retry = active && kind === "initial" && request.signal.aborted;
+        retry = active && kind === "initial" &&
+          (request.signal.aborted || (error instanceof Error &&
+            (error.name === "AbortError" || error.name === "NetworkError")));
         if (active && !retry) {
           setBoard(prev => prev?.day === scoreboardDay(new Date(), offset) ? prev : undefined);
           setFailed(true);
@@ -58,7 +60,8 @@ export function useScoreboard(offset: DayOffset) {
       const remaining = cached.checked.getTime() + 60_000 - Date.now();
       timer = window.setTimeout(() => void update("refresh"), remaining);
     } else {
-      void update("initial");
+      // Let an immediate StrictMode cleanup cancel before taking an early response.
+      queueMicrotask(() => void update("initial"));
     }
     return () => {
       active = false;
