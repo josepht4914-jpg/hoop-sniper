@@ -1,5 +1,5 @@
 import { PrismaClient, Prisma } from "@prisma/client";
-import { databaseConnectionCode } from "./services/observability/databaseAvailability";
+import { databaseConnectionCode, isDatabaseQuotaError } from "./services/observability/databaseAvailability";
 
 // Transient-error retry layer for Postgres connections.
 //
@@ -84,7 +84,9 @@ export async function withRetry<T>(
       return await fn();
     } catch (err) {
       lastErr = err;
-      if (!isTransientPrismaError(err)) throw err;
+      // A fast quota denial can share the same Prisma code as a cold start.
+      // Repeating it within milliseconds cannot restore the project's budget.
+      if (isDatabaseQuotaError(err) || !isTransientPrismaError(err)) throw err;
       // Do not multiply a multi-second connection timeout by three. Keep
       // the existing short retry path for immediate cold-start failures.
       if (isDatabaseUnreachable(err) && Date.now() - started >= 1_500) throw err;

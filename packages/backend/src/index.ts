@@ -94,6 +94,7 @@ async function main() {
         info: (...args) => server.log.info(args),
         error: (...args) => server.log.error(args),
       }, database, {
+        dataDir,
         clearGameCaches,
         review: reviews.matchup.bind(reviews),
         afterRefresh: async () => {

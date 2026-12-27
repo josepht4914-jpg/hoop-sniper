@@ -43,14 +43,89 @@ test("a zero-minute teammate does not count as present in a matched game", async
   const result=await loadScenarioBaseline(asDb({playerGameLog:{findMany}}),"p",null,["out"],365,asOf);
   expect(result?.samples).toBe(3);
 });
-test("referee free throws exclude finals with missing box scores and keep genuine zero attempts",async()=>{
-  const rows=Array.from({length:12},(_,i)=>({id:"g"+i,homeScore:101,awayScore:105,
-    gameOfficials:[{officialId:"ref"}],playerGameLogs:i===11?[]:[{ftAttempted:i===10?0:40}]}));
-  const createMany=jest.fn();
-  const stats=await recomputeRefereeFoulStats(asDb({game:{findMany:async()=>rows},
-    refereeFoulStats:{deleteMany:jest.fn(),createMany},$transaction:(jobs: unknown[])=>Promise.all(jobs)}));
-  expect(stats.leagueAvgFta).toBeCloseTo(200/11);
-  expect(createMany.mock.calls[0][0].data[0].gamesOfficiated).toBe(11);
+
+function refereeFixture(games: unknown[], totals: { gameId: string; _sum: { ftAttempted: number | null } }[]) {
+  const findMany = jest.fn().mockResolvedValue(games);
+  const groupBy = jest.fn().mockResolvedValue(totals);
+  const deleteMany = jest.fn().mockReturnValue("delete");
+  const createMany = jest.fn().mockReturnValue("insert");
+  const transaction = jest.fn();
+  const db = asDb({
+    game: { findMany }, playerGameLog: { groupBy },
+    refereeFoulStats: { deleteMany, createMany }, $transaction: transaction,
+  });
+  return { db, findMany, groupBy, deleteMany, createMany, transaction };
+}
+
+test("referee free throws exclude finals with missing box scores and keep genuine zero attempts", async () => {
+  const rows = Array.from({ length: 12 }, (_, i) => ({
+    id: "g" + i, homeScore: 101, awayScore: 105, gameOfficials: [{ officialId: "ref" }],
+  }));
+  const f = refereeFixture(rows, rows.slice(0, 11).map(({ id }, i) => ({
+    gameId: id, _sum: { ftAttempted: i === 10 ? 0 : 40 },
+  })));
+  const stats = await recomputeRefereeFoulStats(f.db);
+  expect(stats.leagueAvgFta).toBeCloseTo(200 / 11);
+  expect(f.createMany.mock.calls[0][0].data[0].gamesOfficiated).toBe(11);
+});
+
+test("a single grouped read preserves league weighting, half attempts and referee shrinkage", async () => {
+  // Ten games have 21 attempts and 201 points. The other 90 have 41 and
+  // 221, including 75 games with no known crew. Each game gets one vote.
+  const games = Array.from({ length: 100 }, (_, i) => ({
+    id: "g" + i, homeScore: i < 10 ? 101 : 121, awayScore: 100,
+    gameOfficials: [
+      ...(i < 10 ? [{ officialId: "A" }] : i < 25 ? [{ officialId: "B" }] : []),
+      ...(i < 9 ? [{ officialId: "short" }] : []),
+    ],
+  }));
+  // Represent 2,000 active player lines by their per-game sums. SQL
+  // groups have no guaranteed order, so return them in reverse.
+  const totals = games.map(({ id }, i) => {
+    const attempts = Array.from({ length: 20 }, (_, p) => (i < 10 ? 1 : 2) + Number(p === 0));
+    return { gameId: id, _sum: { ftAttempted: attempts.reduce((a, b) => a + b, 0) } };
+  });
+  const f = refereeFixture(games, totals.reverse());
+  expect(await recomputeRefereeFoulStats(f.db)).toEqual({
+    refsProcessed: 2, rowsWritten: 2, leagueAvgFta: 19.5, leagueAvgTotal: 219,
+  });
+  expect(f.findMany).toHaveBeenCalledTimes(1);
+  const { where, select } = f.findMany.mock.calls[0][0];
+  expect(select).toEqual({
+    id: true, homeScore: true, awayScore: true, gameOfficials: { select: { officialId: true } },
+  });
+  expect(where).toMatchObject({ homeScore: { gt: 0 }, awayScore: { gt: 0 } });
+  expect(where.NOT.homeScore.equals).toBeDefined();
+  expect(+where.date.lt - +where.date.gte).toBe(180 * day);
+  expect(f.groupBy).toHaveBeenCalledTimes(1);
+  expect(f.groupBy).toHaveBeenCalledWith({
+    by: ["gameId"], where: { gameId: { in: games.map(g => g.id) }, minutes: { gt: 0 } },
+    _sum: { ftAttempted: true },
+  });
+  expect(f.createMany).toHaveBeenCalledWith({ data: [
+    { officialId: "A", gamesOfficiated: 10, avgFtaPerTeam: 10.5, avgTotalPoints: 201,
+      avgTotalFouls: 0, ftaVsLeague: -3.6, totalPointsVsLeague: -7.2 },
+    { officialId: "B", gamesOfficiated: 15, avgFtaPerTeam: 20.5, avgTotalPoints: 221,
+      avgTotalFouls: 0, ftaVsLeague: 0.5, totalPointsVsLeague: 1 },
+  ] });
+  expect(f.transaction).toHaveBeenCalledWith(["delete", "insert"]);
+});
+
+test("no finals skip the log query and absent or insufficient data never clears referee history", async () => {
+  const games = Array.from({ length: 10 }, (_, i) => ({
+    id: "g" + i, homeScore: 110, awayScore: 90, gameOfficials: [{ officialId: "ref" }],
+  }));
+  const partial = games.map(({ id }, i) => ({ gameId: id, _sum: { ftAttempted: i < 9 ? 40 : null } }));
+  for (const [selected, totals, leagueAvgFta] of [[[], [], 0], [games, [], 0], [games, partial, 20]] as const) {
+    const f = refereeFixture([...selected], [...totals]);
+    expect(await recomputeRefereeFoulStats(f.db)).toEqual({
+      refsProcessed: 0, rowsWritten: 0, leagueAvgFta, leagueAvgTotal: leagueAvgFta ? 200 : 0,
+    });
+    expect(f.groupBy).toHaveBeenCalledTimes(selected.length ? 1 : 0);
+    expect(f.deleteMany).not.toHaveBeenCalled();
+    expect(f.createMany).not.toHaveBeenCalled();
+    expect(f.transaction).not.toHaveBeenCalled();
+  }
 });
 test("ridge fit rejects ragged, non-finite or invalid penalty inputs without poisoning coefficients",()=>{
   expect(ridgeFit([[0],[1,2]],[1,2],10)).toBeNull();

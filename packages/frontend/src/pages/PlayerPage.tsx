@@ -1,5 +1,5 @@
-import { BackLink } from "../components/NavigationHistory";
-import { useCallback, useEffect, useState } from "react";
+import { BackLink, useViewState } from "../components/NavigationHistory";
+import { useCallback, useEffect } from "react";
 import { useBoardFeed } from "../hooks/useBoardFeed";
 import { FeedFailure } from "../components/FeedFailure";
 import { useParams, Link } from "react-router-dom";
@@ -21,32 +21,23 @@ import { teamColor } from "../lib/teamColors";
 import { DocumentHead } from "../components/DocumentHead";
 import { ShareButton } from "../components/ShareButton";
 
-// Available averaging windows for the rich-stats panel. Player page
-// fetches recent-games with the chosen limit; backend returns the
-// per-game array AND the summary averages over the same window.
-// Page size for the recent-games TABLE view. The table shows 20 at
-// a time with Prev/Next arrows so the user can walk back through
-// the full season game-by-game.
 const RECENT_GAMES_PAGE_SIZE = 20;
+// Recent games can span seasons. Use the same count in the label and request.
+const WINDOW_OPTIONS = [5, 10, 15, 20, 30, 50, 82, 100];
 
 function opponentLabel(game: PlayerRecentGame): string {
   return game.isHome == null ? "—" : `${game.isHome ? "vs" : "@"} ${game.opponent}`;
 }
 
-// Averaging-window options for the Hero summary stats (FG%, 3P%, FT%,
-// PPG, RPG, etc). Different concern from the games table — this
-// controls how many recent games feed the AVERAGES card, not how
-// many rows show in the table below.
-const WINDOW_OPTIONS: { value: number; label: string }[] = [
-  { value: 5, label: "5" },
-  { value: 10, label: "10" },
-  { value: 15, label: "15" },
-  { value: 20, label: "20" },
-  { value: 30, label: "30" },
-  { value: 50, label: "50" },
-  { value: 82, label: "Season" },
-  { value: 100, label: "All" },
-];
+function gameDateLabel(game: PlayerRecentGame): string {
+  return new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" }).format(new Date(game.date));
+}
+
+type IsolatedGame = {
+  gameId: string;
+  title: string;
+  shots?: RawShot[] | null; // undefined while loading, null on failure
+};
 
 export function PlayerPage() {
   const { id } = useParams<{ id: string }>();
@@ -58,26 +49,12 @@ function PlayerProfile({ id }: { id: string }) {
   // figures are independent and should never block the player's name.
   const profile = useBoardFeed(useCallback(() => fetchPlayer(id), [id]));
   const player = profile.value?.data;
-  // Two independent pieces of state:
-  //   `windowSize` — controls the AVERAGING WINDOW for the Hero
-  //   summary card (FG%, 3P%, PPG over last N games). Selectable via
-  //   the pill row at the top.
-  //   `page` — controls which slice of the games TABLE is shown
-  //   below. Always 20 rows per page, navigated with Prev/Next.
-  // They're independent because users want to see "season FG%" while
-  // also paging through individual games.
-  const [windowSize, setWindowSize] = useState(15);
-  const [page, setPage] = useState(0);
-  const [chartMode, setChartMode] = useState<"hex" | "zone">("hex");
-  // When the user clicks a row in the recent-games table, the chart
-  // switches into isolated mode for that single game. selectedGameId
-  // is the gameId we're isolated on (null = season aggregate);
-  // isolatedShots holds the fetched per-shot list and isolatedTitle
-  // is the hover label rendered on the chart.
-  const [selectedGameId, setSelectedGameId] = useState<string | null>(null);
-  const [isolatedShots, setIsolatedShots] = useState<RawShot[] | null>(null);
-  const [isolatedTitle, setIsolatedTitle] = useState<string | null>(null);
-  const [isolatedLoading, setIsolatedLoading] = useState(false);
+  // Each history entry keeps its own averaging window, table page and chart.
+  const [windowSize, setWindowSize] = useViewState("playerWindow", 15);
+  const [page, setPage] = useViewState("playerGamesPage", 0);
+  const [chartMode, setChartMode] = useViewState<"hex" | "zone">("playerChart", "hex");
+  const [isolated, setIsolated] = useViewState<IsolatedGame | null>("playerGame", null);
+  const selectedGameId = isolated?.gameId ?? null;
   const summary = useBoardFeed(useCallback(
     () => fetchPlayerRecentGames(id, windowSize, 0), [id, windowSize],
   ));
@@ -94,41 +71,26 @@ function PlayerProfile({ id }: { id: string }) {
   const shotBins = chart.value?.data.mode === "hex" ? chart.value.data.bins : [];
   const zoneBins = chart.value?.data.mode === "zone" ? chart.value.data.zones : [];
 
-  // Title derivation lives in its own effect so the shot fetch below
-  // doesn't have to depend on recentGames — otherwise every background
-  // revalidation of the games table would refetch the isolated game's
-  // shots (and could re-fire the on-demand ingest POST).
-  useEffect(() => {
-    if (!selectedGameId) {
-      setIsolatedTitle(null);
-      return;
-    }
-    const game = recentGames.find((g) => g.gameId === selectedGameId);
-    if (game) {
-      const dateLabel = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" }).format(
-        new Date(game.date),
-      );
-      setIsolatedTitle(`${opponentLabel(game)} · ${dateLabel}`);
-    }
-  }, [selectedGameId, recentGames]);
+  function showAggregate(mode: "hex" | "zone") {
+    setIsolated(null);
+    setChartMode(mode);
+  }
 
+  // Keep completed shots with the selection so Back never repeats an ingest.
   useEffect(() => {
+    if (!isolated || isolated.shots !== undefined) return;
     let active = true;
-    setIsolatedShots(null);
-    setIsolatedLoading(Boolean(selectedGameId));
-    if (!selectedGameId) return;
-    fetchPlayerGameShots(id, selectedGameId)
+    fetchPlayerGameShots(id, isolated.gameId)
       .then(async (res) => {
         if (!active) return;
         const shots = res.data.shots.length > 0
           ? res.data.shots
-          : (await triggerPlayerGameShotsFetch(id, selectedGameId)).data.shots;
-        if (active) setIsolatedShots(shots);
+          : (await triggerPlayerGameShotsFetch(id, isolated.gameId)).data.shots;
+        if (active) setIsolated({ ...isolated, shots });
       })
-      .catch(() => { if (active) setIsolatedShots([]); })
-      .finally(() => { if (active) setIsolatedLoading(false); });
+      .catch(() => { if (active) setIsolated({ ...isolated, shots: null }); });
     return () => { active = false; };
-  }, [id, selectedGameId]);
+  }, [id, isolated, setIsolated]);
 
   if (profile.status === "loading") return profile.delayed ? (
     <p role="status">This profile is still loading. <Link to="/players">Browse NBA players</Link></p>
@@ -415,9 +377,10 @@ function PlayerProfile({ id }: { id: string }) {
             <RecentGamesTable
               games={recentGames}
               selectedGameId={selectedGameId}
-              onSelect={(gameId) =>
-                setSelectedGameId((cur) => (cur === gameId ? null : gameId))
-              }
+              onSelect={(game) => setIsolated(game.gameId === selectedGameId ? null : {
+                gameId: game.gameId,
+                title: `${opponentLabel(game)} · ${gameDateLabel(game)}`,
+              })}
               tColor={tColor}
             />
             )}
@@ -439,7 +402,7 @@ function PlayerProfile({ id }: { id: string }) {
                   {selectedGameId && (
                     <button
                       type="button"
-                      onClick={() => setSelectedGameId(null)}
+                      onClick={() => setIsolated(null)}
                       style={{
                         appearance: "none",
                         background: tColor,
@@ -452,21 +415,21 @@ function PlayerProfile({ id }: { id: string }) {
                         cursor: "pointer",
                         fontFamily: "inherit",
                       }}
-                      title="Show full-season shots"
+                      title="Show all shots"
                     >
-                      ← Season
+                      ← All shots
                     </button>
                   )}
                   <ToggleButton
-                    active={chartMode === "hex"}
-                    onClick={() => setChartMode("hex")}
+                    active={!isolated && chartMode === "hex"}
+                    onClick={() => showAggregate("hex")}
                     tColor={tColor}
                   >
                     Hex
                   </ToggleButton>
                   <ToggleButton
-                    active={chartMode === "zone"}
-                    onClick={() => setChartMode("zone")}
+                    active={!isolated && chartMode === "zone"}
+                    onClick={() => showAggregate("zone")}
                     tColor={tColor}
                   >
                     Zone
@@ -474,16 +437,22 @@ function PlayerProfile({ id }: { id: string }) {
                 </div>
               }
             />
-            {chart.status === "unavailable" ? (
+            {isolated ? (
+              isolated.shots === undefined ? (
+                <p role="status">Loading shot locations…</p>
+              ) : isolated.shots === null ? (
+                <FeedFailure label="shots for this game" retry={() => setIsolated({
+                  gameId: isolated.gameId, title: isolated.title,
+                })} />
+              ) : (
+                <ShotChart bins={[]} rawShots={isolated.shots} isolatedTitle={isolated.title} />
+              )
+            ) : chart.status === "unavailable" ? (
               <FeedFailure label="the shot chart" retry={chart.retry} />
-            ) : chart.status === "loading" || (chartMode === "hex" && isolatedLoading) ? (
+            ) : chart.status === "loading" ? (
               <p role="status">Loading shot locations…</p>
             ) : chartMode === "hex" ? (
-              <ShotChart
-                bins={shotBins}
-                rawShots={selectedGameId ? (isolatedLoading ? null : isolatedShots) : null}
-                isolatedTitle={selectedGameId ? isolatedTitle : null}
-              />
+              <ShotChart bins={shotBins} />
             ) : (
               <div
                 style={{
@@ -759,7 +728,7 @@ function Hero({
               fontWeight: 600,
             }}
           >
-            Last
+            Last {windowSize} games
           </span>
           <div
             role="group"
@@ -774,15 +743,15 @@ function Hero({
               borderRadius: 8,
             }}
           >
-            {WINDOW_OPTIONS.map((opt) => {
-              const active = opt.value === windowSize;
+            {WINDOW_OPTIONS.map((count) => {
+              const active = count === windowSize;
               return (
                 <button
-                  key={opt.value}
+                  key={count}
                   type="button"
-                  onClick={() => onWindowChange(opt.value)}
+                  onClick={() => onWindowChange(count)}
                   aria-pressed={active}
-                  aria-label={`Last ${opt.value} games`}
+                  aria-label={`Last ${count} games`}
                   style={{
                     appearance: "none",
                     background: active ? tColor : "transparent",
@@ -798,7 +767,7 @@ function Hero({
                     transition: "background 120ms ease, color 120ms ease",
                   }}
                 >
-                  {opt.label}
+                  {count}
                 </button>
               );
             })}
@@ -1149,6 +1118,7 @@ function SectionHeader({
     <div
       style={{
         display: "flex",
+        flexWrap: "wrap",
         alignItems: "center",
         gap: 10,
         marginBottom: 10,
@@ -1220,7 +1190,7 @@ function RecentGamesTable({
 }: {
   games: PlayerRecentGame[];
   selectedGameId: string | null;
-  onSelect: (gameId: string) => void;
+  onSelect: (game: PlayerRecentGame) => void;
   tColor: string;
 }) {
   if (games.length === 0) {
@@ -1269,7 +1239,7 @@ function RecentGamesTable({
               game={g}
               striped={idx % 2 === 1}
               selected={g.gameId === selectedGameId}
-              onClick={() => onSelect(g.gameId)}
+              onClick={() => onSelect(g)}
               tColor={tColor}
             />
           ))}
@@ -1292,9 +1262,7 @@ function Row({
   onClick: () => void;
   tColor: string;
 }) {
-  const dateLabel = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" }).format(
-    new Date(game.date),
-  );
+  const dateLabel = gameDateLabel(game);
   const oppLabel = opponentLabel(game);
   const resultColor =
     game.result === "W" ? "var(--success)" : game.result === "L" ? "var(--danger)" : "var(--text-muted)";

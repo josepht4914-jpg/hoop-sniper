@@ -64,20 +64,39 @@ describe("game-level forecast integrity", () => {
   it("rejects snapshots at tip-off and tied games during reconciliation", async () => {
     const writes: unknown[] = [];
     const prisma = {
-      game: {
-        findUnique: async ({ where }: { where: { id: string } }) => ({
-          date: past, homeScore: 110, awayScore: where.id === "tie" ? 110 : 109,
-        }),
-      },
       matchupPrediction: {
         findMany: async () => ["late", "tie", "valid"].map((gameId) => ({
-          gameId, id: gameId, predictedAt: gameId === "late" ? past : new Date(+past - 1000),
+          id: gameId, predictedAt: gameId === "late" ? past : new Date(+past - 1000),
+          game: { date: past, homeScore: 110, awayScore: gameId === "tie" ? 110 : 109 },
         })),
-        update: (q: unknown) => writes.push(q),
+        updateMany: (q: unknown) => { writes.push(q); return { count: 1 }; },
       },
     } as unknown as PrismaClient;
     expect(await reconcilePredictions(prisma)).toEqual({ pending: 1, skipped: 1, reconciled: 1 });
     expect(writes[0]).toMatchObject({ where: { id: "valid" }, data: { actualTotal: 219 } });
+  });
+
+  it("reads 500 pending games together and leaves a concurrent score edit for the next pass", async () => {
+    const predictedAt = new Date(+past - 1000);
+    const final = { date: past, homeScore: 111, awayScore: 107 };
+    const rows = Array.from({ length: 500 }, (_, i) => ({
+      id: String(i), predictedAt,
+      game: i < 2 ? final : { date: future, homeScore: null, awayScore: null },
+    }));
+    const findMany = jest.fn().mockResolvedValue(rows);
+    const updateMany = jest.fn().mockResolvedValueOnce({ count: 0 }).mockResolvedValueOnce({ count: 1 });
+    const prisma = { matchupPrediction: { findMany, updateMany } } as unknown as PrismaClient;
+    expect(await reconcilePredictions(prisma)).toEqual({ pending: 498, skipped: 1, reconciled: 1 });
+    expect(findMany).toHaveBeenCalledTimes(1);
+    expect(findMany.mock.calls[0][0]).toMatchObject({
+      where: { reconciledAt: null },
+      select: { game: { select: { date: true, homeScore: true, awayScore: true } } },
+    });
+    expect(updateMany).toHaveBeenCalledTimes(2);
+    expect(updateMany.mock.calls[0][0]).toMatchObject({
+      where: { id: "0", predictedAt, reconciledAt: null, game: final },
+      data: { actualTotal: 218, actualHomeMargin: 4, actualHomeWon: true },
+    });
   });
 
   it("uses pre-tip reconciliations and fits residuals against the applied slope", async () => {

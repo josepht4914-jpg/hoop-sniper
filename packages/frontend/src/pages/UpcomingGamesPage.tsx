@@ -2416,6 +2416,7 @@ function SportsbookCompare({
   const now = useMinuteClock();
   const asOf = Math.max(+now, Date.now());
   const tipped = data.game?.isFinal || asOf >= tip;
+  const pickPrefix = tipped ? "Pregame" : "Take";
   const homeAbbr = data.game?.homeTeam.abbreviation ?? "HOME";
   const awayAbbr = data.game?.awayTeam.abbreviation ?? "AWAY";
   // Manual fallback inputs (only used for spread/total when the live source
@@ -2704,7 +2705,7 @@ function SportsbookCompare({
                   edge={spreadBestValue.edge}
                   side={spreadBestValue.side}
                   renderLine={lineForPick}
-                  pickLabel={absEdge === 0 ? undefined : { text: `Take ${lineForPick(spreadBestValue.best)}`, strength }}
+                  pickLabel={absEdge === 0 ? undefined : { text: `${pickPrefix} ${lineForPick(spreadBestValue.best)}`, strength }}
                 />
               );
             })()
@@ -2761,8 +2762,8 @@ function SportsbookCompare({
                 absEdge >= 6 ? "strong" : absEdge >= 3 ? "moderate" : "lean";
               const pickText =
                 totalBestValue.side === "over"
-                  ? `Take Over ${bestLine}`
-                  : `Take Under ${bestLine}`;
+                  ? `${pickPrefix} Over ${bestLine}`
+                  : `${pickPrefix} Under ${bestLine}`;
               return (
                 <BookLineList
                   lines={totalBestValue.sorted}
@@ -3074,8 +3075,8 @@ function SportsbookCompare({
                         );
                         const pickText =
                           primary.best.side === "over"
-                            ? `Take Over ${bestLine} ${STAT_UNIT[primary.stat]}`
-                            : `Take Under ${bestLine} ${STAT_UNIT[primary.stat]}`;
+                            ? `${pickPrefix} Over ${bestLine} ${STAT_UNIT[primary.stat]}`
+                            : `${pickPrefix} Under ${bestLine} ${STAT_UNIT[primary.stat]}`;
                         return (
                           <BookLineList
                             lines={primary.best.sorted}
@@ -3357,8 +3358,8 @@ function SportsbookCompare({
                           );
                           const pickText =
                             cand.best.side === "over"
-                              ? `Take Over ${bestLine} ${STAT_UNIT[cand.stat]}`
-                              : `Take Under ${bestLine} ${STAT_UNIT[cand.stat]}`;
+                              ? `${pickPrefix} Over ${bestLine} ${STAT_UNIT[cand.stat]}`
+                              : `${pickPrefix} Under ${bestLine} ${STAT_UNIT[cand.stat]}`;
                           return (
                             <div
                               key={cand.stat}

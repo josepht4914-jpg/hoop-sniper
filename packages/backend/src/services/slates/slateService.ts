@@ -3,7 +3,7 @@ import { dirname } from "node:path";
 import { z } from "zod";
 import { getGameAvailability, projectPublicGame } from "./publicModel";
 import { PLAYER_PROJECTION_VERSION } from "../analytics/projectionVersion";
-import { dayKey, Fixture, ModelGame, modelKey, Player, schedule, Snapshot, snapshot } from "./slateInputs";
+import { dayKey, DaySchedule, Fixture, ModelGame, modelKey, Player, schedule, Snapshot, snapshot } from "./slateInputs";
 
 const minute = 60_000, hour = 60 * minute;
 const persisted = z.object({
@@ -15,7 +15,7 @@ const persisted = z.object({
 type Entry = z.infer<typeof persisted>["entries"][number];
 type Dependencies = {
   now?: () => number;
-  schedule?: (key: string) => Promise<Fixture[]>;
+  schedule?: (key: string) => Promise<DaySchedule>;
   availability?: (game: Fixture) => Promise<{ name: string; team: string; status: string }[]>;
   project?: (game: Fixture) => Promise<Player[]>;
   warn?: (issue: string) => void;
@@ -128,21 +128,22 @@ export class SlateService {
     });
     const days = await Promise.allSettled(requests);
     const fixtures = new Map<string, Fixture>();
-    const validDays = new Set<string>();
+    const completeDays = new Set<string>();
     let failed = false;
     for (const result of days) {
       if (result.status === "rejected") { failed = true; continue; }
-      validDays.add(result.value.day);
+      if (result.value.games.partial) failed = true;
+      else completeDays.add(result.value.day);
       for (const game of result.value.games) fixtures.set(game.id, game);
     }
-    if (!validDays.size) throw new Error("Schedule unavailable");
+    if (!completeDays.size && !fixtures.size) throw new Error("Schedule unavailable");
     let changed = false;
     for (const [id, previous] of this.entries) {
       const g = previous.forecast, day = dayKey(Date.parse(g.tip));
       const current = fixtures.get(id);
       if (day < today || current?.state === "removed" ||
           (current && (current.tip !== g.tip || current.home !== g.home || current.away !== g.away)) ||
-          (!current && validDays.has(day) && Date.parse(g.tip) > now)) {
+          (!current && completeDays.has(day) && Date.parse(g.tip) > now)) {
         this.entries.delete(id);
         changed = true;
       } else if ((current?.state === "started" || Date.parse(g.tip) <= now) && g.phase !== "locked") {
@@ -150,7 +151,7 @@ export class SlateService {
         changed = true;
       }
     }
-    const nextDayPreview = validDays.has(today) && ![...fixtures.values()].some(g =>
+    const nextDayPreview = completeDays.has(today) && ![...fixtures.values()].some(g =>
       dayKey(Date.parse(g.tip)) === today && g.state === "scheduled" && Date.parse(g.tip) > now);
     let next = now + hour;
     const jobs: Fixture[] = [];

@@ -47,7 +47,9 @@ function amount(n: number, market: string) {
 }
 function action(c: CalibrationResult | Decision) {
   if (c.status === "validated")
-    return c.model.endsWith(" rotation") ? "Minutes by role" : amount(c.adjustment, c.market);
+    return c.model.endsWith(" rotation") || ("paired" in c && c.paired)
+      ? "Minutes by role"
+      : "Review only " + amount(c.adjustment, c.market);
   if (c.status === "testing" && "candidate" in c)
     return c.paired ? "Minutes by role" : "Trial " + amount(c.candidate, c.market);
   return c.status === "testing" ? "Trial started" : c.status === "rejected" ? "Trial stopped" : "Waiting for results";
@@ -65,6 +67,15 @@ function averageDifference(c: CalibrationResult) {
   );
 }
 
+function remaining(c: CalibrationResult) {
+  const games = Math.max(0, 100 - c.trainingGames);
+  const days = c.trainingDays == null ? null : Math.max(0, 14 - c.trainingDays);
+  const parts = [];
+  if (games) parts.push(games + (games === 1 ? " more game" : " more games"));
+  if (days) parts.push(days + (days === 1 ? " more date" : " more dates"));
+  return parts.length ? "Needs " + parts.join(" and ") : "";
+}
+
 function Progress({ check: c }: { check: CalibrationResult }) {
   if (c.status !== "collecting")
     return (
@@ -75,6 +86,7 @@ function Progress({ check: c }: { check: CalibrationResult }) {
         </small>
       </>
     );
+  const needed = remaining(c);
   return (
     <>
       {c.trainingGames < 100 ? c.trainingGames + " of 100 games" : c.trainingGames + " games"}
@@ -85,6 +97,7 @@ function Progress({ check: c }: { check: CalibrationResult }) {
             ? c.trainingDays + " of 14 dates"
             : c.trainingDays + " dates"}
       </small>
+      {needed && <small>{needed}</small>}
     </>
   );
 }
@@ -143,25 +156,32 @@ export function ModelValidation({ checks, history }: { checks: CalibrationResult
         )}
       </div>
       <p>
-        Calibration checks whether forecasts consistently run high or low. These trials leave the live board unchanged.
-        A passing trial adds a separate estimate to future game reviews.
+        <strong>Live picks stay the same.</strong> We compare forecasts saved before tipoff with final results
+        to see whether the model tends to predict too high or too low.
       </p>
       {!visible.length ? (
         <p>Waiting for the first saved forecasts to finish.</p>
       ) : (
         <>
-          {collecting && (
-            <p className="mv-next">
-              Each model and forecast type starts testing independently after at least{" "}
-              <strong>100 games across 14 dates</strong>. It’s too early to tell whether a change would help.
-            </p>
-          )}
+          <p className="mv-next">
+            {collecting ? (
+              <>
+                It’s too early to recommend a change. Each row needs at least <strong>100 games across 14 dates</strong>{" "}
+                before testing starts. The same game can count in several rows.
+              </>
+            ) : (
+              <>
+                Each trial compares the original forecast with a proposed change on three later groups of games.
+                A pass adds a second estimate to future game reviews only.
+              </>
+            )}
+          </p>
           <table aria-label="Calibration tests by forecast and model">
             <thead>
               <tr>
                 <th scope="col">Forecast</th>
                 <th scope="col">Progress</th>
-                <th scope="col">Average bias</th>
+                <th scope="col">Average difference</th>
                 {hasTests && <th scope="col">Original → trial error</th>}
                 {!collecting && <th scope="col">Decision</th>}
               </tr>
@@ -176,7 +196,7 @@ export function ModelValidation({ checks, history }: { checks: CalibrationResult
                   <td data-caption="Progress">
                     <Progress check={c} />
                   </td>
-                  <td data-caption="Average bias">{averageDifference(c)}</td>
+                  <td data-caption="Average difference">{averageDifference(c)}</td>
                   {hasTests && (
                     <td data-caption="Original → trial error">
                       <ErrorComparison check={c} />
@@ -203,7 +223,7 @@ export function ModelValidation({ checks, history }: { checks: CalibrationResult
       <details>
         <summary>How to read these numbers</summary>
         <p>
-          Bias is the average difference between predictions and results. For example, if the home team was expected to
+          We compare each prediction with the result, then average the differences. For example, if the home team was expected to
           win by 5 and won by 3, its projected margin was 2 points too high. Errors in opposite directions can cancel
           out.
         </p>
@@ -221,7 +241,7 @@ export function ModelValidation({ checks, history }: { checks: CalibrationResult
         <p>
           We start with at least 100 games across 14 dates for one forecast type and model version. We then fix the
           proposed change and test it on three later groups of at least 50 games across seven dates each. A minutes
-          trial compares two estimates saved before tipoff.
+          trial compares two estimates saved before tipoff. A pass adds a second estimate to future game reviews only.
         </p>
         <p>
           Lower error is better. For scoring and player stats we use the average absolute miss (MAE). For win chances we

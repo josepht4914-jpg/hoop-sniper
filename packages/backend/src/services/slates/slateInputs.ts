@@ -1,6 +1,7 @@
 import type { PrismaClient } from "@prisma/client";
 import { z } from "zod";
 import { PLAYER_PROJECTION_VERSION } from "../analytics/projectionVersion";
+import { forecastMatchesTip } from "../analytics/marketPair";
 
 const code = z.string().regex(/^[A-Z]{2,4}$/);
 const id = z.string().regex(/^[1-9]\d{0,11}$/);
@@ -43,6 +44,9 @@ export type Fixture = {
   id: string; home: string; away: string; homeId: string; awayId: string; tip: string;
   state: "scheduled" | "started" | "removed";
 };
+// Preserve the array API for callers that only need the valid fixtures.
+// A partial list can confirm an event, but cannot establish its absence.
+export type DaySchedule = Fixture[] & { partial?: true };
 
 const et = new Intl.DateTimeFormat("en-CA", {
   timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit",
@@ -58,12 +62,12 @@ const event = z.object({
   id, date: z.string(), status: z.object({ type: z.object({ name: z.string(), state: z.string() }) }),
   competitions: z.array(z.object({ competitors: z.array(team).length(2) })).min(1),
 });
-export async function schedule(day: string, fetchImpl = fetch): Promise<Fixture[]> {
+export async function schedule(day: string, fetchImpl = fetch): Promise<DaySchedule> {
   const res = await fetchImpl("https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates=" + day,
     { signal: AbortSignal.timeout(8000), redirect: "error" });
   if (!res.ok) throw new Error("Schedule request failed");
   const { events } = z.object({ events: z.array(z.unknown()).max(40) }).parse(await res.json());
-  const result: Fixture[] = [];
+  const result: DaySchedule = [];
   for (const raw of events) {
     const parsed = event.safeParse(raw);
     if (!parsed.success) continue;
@@ -80,6 +84,7 @@ export async function schedule(day: string, fetchImpl = fetch): Promise<Fixture[
       tip: new Date(time).toISOString(), state });
   }
   if (events.length && !result.length) throw new Error("Invalid schedule");
+  if (result.length !== events.length) result.partial = true;
   return result;
 }
 
@@ -101,9 +106,13 @@ export async function readModelBatch(db: PrismaClient, now: Date): Promise<Model
   // explicitly to avoid applying the Postgres session timezone to the cutoff.
   const rows = await db.$queryRaw<Array<{
     gameId: string; tip: Date; generatedAt: Date; home: string; away: string; name: string; side: string;
+    updatedAt: Date; modelProjection: unknown;
     pts: unknown; reb: unknown; ast: unknown; base: unknown; seasonPts: unknown; factors: unknown;
   }>>`
     SELECT g.id AS "gameId", g.date AS tip, ma.generated_at AS "generatedAt",
+           g.updated_at AS "updatedAt",
+           CASE WHEN ma.model_projection ? 'issuedTip' THEN
+             jsonb_build_object('issuedTip', ma.model_projection->'issuedTip') END AS "modelProjection",
            h.abbreviation AS home, a.abbreviation AS away,
            p->>'name' AS name, p->>'team' AS side,
            m.mids->'points' AS pts, m.mids->'rebounds' AS reb, m.mids->'assists' AS ast,
@@ -139,6 +148,7 @@ export async function readModelBatch(db: PrismaClient, now: Date): Promise<Model
   const games = new Map<string, ModelGame>();
   for (const r of rows) {
     if (r.side !== "home" && r.side !== "away") continue;
+    if (!forecastMatchesTip(r, { date: r.tip, updatedAt: r.updatedAt }, +now)) continue;
     const info = { home: r.home, away: r.away, tip: r.tip.toISOString(), generatedAt: r.generatedAt.toISOString() };
     const team = r.side === "home" ? r.home : r.away;
     const model = modelBasis.safeParse({ base: r.base, seasonPts: r.seasonPts ?? undefined, factors: r.factors ?? [] });

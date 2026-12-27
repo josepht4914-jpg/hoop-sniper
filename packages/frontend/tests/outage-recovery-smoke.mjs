@@ -222,7 +222,8 @@ try {
       if (url.pathname.startsWith("/api/games/") && Object.hasOwn(calls,key)) {
         const day = url.searchParams.get("slateDay");
         calls[key].push(day);
-        const id = day === "2026-12-23" ? "yesterday" : "today";
+        const id = day === "2026-12-23" ? "yesterday" :
+          key === "upcoming" && calls.upcoming.length > 2 ? "refreshed" : "today";
         if (key === "upcoming") return route.fulfill({json:{data:[{...game,id}]}});
         return route.fulfill({json:{data:[{
           generatedAt:"2026-12-24T05:00:00Z",observedAt:"2026-12-24T05:00:00Z",playerId:"p",gameDate:"2026-12-24T20:00:00Z",gameId:"pick-"+id,gameLabel:"DAL @ BOS",teamAbbr:"DAL",stat:"points",
@@ -245,7 +246,18 @@ try {
     assert.match(await page.locator(".dash-hero-eyebrow").innerText(),/December 24.*CT/i);
     await page.clock.runFor(61_000);
     for (const days of Object.values(calls)) assert.deepEqual(days,["2026-12-23","2026-12-24"]);
-    console.log(width+"px Central midnight: fresh schedule and picks, no stale rows or minute polling");
+    const visibility = hidden => page.evaluate(value => {
+      Object.defineProperty(document,"hidden",{value, configurable:true});
+      document.dispatchEvent(new Event("visibilitychange"));
+    },hidden);
+    await visibility(true);
+    await page.clock.runFor(900_000);
+    for (const days of Object.values(calls)) assert.deepEqual(days,["2026-12-23","2026-12-24"]);
+    await visibility(false);
+    await row("refreshed").waitFor();
+    assert.equal(await row("today").count(),0);
+    assert.deepEqual(calls.upcoming,["2026-12-23","2026-12-24","2026-12-24"]);
+    console.log(width+"px Central midnight and same-day refresh, no stale rows or minute polling");
     await page.close();
   }
   assert.deepEqual(errors,[]);

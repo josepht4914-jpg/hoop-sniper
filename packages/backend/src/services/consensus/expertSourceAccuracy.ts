@@ -5,10 +5,10 @@
 // that have demonstrated a real track record get weighted heavier in
 // Best Bets scoring than sites with thin or losing records.
 //
-// Pipeline runs at the same cadence as the consensus scheduler tick
-// — cheap (one indexed lookup per unreconciled pick).
+// Each consensus tick loads scores and player logs in bounded batches.
 
 import type { PrismaClient } from "@prisma/client";
+import { isDatabaseQuotaError } from "../observability/databaseAvailability";
 
 export type StatKind = "points" | "rebounds" | "assists" | "threes" | "pra";
 
@@ -56,6 +56,43 @@ export interface ExpertReconcileResult {
   errors: string[];
 }
 
+// Bound the number of complete box scores held at once during a backlog.
+const GAME_BATCH_SIZE = 200;
+
+async function loadFinalBoxes(prisma: PrismaClient, gameIds: string[]) {
+  const games = await prisma.game.findMany({
+    where: { id: { in: gameIds } },
+    select: { id: true, date: true, homeScore: true, awayScore: true },
+  });
+  const now = Date.now();
+  const finals = games.filter(({ date, homeScore, awayScore }) =>
+    +date < now && homeScore != null && awayScore != null &&
+    homeScore > 0 && awayScore > 0 && homeScore !== awayScore,
+  );
+  // Keep teammates too. A missing player and an entirely absent box score
+  // have different outcomes after the grace period.
+  const logs = finals.length ? await prisma.playerGameLog.findMany({
+    where: { gameId: { in: finals.map((game) => game.id) } },
+    select: {
+      gameId: true,
+      playerId: true,
+      minutes: true,
+      fetchedAt: true,
+      points: true,
+      rebounds: true,
+      assists: true,
+      threesMade: true,
+    },
+  }) : [];
+  const boxes = new Map(finals.map(({ id, date, homeScore, awayScore }) => [
+    id, { date, homeScore, awayScore, byPlayer: new Map<string, (typeof logs)[number]>() },
+  ]));
+  for (const log of logs) {
+    boxes.get(log.gameId)!.byPlayer.set(log.playerId, log);
+  }
+  return boxes;
+}
+
 // Walk every unreconciled expert pick whose game has finished, look up
 // the player's actuals from PlayerGameLog, and stamp the result.
 // Idempotent — safe to run on a schedule. Doesn't touch already-
@@ -89,58 +126,63 @@ export async function reconcileExpertPicks(
     arr.push(p);
     byGame.set(p.gameId, arr);
   }
-  for (const [gameId, picks] of byGame) {
-    const game = await prisma.game.findUnique({
-      where: { id: gameId },
-      select: { id: true, date: true, homeScore: true, awayScore: true },
-    });
-    if (!game || !(+game.date < Date.now()) || !game.homeScore || !game.awayScore ||
-        game.homeScore < 0 || game.awayScore < 0 || game.homeScore === game.awayScore) {
-      result.pendingNoFinal += picks.length;
-      continue;
-    }
-    // Pull every player log for this game in one shot.
-    const logs = await prisma.playerGameLog.findMany({
-      where: { gameId },
-      select: {
-        playerId: true,
-        minutes: true,
-        points: true,
-        rebounds: true,
-        assists: true,
-        threesMade: true,
-      },
-    });
-    const logByPlayer = new Map(logs.map((l) => [l.playerId, l]));
-    for (const p of picks) {
-      if (!p.playerId) continue;
-      const log = logByPlayer.get(p.playerId);
-      // No box score yet is not evidence of a DNP. Give late individual
-      // player rows the same four-hour grace period as the prop grader.
-      if (!log && (!logs.length || Date.now() - +game.date < 4 * 3_600_000)) {
-        result.pendingNoFinal++;
+  const groups = [...byGame];
+  for (let i = 0; i < groups.length; i += GAME_BATCH_SIZE) {
+    const batch = groups.slice(i, i + GAME_BATCH_SIZE);
+    const boxes = await loadFinalBoxes(prisma, batch.map(([id]) => id));
+    for (const [gameId, picks] of batch) {
+      const game = boxes.get(gameId);
+      if (!game) {
+        result.pendingNoFinal += picks.length;
         continue;
       }
-      const actual = log && log.minutes > 0 && p.fetchedAt < game.date
-        ? statValueFromLog(log, p.stat) : null;
-      const hit = actual == null ? null : gradePick(p.side, p.line, actual);
-      try {
-        await prisma.expertPick.update({
-          where: { id: p.id },
-          data: {
-            reconciledAt: new Date(),
-            actualValue: actual,
-            hit,
-          },
-        });
-        if (hit == null) result.ungradable++;
-        else result.reconciled++;
-      } catch (e) {
-        result.errors.push(`${p.id}: ${(e as Error).message}`);
+      for (const p of picks) {
+        if (!p.playerId) continue;
+        const log = game.byPlayer.get(p.playerId);
+        // No box score yet is not evidence of a DNP. Give late individual
+        // player rows the same four-hour grace period as the prop grader.
+        if (!log && (!game.byPlayer.size || Date.now() - +game.date < 4 * 3_600_000)) {
+          result.pendingNoFinal++;
+          continue;
+        }
+        const actual = log && log.minutes > 0 && p.fetchedAt < game.date
+          ? statValueFromLog(log, p.stat) : null;
+        const hit = actual == null ? null : gradePick(p.side, p.line, actual);
+        try {
+          // Conditions belong in the write. The line, starting time or
+          // player's box score may have changed since this batch loaded.
+          const player = { gameId, playerId: p.playerId };
+          const written = await prisma.expertPick.updateMany({
+            where: {
+              id: p.id, ...player, reconciledAt: null, fetchedAt: p.fetchedAt,
+              side: p.side, stat: p.stat, line: p.line,
+              game: {
+                id: gameId, date: game.date, homeScore: game.homeScore, awayScore: game.awayScore,
+                playerGameLogs: log
+                  ? { some: { ...player, fetchedAt: log.fetchedAt } }
+                  : { some: { gameId }, none: player },
+              },
+            },
+            data: {
+              reconciledAt: new Date(),
+              actualValue: actual,
+              hit,
+            },
+          });
+          if (!written.count) continue;
+          if (hit == null) result.ungradable++;
+          else {
+            result.reconciled++;
+            // A later box-score read can fail after this grade commits.
+            weightsMemo.delete(prisma);
+          }
+        } catch (e) {
+          if (isDatabaseQuotaError(e)) throw e;
+          result.errors.push(`${p.id}: ${(e as Error).message}`);
+        }
       }
     }
   }
-  if (result.reconciled) weightsMemo.delete(prisma);
   return result;
 }
 

@@ -19,6 +19,7 @@
 
 import { FastifyInstance } from "fastify";
 import prisma from "../db";
+import { forecastMatchesTip, savedVersion, verifiedPropQuote } from "../services/analytics/marketPair";
 import { generateLongFormAnalysis } from "../services/ai/longFormAnalysis";
 import type { SelectedPick } from "../services/ai/pickTypes";
 
@@ -34,6 +35,10 @@ const STAT_LABEL: Record<StatKey, string> = {
 };
 
 interface CacheEntry {
+  source?: {
+    gameDate: string; generatedAt: string; observedAt: string; projectionVersion?: string;
+    bookLine: number; bookSource: string; modelLow: number; modelMid: number; modelHigh: number;
+  };
   analysis: string;
   provider: string;
   experts: ExpertEntry[];
@@ -196,16 +201,16 @@ async function loadAnalysis(
   const game = await prisma.game.findUnique({
     where: { id: gameId },
     select: {
-      date: true, homeScore: true, awayScore: true,
+      date: true, updatedAt: true, homeScore: true, awayScore: true,
       homeTeam: { select: { abbreviation: true } },
       awayTeam: { select: { abbreviation: true } },
-      matchupAnalyses: { take: 1, select: { generatedAt: true, playerProjections: true } },
+      matchupAnalyses: { take: 1, select: { generatedAt: true, playerProjections: true, modelProjection: true } },
     },
   });
   if (!game) return { ok: false, error: "game not found" };
 
   const analysisRow = game.matchupAnalyses[0];
-  if (!analysisRow || analysisRow.generatedAt >= game.date) {
+  if (!analysisRow || analysisRow.generatedAt >= game.date || !forecastMatchesTip(analysisRow, game)) {
     return {
       ok: false,
       error: "no analysis for this game (refresh the matchup page first)",
@@ -396,7 +401,7 @@ async function loadAnalysis(
   // Pull expert picks for this player+game so the UI can render the
   // agree/disagree breakdown with each source's rationale.
   const expertPicks = await prisma.expertPick.findMany({
-    where: { gameId, playerId, side: { in: ["over", "under"] }, fetchedAt: { lt: game.date } },
+    where: { gameId, playerId, side: { in: ["over", "under"] }, fetchedAt: { lt: game.date, lte: new Date(), ...(!tipped ? { gte: game.updatedAt } : {}) } },
     orderBy: { fetchedAt: "desc" },
     select: {
       source: true,
@@ -443,7 +448,15 @@ async function loadAnalysis(
   const ttl = analysisProvider === "fallback" || analysisProvider === "template"
     ? FALLBACK_TTL_MS : MEMORY_TTL_MS;
   if (cache.size >= 512) cache.delete(cache.keys().next().value!);
+  // Keep provenance inside the cached entry. Looking up a new quote
+  // when returning cached text would relabel the old explanation.
+  const quote = verifiedPropQuote(proj.bookLine, Date.now(), tip);
   const entry: CacheEntry = {
+    source: quote ? {
+      gameDate: game.date.toISOString(), generatedAt: analysisRow.generatedAt.toISOString(),
+      observedAt: quote.capturedAt, projectionVersion: savedVersion(player.projectionVersion),
+      bookSource: quote.book, bookLine, modelLow, modelMid, modelHigh,
+    } : undefined,
     analysis: analysisText,
     experts,
     relatedExperts,
@@ -604,6 +617,7 @@ export async function picksRoutes(app: FastifyInstance): Promise<void> {
       return { error: result.error, message: result.error };
     }
     return {
+      source: result.entry.source,
       analysis: result.entry.analysis,
       provider: result.entry.provider,
       experts: result.entry.experts,

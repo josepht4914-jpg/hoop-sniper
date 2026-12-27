@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { centralSlateDay, fetchBestBets, fetchUpcomingGames } from "../api";
 
 type Feed<T> =
@@ -13,20 +13,41 @@ export const fetchBoardGames = () => fetchUpcomingGames(30);
 // A fast primary avoids a redundant ESPN call; a slow one starts the
 // independent scoreboard promptly instead of waiting an extra 1.2 s.
 export function useGameBoardFeed(now: Date) {
-  return useBoardFeed(useSlateLoader(fetchBoardGames, now), 500, true);
+  const feed = useBoardFeed(useSlateLoader(fetchBoardGames, now), 500, true);
+  useVisibleRefresh(feed.value, feed.retry);
+  return feed;
+}
+
+// Share one refresh policy across the board and picks. Time passing alone
+// closes picks locally. Avoid database-backed traffic from unattended tabs.
+function useVisibleRefresh(value: unknown, retry: () => void) {
+  useEffect(() => {
+    if (!value) return;
+    let expired = false;
+    const refresh = () => {
+      if (expired && !document.hidden) {
+        expired = false;
+        retry();
+      }
+    };
+    const timer = window.setTimeout(() => {
+      expired = true;
+      refresh();
+    }, 15 * 60_000);
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [value, retry]);
 }
 
 export function useBestBetsFeed(now: Date) {
-  const feed = useBoardFeed(useSlateLoader(fetchBestBets, now));
-  const { value, retry } = feed;
-  useEffect(() => {
-    if (!value) return;
-    // Refresh at expiry without polling every minute. The minute clock
-    // below also retires started games immediately on returning to a tab.
-    const ttl = value.data.length ? 15 * 60_000 : 2 * 60_000;
-    const timer = window.setTimeout(retry, ttl);
-    return () => window.clearTimeout(timer);
-  }, [value, retry]);
+  const feed = useBoardFeed(useSlateLoader(fetchBestBets, now), 1200, true);
+  useVisibleRefresh(feed.value, feed.retry);
+  const value = feed.value;
   const open = (pick: { gameDate: string; generatedAt?: string; observedAt?: string;
     bookSource: string; isPregame?: boolean; market?: string }) => {
     const generated = Date.parse(pick.generatedAt ?? "");
@@ -49,7 +70,12 @@ export function useBestBetsFeed(now: Date) {
 // A changed loader immediately hides yesterday's rows and invalidates
 // pending results. Stable identity within a day avoids per-minute polling.
 function useSlateLoader<T>(load: () => Promise<T>, now: Date) {
-  const day = centralSlateDay(now);
+  const today = centralSlateDay(now);
+  // useMinuteClock runs on visibilitychange. Defer midnight rollover and
+  // its requests until a background tab is actually visible.
+  const lastVisible = useRef(today);
+  const day = typeof document !== "undefined" && document.hidden ? lastVisible.current : today;
+  useEffect(() => { lastVisible.current = day; }, [day]);
   return useMemo(() => () => load(), [load, day]);
 }
 
@@ -65,7 +91,10 @@ export function useBoardFeed<T>(load: () => Promise<T>, delayMs = 1200, preserve
     let active = true;
     const setFeed = (next: Feed<T>) => setResult({ load, feed: next });
     const timer = window.setTimeout(() => {
-      if (active) setFeed({ status: "loading", delayed: true });
+      if (active) setResult(previous => {
+        if (preserveDelayedOnRetry && previous?.load === load && previous.feed.status === "ready") return previous;
+        return { load, feed: { status: "loading", delayed: true } };
+      });
     }, delayMs);
     load().then(
       (value) => {
@@ -78,13 +107,17 @@ export function useBoardFeed<T>(load: () => Promise<T>, delayMs = 1200, preserve
       },
     );
     return () => { active = false; window.clearTimeout(timer); };
-  }, [attempt, load, delayMs]);
+  }, [attempt, load, delayMs, preserveDelayedOnRetry]);
 
   const retry = useCallback(() => {
     // Preserve a mounted backup through retries. A healthy result still
     // replaces it; retrying a failed primary must not hide working scores.
-    setResult(prev => prev?.load === load && prev.feed.status === "unavailable" && preserveDelayedOnRetry
-      ? { load, feed: { status: "loading", delayed: true } } : undefined);
+    setResult(prev => {
+      if (!preserveDelayedOnRetry || prev?.load !== load) return undefined;
+      // Avoid a loading flash when the existing board is still on screen.
+      if (prev.feed.status === "ready") return prev;
+      return { load, feed: { status: "loading", delayed: true } };
+    });
     setAttempt((n) => n + 1);
   }, [load, preserveDelayedOnRetry]);
   return { ...feed, retry };

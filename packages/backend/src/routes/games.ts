@@ -1,4 +1,5 @@
 import { forecastPublication } from "../services/analytics/publishForecast";
+import { forecastMatchesTip } from "../services/analytics/marketPair";
 import type { AccuracyLedger } from "../services/analytics/accuracy";
 import { hasDecidedScore } from "../services/analytics/scoreEligibility";
 import { FastifyInstance } from "fastify";
@@ -8,7 +9,7 @@ import { analyzeMatchup, PLAYER_PROJECTION_VERSION } from "../services/analytics
 import { getLinesForGame } from "../services/lines/sportsbookLines";
 import { getCalibrationSummary } from "../services/analytics/calibration";
 import { getSourceAccuracy } from "../services/consensus/expertSourceAccuracy";
-import { getOrComputeSnapshot, slateDateCT } from "../services/bestBets/bestBetsSnapshot";
+import { publicBoard, clearPublicBoard } from "../services/bestBets/publicBoard";
 import {
   filterClosedPlayoffSeries as filterClosedPlayoffSeriesShared,
   computeSeriesContexts,
@@ -24,14 +25,13 @@ const LINES_TTL_MS = 5 * 60_000;
 const upcomingCache = new Map<string, { expiresAt: number; payload: unknown }>();
 const pendingSlates = new Map<string, Promise<unknown>>();
 const matchupCache = new Map<string, { expiresAt: number; payload: unknown }>();
-let bestBoard: { day: string; expiresAt: number; payload: Awaited<ReturnType<typeof getOrComputeSnapshot>>["result"] & { _cached: boolean } } | undefined;
 let generation = 0;
 export function clearGameCaches() {
   generation++;
   upcomingCache.clear();
   pendingSlates.clear();
   matchupCache.clear();
-  bestBoard = undefined;
+  clearPublicBoard();
   linesCache.clear();
 }
 
@@ -129,7 +129,10 @@ export async function gamesRoutes(
     // Older builds could create a forecast after the game started.
     // Do not surface those summaries as if they were pregame records.
     for (const game of rows) {
-      game.matchupAnalyses = game.matchupAnalyses.filter((a) => a.generatedAt < game.date);
+      // Keep this compact query free of model JSON. Conservatively suppress
+      // a pregame preview if the game changed after the report was issued.
+      game.matchupAnalyses = game.matchupAnalyses.filter((a) =>
+        a.generatedAt < game.date && forecastMatchesTip(a, game));
     }
 
     // A public schedule read must never fan out into a full-slate analysis,
@@ -250,7 +253,7 @@ export async function gamesRoutes(
       if (tipped) {
         // Never rebuild a missed forecast from an in-progress or final
         // box score. Nor should a cached read mutate its pregame lines.
-        if (!cached || cached.generatedAt >= game.date) {
+        if (!cached || cached.generatedAt >= game.date || !forecastMatchesTip(cached, game)) {
           return reply.code(404).send({ error: true, message: noForecast, statusCode: 404 });
         }
         return { data: { ...cached, game: gameMeta }, cached: true };
@@ -263,7 +266,7 @@ export async function gamesRoutes(
       // doesn't match the current one auto-refreshes on next view —
       // EXCEPT when the game has tipped (frozen by the guard above).
       let needsRefresh =
-        !cached || !cached.modelProjection || cachedProjectionList.length === 0 ||
+        !cached || !cached.modelProjection || !forecastMatchesTip(cached, game) || cachedProjectionList.length === 0 ||
           cachedProjectionList.some(
             (entry) =>
               entry.projectionVersion !== PLAYER_PROJECTION_VERSION ||
@@ -440,7 +443,7 @@ export async function gamesRoutes(
     const diag: Array<Record<string, unknown>> = [];
     for (const game of upcoming) {
       const a = game.matchupAnalyses[0];
-      if (!a) continue;
+      if (!a || !forecastMatchesTip(a, game)) continue;
       const players = (a.playerProjections as unknown as Array<Record<string, unknown>>) ?? [];
       for (const p of players) {
         const stats = Array.isArray(p.projections)
@@ -472,22 +475,9 @@ export async function gamesRoutes(
   // Read the current CT slate. Provisional boards are refreshed by
   // the snapshot service, while already-started picks stay frozen.
   app.get("/best-bets", async (_req, reply) => {
-    const day = slateDateCT();
-    if (bestBoard?.day === day && bestBoard.expiresAt > Date.now()) {
-      reply.header("Cache-Control", "public, max-age=30");
-      reviews?.best(bestBoard.payload);
-      void accuracy?.recordSpreads(bestBoard.payload.gameBets);
-      return bestBoard.payload;
-    }
-    const version = generation;
-    const snap = await withRetry(() =>
-      getOrComputeSnapshot(prisma, { logger: app.log }),
-    );
-    if (snap.cached) {
-      reply.header("Cache-Control", "public, max-age=60");
-    } else {
-      reply.header("Cache-Control", "no-store");
-    }
+    const snap = await publicBoard(app.log);
+    // Do not add a downstream cache lifetime to a near-tip board.
+    reply.header("Cache-Control", "no-store");
     const payload = {
       ...snap.result,
       _source: snap.source,
@@ -495,13 +485,6 @@ export async function gamesRoutes(
       _slateDate: snap.slateDate,
       _schemaMissing: snap.schemaMissing,
     };
-    if (version === generation && !snap.schemaMissing && snap.slateDate === day) {
-      // Never mask expiry of the underlying provisional snapshot.
-      const now = Date.now();
-      const tips = [...snap.result.data, ...snap.result.gameBets].map(b => Date.parse(b.gameDate)).filter(t => t > now);
-      const expiresAt = Math.min(snap.expiresAt ?? now + (snap.result.data.length ? 15 : 2) * 60_000, ...tips);
-      bestBoard = { day, expiresAt, payload: { ...payload, _cached: true } };
-    }
     reviews?.best(payload);
     void accuracy?.recordSpreads(payload.gameBets);
     return payload;

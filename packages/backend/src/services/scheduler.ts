@@ -1,6 +1,6 @@
 import type { PrismaClient } from "@prisma/client";
 import { isDatabaseUnreachable } from "../db";
-import { DatabaseAvailability } from "./observability/databaseAvailability";
+import { DatabaseAvailability, isDatabaseQuotaError } from "./observability/databaseAvailability";
 import { ingestNbaSchedule } from "./ingest/nbaStats";
 import { backfillMissingPlayByPlay } from "./ingest/nbaPlayByPlay";
 import { PLAYER_PROJECTION_VERSION } from "./analytics/projectionVersion";
@@ -94,6 +94,7 @@ export interface SchedulerState {
 }
 
 type Hooks = {
+  dataDir?: string;
   review?: import("./analytics/modelReview").ModelReview["matchup"];
   afterRefresh?: () => Promise<void>;
   clearGameCaches?: () => void;
@@ -106,7 +107,7 @@ export function startScheduler(
   hooks: Hooks = {},
 ): SchedulerState {
   const flags = { injuryInFlight: false, eloInFlight: false, scoreFastInFlight: false };
-  const dataDir = process.env.SLATE_DATA_DIR ||
+  const dataDir = hooks.dataDir || process.env.SLATE_DATA_DIR ||
     (process.env.WEBSITE_SITE_NAME ? "/home/data/hoop-sniper" : undefined);
   const checkpointFile = dataDir ? join(dataDir, "scheduler-v1.json") : undefined;
   const state = loadCheckpoint(checkpointFile);
@@ -130,10 +131,7 @@ export function startScheduler(
     try {
       return await fn();
     } catch (err) {
-      if (isDatabaseUnreachable(err)) {
-        database.unavailable();
-        throw err;
-      }
+      if (isDatabaseUnreachable(err) || isDatabaseQuotaError(err)) throw err;
       logger?.error({ scheduler: phase, err: (err as Error).message });
     }
   }
@@ -224,25 +222,42 @@ export function startScheduler(
     const lineKeys = analytics && due.length
       ? await attempt("lines", () => changedLines(due)) : undefined;
     let updated = 0;
+    let publish = fullBatch;
     // Sequential processing bounds connection pressure and shares the
     // analyzer's calibration and sportsbook caches across the whole group.
     for (const g of future) {
       if (stopped) break;
       const pass = pregamePass(g, Date.now());
+      const previous = g.generatedAt;
+      let priceOnly = false;
+      // The compact public slate contains projections, never prices. A
+      // repricing can discover a newer on-demand model: compare its actual
+      // source timestamp before skipping the 48-hour database read.
+      const review: NonNullable<Hooks["review"]> = (...args) => {
+        const [, , , model, , issued] = args;
+        priceOnly = model === undefined && Date.parse(issued) === previous;
+        hooks.review?.(...args);
+      };
       const refreshed = analytics ? await attempt("matchup", () =>
-        refreshMatchup(prisma, g, fullBatch, injuryKeys?.get(g.id), lineKeys?.get(g.id), hooks.review)) : false;
-      if (refreshed) updated++;
+        refreshMatchup(prisma, g, fullBatch, injuryKeys?.get(g.id), lineKeys?.get(g.id), review)) : false;
+      if (refreshed) {
+        updated++;
+        if (!priceOnly || g.generatedAt !== previous) publish = true;
+      }
       const inputsReady = (!injuries || injuryKeys != null) && (!analytics || !pass || lineKeys != null);
-      checkpointPass(g, "pregame", pass, refreshed != null && inputsReady && (!analytics || !g.outdated));
+      // false is a completed no-op. An empty forecast or a failed attempt
+      // returns undefined and stays eligible for the bounded pass retries.
+      checkpointPass(g, "pregame", pass, refreshed !== undefined && inputsReady && (!analytics || !g.outdated));
     }
     if (updated && !stopped) hooks.clearGameCaches?.();
     // Republish existing rows on full passes too: the previous worker
     // may have finished writing but exited before its snapshot was saved.
-    if (!stopped && analytics && hooks.afterRefresh && (updated || fullBatch)) {
+    if (!stopped && analytics && hooks.afterRefresh && publish) {
       try { await hooks.afterRefresh(); }
       catch (err) {
         // Retain the previous public snapshot. A failed publication must
         // never trigger a second full history ingest for the same slot.
+        if (isDatabaseUnreachable(err) || isDatabaseQuotaError(err)) database.unavailable(err);
         logger?.error({ scheduler: "publish", err: (err as Error).message });
       }
     }
@@ -335,7 +350,9 @@ export function startScheduler(
     } catch (err) {
       // Fast recovery from a transient cold start. Sustained outages fall
       // back to one attempt per hour instead of every few minutes forever.
-      const minutes = Math.min(60, 5 * 2 ** Math.max(0, failures++ - 1));
+      if (isDatabaseUnreachable(err) || isDatabaseQuotaError(err)) database.unavailable(err);
+      const backoff = Math.min(60, 5 * 2 ** Math.max(0, failures++ - 1));
+      const minutes = Math.max(backoff, Math.ceil((database.retryAfterMs ?? 0) / MINUTE));
       retryAt = Date.now() + minutes * MINUTE;
       logger?.error({ scheduler: "retry", minutes, err: (err as Error).message });
     } finally {

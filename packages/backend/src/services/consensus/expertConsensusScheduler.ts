@@ -2,6 +2,7 @@
 // slate batch. Keeping this timer-free lets the database sleep between
 // refresh windows. Admin triggers share the same in-flight guard.
 import type { PrismaClient } from "@prisma/client";
+import { isDatabaseQuotaError } from "../observability/databaseAvailability";
 import {
   checkStaleSources,
   cleanupUnmatchedExpertPickDuplicates,
@@ -44,6 +45,7 @@ export async function runRefreshTick(prisma: PrismaClient): Promise<RefreshTickR
         await cleanupUnmatchedExpertPickDuplicates(prisma);
         cleaned = true;
       } catch (e) {
+        if (isDatabaseQuotaError(e)) throw e;
         result.errors.push(`cleanup: ${(e as Error).message}`);
       }
     }
@@ -81,6 +83,7 @@ export async function runRefreshTick(prisma: PrismaClient): Promise<RefreshTickR
           `[expertConsensus] refreshed ${g.id} · ${r.scanned} slices · ${r.picksWritten} picks`,
         );
       } catch (e) {
+        if (isDatabaseQuotaError(e)) throw e;
         result.errors.push(`${g.id}: ${(e as Error).message}`);
       }
     }
@@ -98,6 +101,7 @@ export async function runRefreshTick(prisma: PrismaClient): Promise<RefreshTickR
         );
       }
     } catch (e) {
+      if (isDatabaseQuotaError(e)) throw e;
       result.errors.push(`reconcile: ${(e as Error).message}`);
     }
     // Stale-source watchdog (May 2026 audit follow-up). Logs a warning
@@ -111,6 +115,7 @@ export async function runRefreshTick(prisma: PrismaClient): Promise<RefreshTickR
     try {
       await checkStaleSources(prisma);
     } catch (e) {
+      if (isDatabaseQuotaError(e)) throw e;
       // Don't add to result.errors — health-check failure shouldn't
       // mask the actual refresh+reconcile work above. Just log.
       // eslint-disable-next-line no-console

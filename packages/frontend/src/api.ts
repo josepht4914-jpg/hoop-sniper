@@ -819,6 +819,7 @@ export function fetchUpcomingGames(limit = 20) {
 // one independent confirmation (sharp money OR ≥1 editorial expert
 // source) agrees. Picks where signals fade the model are excluded.
 export interface BestBet {
+  projectionVersion?: string;
   observedAt?: string;
   generatedAt?: string;
   isPregame?: boolean;
@@ -922,6 +923,8 @@ export function fetchPickAnalysis(args: {
     side: args.side,
   }).toString();
   return request<{
+    source?: Pick<BestBet, "gameDate" | "generatedAt" | "observedAt" | "projectionVersion" |
+      "bookSource" | "bookLine" | "modelLow" | "modelMid" | "modelHigh">;
     analysis: string;
     experts: PickExpertEntry[];
     relatedExperts: PickRelatedExpertEntry[];

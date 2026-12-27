@@ -195,7 +195,7 @@ test("an outage and 100 concurrent public reads trigger zero SQL and no addition
   } finally { await app.close(); }
 });
 
-test("empty picks expire after two minutes independently of the schedule and scheduled writes", async () => {
+test("empty picks expire after fifteen minutes independently of the schedule and scheduled writes", async () => {
   const app = buildServer();
   const fetch = jest.spyOn(best, "getOrComputeSnapshot").mockResolvedValue({
     source: "route-fallback", slateDate: best.slateDateCT(), cached: false,
@@ -215,6 +215,9 @@ test("empty picks expire after two minutes independently of the schedule and sch
     expect(fetch).toHaveBeenCalledTimes(1);
     time.mockReturnValue(clock + 2 * 60_000);
     await read();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    time.mockReturnValue(clock + 15 * 60_000);
+    await read();
     expect(fetch).toHaveBeenCalledTimes(2);
     expect(games).toHaveBeenCalledTimes(1);
     clearGameCaches();
@@ -224,16 +227,46 @@ test("empty picks expire after two minutes independently of the schedule and sch
   } finally { await app.close(); }
 });
 
-test("ESPN schedule parsing rejects malformed games, understands DST and treats postponements separately", async () => {
-  const event = { id: game.id, date: game.tip, status: { type: { state: "pre", name: "STATUS_POSTPONED" } },
+function espnEvent(id: string, name = "STATUS_SCHEDULED") {
+  return { id, date: game.tip, status: { type: { state: "pre", name } },
     competitions: [{ competitors: ["home","away"].map((homeAway, i) =>
       ({ homeAway, team: { id: String(i + 1), abbreviation: i ? "GS" : "NY" } })) }] };
+}
+
+test("ESPN schedule parsing rejects malformed games, understands DST and treats postponements separately", async () => {
+  const event = espnEvent(game.id, "STATUS_POSTPONED");
   const rows = await schedule(dayKey(tip), async () => Response.json({events:[{},event]}));
   expect(rows[0]).toMatchObject({...game, state:"removed"});
+  expect(rows.partial).toBe(true);
   await expect(schedule(dayKey(tip), async () => Response.json({events:[{}]}))).rejects.toThrow();
   expect(dayKey(Date.parse("2026-03-08T04:30:00Z"),1)).toBe("20260308");
   expect(dayKey(Date.parse("2026-11-01T04:30:00Z"),1)).toBe("20261102");
   expect(checkpoint(0)).toBe("locked");
+});
+
+test("a partial ESPN day preserves missing forecasts, honors postponements and retries in five minutes", async () => {
+  const { deps, t } = fixture();
+  t.now = tip - 6 * h;
+  let events: unknown[] = [espnEvent(game.id), espnEvent("912346")];
+  const service = new SlateService({
+    ...deps,
+    schedule: day => schedule(day, async () => Response.json({ events: day === dayKey(tip) ? events : [] })),
+  });
+  await service.tick();
+  const previous = service.read()!.games;
+  expect(previous).toHaveLength(2);
+  t.now += h;
+  events = [{ ...espnEvent(game.id), competitions: [] }, espnEvent("912346", "STATUS_POSTPONED")];
+  await service.tick();
+  expect(service.read()).toMatchObject({ stale: true, games: [previous[0]] });
+  events = []; // A complete empty day can confirm the remaining removal.
+  t.now += 4 * 60_000;
+  await service.tick();
+  expect(service.read()).toMatchObject({ stale: true, games: [previous[0]] });
+  t.now += 60_000;
+  await service.tick();
+  expect(service.read()).toMatchObject({ stale: false, games: [] });
+  expect(deps.project).toHaveBeenCalledTimes(2);
 });
 
 test("a single compact database query normalizes ESPN aliases and rejects malformed stats", async () => {
@@ -245,6 +278,25 @@ test("a single compact database query normalizes ESPN aliases and rejects malfor
   const games = await readModelBatch(prisma,new Date(tip-h));
   expect(games[0].players).toEqual(players);
   expect(query).toHaveBeenCalledTimes(1);
+});
+
+test("the database batch cannot relabel issued forecasts when both schedules move", async () => {
+  const row = { gameId: "g", home: "NYK", away: "GSW", tip: new Date(tip),
+    generatedAt: new Date(tip - 3 * h), updatedAt: new Date(tip - 2 * h) };
+  const query = jest.spyOn(prisma, "$queryRaw");
+  const batch = async (modelProjection: unknown) => {
+    query.mockResolvedValueOnce(players.map((p, i) => ({
+      ...p, ...row, modelProjection, side: i ? "away" : "home",
+    })));
+    return readModelBatch(prisma, new Date(tip - h));
+  };
+  for (const issuedTip of [iso(tip - 300_000), iso(tip + 300_000), "invalid", null]) {
+    expect(await batch({ issuedTip })).toEqual([]);
+  }
+  expect(await batch(null)).toEqual([]); // An edit after an unstamped report requires a fresh forecast.
+  expect(await batch({ issuedTip: iso(tip) })).toMatchObject([{ tip: iso(tip), players }]);
+  row.updatedAt = new Date(tip - 4 * h);
+  expect(await batch(null)).toMatchObject([{ tip: iso(tip), players }]);
 });
 
 test("a saved legacy public slate stays visible until an upgraded explanation can replace it", async () => {
@@ -290,4 +342,59 @@ test("includes compact full-model context without exporting the raw input or dro
   });
   expect(batch.players[1]).toEqual(players[1]);
   expect(JSON.stringify(batch)).not.toContain("Never sent");
+});
+
+test("Atom and Best Bets share one cold snapshot and open-game check, then read from memory", async () => {
+  const app = buildServer();
+  const gameDate = new Date(Date.now() + h);
+  const generatedAt = new Date(Date.now() - 30_000);
+  const price = { gameId: "g", gameLabel: "NY @ GS", gameDate: gameDate.toISOString(),
+    generatedAt: generatedAt.toISOString(), observedAt: generatedAt.toISOString(),
+    market: "spread" as const, side: "away" as const, bookSource: "QA", bookLine: -5,
+    modelValue: 1, edge: -4, score: 1, rationale: "" };
+  const read = jest.spyOn(best, "getOrComputeSnapshot").mockResolvedValue({
+    source: "scheduler", slateDate: best.slateDateCT(), cached: true,
+    result: { data: [], gameBets: [price], totalQualifying: 0, totalQualifyingGames: 1 },
+  });
+  const lookup = jest.spyOn(prisma.game, "findMany").mockResolvedValue([
+    { id: "g", date: gameDate, matchupAnalyses: [{ generatedAt }] } as never,
+  ]);
+  try {
+    const requests = Array.from({ length: 60 }, (_, i) => i % 2 ? "/feed.xml" : "/api/games/best-bets");
+    const responses = await Promise.all(requests.map(path => app.inject(path)));
+    expect(responses.every(r => r.statusCode === 200)).toBe(true);
+    expect(responses[1].body).toContain("AWAY +5.0");
+    expect((await app.inject("/api/games/best-bets")).json().gameBets).toEqual([price]);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(lookup).toHaveBeenCalledTimes(1);
+    clearGameCaches();
+    lookup.mockResolvedValueOnce([]);
+    expect((await app.inject("/feed.xml")).body).toContain("No open picks");
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(lookup).toHaveBeenCalledTimes(2);
+  } finally { await app.close(); }
+});
+
+test("all concurrent readers discard a board invalidated during a database read", async () => {
+  const { publicBoard } = await import("../src/services/bestBets/publicBoard");
+  const app = buildServer();
+  const row = { source: "scheduler", slateDate: best.slateDateCT(), cached: true,
+    result: { data: [], gameBets: [], totalQualifying: 0, totalQualifyingGames: 0 },
+  } as const;
+  const saved = { computedAt: new Date(Date.now() - 1000), source: row.source, payload: row.result };
+  let release!: () => void;
+  const pause = new Promise<void>(resolve => { release = resolve; });
+  const read = jest.spyOn(prisma.dailyBestBetSnapshot, "findUnique")
+    .mockImplementationOnce(() => pause.then(() => saved) as never).mockResolvedValue(saved as never);
+  try {
+    const first = Promise.allSettled(Array.from({ length: 20 }, () => publicBoard(app.log)));
+    expect(read).toHaveBeenCalledTimes(1);
+    clearGameCaches();
+    const next = publicBoard(app.log);
+    release();
+    const old = await first;
+    expect(old.every(x => x.status === "rejected")).toBe(true);
+    expect((await next).result).toEqual(row.result);
+    expect(read).toHaveBeenCalledTimes(2);
+  } finally { release(); await app.close(); }
 });

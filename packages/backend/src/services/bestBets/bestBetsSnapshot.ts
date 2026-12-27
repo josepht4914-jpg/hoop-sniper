@@ -43,6 +43,13 @@ export function slateDateCT(date: Date = new Date()): string {
 }
 
 const pending = new WeakMap<PrismaClient, Map<string, Promise<SnapshotResult>>>();
+// Keep an old in-flight read from becoming the new board after a worker
+// publish. Older provisional rows must refresh on the next actual visit.
+const published = new WeakMap<PrismaClient, number>();
+export function invalidateProvisional(prisma: PrismaClient) {
+  pending.delete(prisma);
+  published.set(prisma, Date.now());
+}
 type ReadOptions = { logger?: Logger; now?: Date };
 
 export async function getOrComputeSnapshot(
@@ -64,7 +71,7 @@ export async function getOrComputeSnapshot(
   try {
     return await task;
   } finally {
-    reads.delete(readKey);
+    if (reads.get(readKey) === task) reads.delete(readKey);
   }
 }
 
@@ -72,8 +79,8 @@ function freezeStarted<T extends { gameId: string; gameDate: string }>(
   previous: T[], fresh: T[], now: Date, limit: number,
 ): T[] {
   const locked = previous.filter(b => Date.parse(b.gameDate) <= +now);
-  const lockedIds = new Set(locked.map(b => b.gameId));
-  const open = fresh.filter(b => Date.parse(b.gameDate) > +now && !lockedIds.has(b.gameId));
+  // New rows have already passed the schedule and prior-tip checks.
+  const open = fresh.filter(b => Date.parse(b.gameDate) > +now);
   return [...open.slice(0, limit), ...locked];
 }
 
@@ -126,10 +133,12 @@ async function readBoard(
       }
       previous = saved;
       computedAt = existing.computedAt;
-      // A board populated before analysis finishes can have game lines
-      // but no player props. Retry those boards sooner.
-      const ttl = previous.data.length ? 15 * 60_000 : 2 * 60_000;
-      if (existing.source !== "route-fallback" || +now - +computedAt < ttl) {
+      // Even an empty board requires a full-slate model read to rebuild.
+      // New writes invalidate immediately. Otherwise bound the cost of
+      // repeated requests independently of the number of qualifying props.
+      const ttl = 15 * 60_000;
+      const changed = !opts.now && (published.get(prisma) ?? 0) >= +computedAt;
+      if (existing.source !== "route-fallback" || (!changed && +now - +computedAt < ttl)) {
         return { result: previous, source: existing.source as SnapshotSource, cached: true, slateDate,
           expiresAt: existing.source === "route-fallback" ? +computedAt + ttl : undefined };
       }
@@ -154,7 +163,14 @@ async function readBoard(
     throw err;
   }
 
-  const live = await computeBestBets(prisma, now);
+  // A postponement may keep its game ID. Require fresh evidence after
+  // the last archived tip across both markets before re-opening it.
+  const archivedTips = new Map<string, number>();
+  if (previous) for (const row of [...previous.data, ...previous.gameBets]) {
+    const tip = Date.parse(row.gameDate);
+    if (tip <= +now) archivedTips.set(row.gameId, Math.max(tip, archivedTips.get(row.gameId) ?? 0));
+  }
+  const live = await computeBestBets(prisma, now, archivedTips);
   if (previous) {
     live.data = freezeStarted(previous.data, live.data, now, 25);
     live.gameBets = freezeStarted(previous.gameBets, live.gameBets, now, 10);
@@ -260,4 +276,32 @@ export async function writeSnapshot(
     }
     throw err;
   }
+}
+
+// Daily records are immutable evidence. Check the open rows against the
+// current schedule and reports before showing them to visitors, without
+// rewriting the stored picks or removing games that have already tipped.
+export async function currentBoard(prisma: PrismaClient, snapshot: SnapshotResult, now = Date.now()) {
+  const board = snapshot.result;
+  const ids = [...new Set([...board.data, ...board.gameBets]
+    .filter(p => Date.parse(p.gameDate) > now).map(p => p.gameId))];
+  if (!ids.length) return board;
+  const games = await prisma.game.findMany({
+    where: { id: { in: ids }, homeScore: null, awayScore: null },
+    select: { id: true, date: true, matchupAnalyses: { take: 1, select: { generatedAt: true } } },
+  });
+  const active = new Map(games.map(g => [g.id, g]));
+  const keep = (row: { gameId: string; gameDate: string; generatedAt?: string }) => {
+    const tip = Date.parse(row.gameDate);
+    if (tip <= now) return true;
+    const game = active.get(row.gameId);
+    if (!game || +game.date !== tip) return false;
+    const latest = game.matchupAnalyses[0]?.generatedAt;
+    return !latest || !(+latest > Date.parse(row.generatedAt ?? ""));
+  };
+  const data = board.data.filter(keep), gameBets = board.gameBets.filter(keep);
+  return { data, gameBets,
+    totalQualifying: board.totalQualifying - (board.data.length - data.length),
+    totalQualifyingGames: board.totalQualifyingGames - (board.gameBets.length - gameBets.length),
+  };
 }

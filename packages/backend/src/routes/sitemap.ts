@@ -31,6 +31,7 @@ const FRONTEND_URL = (process.env.FRONTEND_URL ?? "https://hoopsniper.vercel.app
 // hit would do ~500 player + ~50 game DB reads. With caching,
 // the actual DB load is 4 reads/day.
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+let rebuilding: Promise<string> | undefined;
 let cached: { xml: string; at: number } | null = null;
 
 export async function sitemapRoutes(app: FastifyInstance): Promise<void> {
@@ -45,8 +46,13 @@ export async function sitemapRoutes(app: FastifyInstance): Promise<void> {
       return cached.xml;
     }
 
-    const xml = await buildSitemapXml();
-    cached = { xml, at: now };
+    // Indexing bots can request the same cold sitemap concurrently.
+    // Never persist a failed build or start another until it settles.
+    rebuilding ??= buildSitemapXml().then(xml => {
+      cached = { xml, at: Date.now() };
+      return xml;
+    }).finally(() => { rebuilding = undefined; });
+    const xml = await rebuilding;
     reply.type("application/xml").header(
       "Cache-Control",
       "public, max-age=21600, s-maxage=21600",

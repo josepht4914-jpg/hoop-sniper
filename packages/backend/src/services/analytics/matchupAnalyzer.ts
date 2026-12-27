@@ -4,7 +4,7 @@
 
 import { Prisma, PrismaClient } from "@prisma/client";
 import { PLAYER_PROJECTION_VERSION } from "./projectionVersion";
-import { identifiedBook, verifiedPropQuote } from "./marketPair";
+import { forecastMatchesTip, identifiedBook, verifiedPropQuote } from "./marketPair";
 import { priorFinals } from "./scoreEligibility";
 import { isFreeThrow, pointsForShot } from "./shotAggregation";
 import { claudeMessage, hasClaudeApiKey } from "../ai/claude";
@@ -141,6 +141,7 @@ export interface PlayerScoringProjection {
 
 export interface ModelProjectionSummary {
   projectionVersion?: string;
+  issuedTip?: string; // The scheduled start used to compute this report. Absent on older rows.
   // This quote belongs to this exact published projection. Never pair a
   // refreshed margin with the first price from an older prediction.
   markets?: CapturedLine & { observedAt: string };
@@ -2064,6 +2065,7 @@ export async function analyzeMatchup(
     game.homeTeam.name,
     game.awayTeam.name,
   );
+  modelProjection.issuedTip = game.date.toISOString();
   if (capturedLine && Date.parse(marketsObservedAt) < +game.date) {
     modelProjection.markets = { ...capturedLine, observedAt: marketsObservedAt };
   }
@@ -2897,17 +2899,20 @@ export async function refreshSavedBookLines(
   prisma: PrismaClient,
   gameId: string,
   onSaved?: (generatedAt: Date) => void,
+  expectedTip?: number,
 ): Promise<unknown[] | null> {
   const existing = await prisma.matchupAnalysis.findUnique({
     where: { gameId },
     select: {
       generatedAt: true,
       playerProjections: true,
-      game: { select: { date: true, homeScore: true, awayScore: true } },
+      modelProjection: true,
+      game: { select: { date: true, updatedAt: true, homeScore: true, awayScore: true } },
     },
   });
   if (!existing || !Array.isArray(existing.playerProjections)) return null;
   const { game, generatedAt } = existing;
+  if ((expectedTip != null && +game.date !== expectedTip) || !forecastMatchesTip(existing, game)) return null;
   const list = existing.playerProjections as unknown as PlayerScoringProjection[];
   // A read must never change the lines on a finished or live forecast.
   if (game.homeScore != null || game.awayScore != null || game.date.getTime() <= Date.now()) return list;
@@ -2949,7 +2954,7 @@ export async function refreshSavedBookLines(
   if (changed && game.date.getTime() > Date.now()) {
     // Do not overwrite a new analysis that finished during the refresh.
     const saved = await prisma.matchupAnalysis.updateMany({
-      where: { gameId, generatedAt, game: { date: { gt: new Date() }, homeScore: null, awayScore: null } },
+      where: { gameId, generatedAt, game: { date: { equals: game.date, gt: new Date() }, homeScore: null, awayScore: null } },
       data: { playerProjections: list as unknown as Prisma.InputJsonValue },
     });
     if (saved?.count) onSaved?.(generatedAt);
@@ -2970,9 +2975,10 @@ export async function loadPreviousBookLines(
   const idx: PropLineIndex = new Map();
   const existing = await prisma.matchupAnalysis.findUnique({
     where: { gameId },
-    select: { playerProjections: true },
+    select: { playerProjections: true, modelProjection: true, generatedAt: true,
+      game: { select: { updatedAt: true } } },
   });
-  if (!existing) return idx;
+  if (!existing || !forecastMatchesTip(existing, { date: tip, updatedAt: existing.game?.updatedAt })) return idx;
   const asOf = Date.now();
   const list = Array.isArray(existing.playerProjections)
     ? (existing.playerProjections as Array<{
@@ -3033,14 +3039,16 @@ async function loadFirstCapturedLines(
   // treat that as a "pregame" line — it's misleading.
   const game = await prisma.game.findUnique({
     where: { id: gameId },
-    select: { date: true },
+    select: { date: true, updatedAt: true },
   });
   if (!game) return out;
   const rows = await prisma.playerPropPrediction.findMany({
     where: {
       gameId,
       bookLine: { not: null },
-      predictedAt: { lt: game.date },
+      // A first quote from before a pregame schedule change is not an
+      // opener for the new tip. Final score writes must not alter history.
+      predictedAt: { lt: game.date, ...(game.date.getTime() > Date.now() ? { gte: game.updatedAt } : {}) },
     },
     select: {
       playerId: true,
@@ -6887,6 +6895,8 @@ export async function buildTeamContext(
   const shotDetails = await prisma.shot.findMany({
     where: {
       teamId,
+      // Contributors below discard non-roster players. Filter before transfer.
+      playerId: { in: Array.from(playerById.keys()) },
       game: completedGameWindow(asOf, 30),
     },
     select: { playerId: true, made: true, shotType: true, shotZone: true, gameId: true },
@@ -7043,19 +7053,11 @@ export async function buildTeamContext(
   // stat. Anchors stat-specific matchup factors: a player going against a
   // team that allows the most assists in the league should see a positive
   // assist projection bump; the same against a stingy team gets dragged
-  // down. Pulls a 30-day window for recency without being too tiny.
-  const recentTeamGames = await prisma.game.findMany({
-    where: {
-      OR: [{ homeTeamId: teamId }, { awayTeamId: teamId }],
-      ...completedGameWindow(asOf, 45),
-    },
-    select: { id: true, homeTeamId: true, awayTeamId: true },
-  });
-  const recentGameIds = recentTeamGames.map((g) => g.id);
-  const allowedRates =
-    recentGameIds.length > 0
-      ? await computeAllowedRatesAgainst(prisma, teamId, recentGameIds)
-      : { points: 0, rebounds: 0, assists: 0, threes: 0, sample: 0 };
+  // down. The newest final above tells us if the 45-day window is empty.
+  // When populated, include every qualifying game, even beyond the last ten.
+  const allowedRates = recentGames.length && +recentGames[0].date >= +asOf - ALLOWED_WINDOW_MS
+    ? await computeAllowedRatesAgainst(prisma, teamId, asOf)
+    : { points: 0, rebounds: 0, assists: 0, threes: 0, sample: 0 };
 
   // Rest context — uses CALENDAR-day diff in US/Eastern between the team's
   // prior game and tonight's tipoff, not raw ms-floored hours. The naive
@@ -7092,57 +7094,46 @@ export async function buildTeamContext(
   };
 }
 
-// Sum each opposing player's per-game stats from games against this team
-// over the supplied gameIds, then divide by game count for a per-game
-// "stats allowed" snapshot. Skips DNP rows so we're not averaging zeros
-// from inactive opponents.
-async function computeAllowedRatesAgainst(
-  prisma: PrismaClient,
+const ALLOWED_WINDOW_MS = 45 * 86_400_000;
+
+// PlayerGameLog has no immutable team at tip. Discard the entire game if
+// any active player's current team is unassignable or if either side's
+// points fail to reconcile. Scoreless or offsetting swaps can still pass.
+// Aggregate per game before averaging so each final gets one vote.
+export async function computeAllowedRatesAgainst(
+  prisma: Pick<PrismaClient, "$queryRaw">,
   teamId: string,
-  gameIds: string[],
-): Promise<{ points: number; rebounds: number; assists: number; threes: number; sample: number }> {
-  const oppLogs = await prisma.playerGameLog.findMany({
-    where: {
-      gameId: { in: gameIds },
-      player: { teamId: { not: teamId } },
-      minutes: { gt: 0 },
-    },
-    select: {
-      gameId: true,
-      points: true,
-      rebounds: true,
-      assists: true,
-      threesMade: true,
-    },
-  });
-  const byGame = new Map<string, { p: number; r: number; a: number; t: number }>();
-  for (const l of oppLogs) {
-    const cur = byGame.get(l.gameId) ?? { p: 0, r: 0, a: 0, t: 0 };
-    cur.p += l.points;
-    cur.r += l.rebounds;
-    cur.a += l.assists;
-    cur.t += l.threesMade;
-    byGame.set(l.gameId, cur);
-  }
-  const games = byGame.size;
-  if (games === 0) return { points: 0, rebounds: 0, assists: 0, threes: 0, sample: 0 };
-  let p = 0;
-  let r = 0;
-  let a = 0;
-  let t = 0;
-  for (const v of byGame.values()) {
-    p += v.p;
-    r += v.r;
-    a += v.a;
-    t += v.t;
-  }
-  return {
-    points: p / games,
-    rebounds: r / games,
-    assists: a / games,
-    threes: t / games,
-    sample: games,
-  };
+  asOf: Date,
+): Promise<TeamContext["allowedRates"]> {
+  // Mirror completedGameWindow and priorFinals for UTC timestamp columns.
+  const since = new Date(+asOf - ALLOWED_WINDOW_MS);
+  const cutoff = snapshotCutoff(asOf);
+  const [rates] = await prisma.$queryRaw<Array<TeamContext["allowedRates"]>>`
+    WITH verified AS (
+      SELECT g.id,
+             sum(l.points)      FILTER (WHERE p.team_id <> ${teamId}) AS points,
+             sum(l.rebounds)    FILTER (WHERE p.team_id <> ${teamId}) AS rebounds,
+             sum(l.assists)     FILTER (WHERE p.team_id <> ${teamId}) AS assists,
+             sum(l.threes_made) FILTER (WHERE p.team_id <> ${teamId}) AS threes
+      FROM games g
+      JOIN player_game_logs l ON l.game_id = g.id AND l.minutes > 0
+      LEFT JOIN players p ON p.id = l.player_id
+      WHERE (g.home_team_id = ${teamId} OR g.away_team_id = ${teamId})
+        AND g.date >= ${since.toISOString()}::timestamp AND g.date < ${cutoff.toISOString()}::timestamp
+        AND g.home_score > 0 AND g.away_score > 0 AND g.home_score <> g.away_score
+      GROUP BY g.id, g.home_score, g.away_score
+      HAVING bool_and(p.team_id IS NOT NULL AND p.team_id IN (g.home_team_id, g.away_team_id))
+         AND sum(l.points) FILTER (WHERE p.team_id = g.home_team_id) = g.home_score
+         AND sum(l.points) FILTER (WHERE p.team_id = g.away_team_id) = g.away_score
+    )
+    SELECT coalesce(avg(points), 0)::float8 AS points,
+           coalesce(avg(rebounds), 0)::float8 AS rebounds,
+           coalesce(avg(assists), 0)::float8 AS assists,
+           coalesce(avg(threes), 0)::float8 AS threes,
+           count(*)::int AS sample
+    FROM verified
+  `;
+  return rates;
 }
 
 // Head-to-head history: last ~12 months of completed games between the two
