@@ -41,6 +41,11 @@ const propGames = [25,21,18,21,23].map((points,i) => ({
   gameId:"p"+i, date:new Date(Date.UTC(2026,11,15-i,18)).toISOString(),
   opponent:i === 0 ? "—" : "DAL", isHome:i === 0 ? null : true, minutes:31, points,
 }));
+const profileGames = Array.from({length:21}, (_,i) => ({
+  ...propGames[0], gameId:"west-"+i, date:new Date(Date.UTC(2026,11,15-i,18)).toISOString(),
+  fgMade:10,fgAttempted:20,threesMade:2,threesAttempted:null,ftMade:3,ftAttempted:4,
+  rebounds:1,assists:2,result:null,
+}));
 const capturedAt = new Date(Date.now()-300_000).toISOString();
 const savedProp = {
   stat:"points", baseline:22, low:19, mid:23, high:27, factors:[],
@@ -84,6 +89,7 @@ async function checkFeatures(width, height, touch) {
   assert.equal(await page.evaluate(() => navigator.maxTouchPoints > 0),touch);
   page.setDefaultTimeout(6000);
   page.on("pageerror", err => { console.error(err); errors.push(err.message); });
+  let repriced = false;
   let gameDown = true, linesDown = true, adminDown = true, analysisCalls = 0;
   const button = name => page.getByRole("button", { name, exact: true });
   const text = content => page.getByText(content, {exact: true}).first().waitFor();
@@ -131,7 +137,8 @@ async function checkFeatures(width, height, touch) {
     if (path === "games/best-bets") return json({data:[pick], gameBets:[], totalQualifying:1, totalQualifyingGames:0});
     if (path === "picks/analysis") {
       analysisCalls++;
-      return json({analysis:"Fixture analysis from the cached pregame report.", provider:"ai",
+      return json({source:repriced ? {...pick,bookLine:22} : pick,
+        analysis:"Fixture analysis from the cached pregame report.", provider:"ai",
         experts:[], relatedExperts:[], cached:true});
     }
     if (path === "players/alex/recent-games") {
@@ -149,17 +156,29 @@ async function checkFeatures(width, height, touch) {
       totalShots:0, shotsMade:0, fgPct:0, totalPoints:0, totalRebounds:0, totalAssists:0,
       totalThrees:0, made2pt:0, made3pt:0, gamesLogged:0, pointsSource:"game_logs",
     }});
-    if (path === "players/sam/recent-games") return data({
-      games:[{...propGames[0],fgMade:10,fgAttempted:20,threesMade:2,threesAttempted:null,ftMade:3,ftAttempted:4,
-        rebounds:1,assists:2,result:null}], player:{id:"sam",name:"Sam West"},
-      summary:{windowSize:1,ppg:25,fgPct:.5,twoPct:null,threePct:null,ftPct:.75,
-        coverage:{steals:0,blocks:0,turnovers:0,personalFouls:0,plusMinus:0},
-        totals:{fgMade:10,fgAttempted:20,fgGames:1,twosMade:null,twosAttempted:null,
-          threesMade:2,threesAttempted:null,threesGames:0,ftMade:3,ftAttempted:4,ftGames:1}},
+    if (path === "players/sam/recent-games") {
+      const limit = Number(url.searchParams.get("limit"));
+      const offset = Number(url.searchParams.get("offset"));
+      const games = profileGames.slice(offset, offset + limit);
+      const n = games.length;
+      return data({
+        games, player:{id:"sam",name:"Sam West"},
+        pagination:{offset,limit,total:profileGames.length,hasMore:offset+n<profileGames.length},
+        summary:{windowSize:n,ppg:25,fgPct:.5,twoPct:null,threePct:null,ftPct:.75,
+          coverage:{steals:0,blocks:0,turnovers:0,personalFouls:0,plusMinus:0},
+          totals:{fgMade:10*n,fgAttempted:20*n,fgGames:n,twosMade:null,twosAttempted:null,
+            threesMade:2*n,threesAttempted:null,threesGames:0,ftMade:3*n,ftAttempted:4*n,ftGames:n}},
+      });
+    }
+    if (path === "players/sam/game-shots") return data({gameId:url.searchParams.get("gameId"),shots:[]});
+    if (path === "players/sam/game-shots/fetch") return data({
+      gameId:url.searchParams.get("gameId"),
+      shots:[{x:0,y:40,made:true,shotType:"Layup",shotZone:null,shotDistance:4}],
     });
     if (path === "players/sam/onoff") return data(null);
     if (path.endsWith("/shotchart")) return data(url.searchParams.get("zone") === "zone"
-      ? {mode:"zone",zones:[]} : {mode:"hex",bins:[],rawShots:[]});
+      ? {mode:"zone",zones:[{zone:"Aggregate zone",makes:4,attempts:8,fgPct:.5,expectedPoints:1,sampleSize:8}]}
+      : {mode:"hex",bins:[],rawShots:[]});
     if (path === "feedback") {
       if (req.method() === "POST") {
         feedbackSent = req.postDataJSON();
@@ -259,7 +278,14 @@ async function checkFeatures(width, height, touch) {
   await revisit();
   await page.getByText(/Take DAL \+7\.0/i).first().waitFor();
   assert.doesNotMatch(await page.locator("main").innerText(), /Take BOS/i);
-  console.log("Game retries, signed spreads, exact totals, saved and live player quotes passed");
+  const originalGame = { ...game };
+  Object.assign(game, { isFinal: true, homeScore: 112, awayScore: 110, date: new Date(Date.now() - 10_000).toISOString() });
+  await revisit();
+  await page.getByText(/Closed · Pregame comparison only/).first().waitFor();
+  await page.getByText(/Pregame DAL \+7\.0/i).first().waitFor();
+  assert.doesNotMatch(await page.locator("main").innerText(), /Take (BOS|DAL|Over|Under)/i);
+  Object.assign(game, originalGame);
+  console.log("Game retries, signed spreads, exact totals, saved, live and closed quotes passed");
   await visit("/best-bets");
   const prop = page.locator(".lfg-bet-row").first();
   if (touch) await prop.getByText(pick.playerName).tap();
@@ -290,7 +316,20 @@ async function checkFeatures(width, height, touch) {
   assert.equal(await dialog.locator("rect").count(),1, "DNP included in prop chart");
   await activate(dialog.getByRole("button",{name:"Close"}));
   await dialog.waitFor({state:"hidden"});
-  console.log("Pick analysis expansion, collapse and cache passed");
+  // Exercise the non-native sharing menu without sending anything.
+  await page.evaluate(() => Object.defineProperty(navigator,"share",{value:async()=>{throw new Error("cancelled")}}));
+  await activate(button("Share"));
+  const menu = page.getByRole("menu",{name:"Share to"});
+  await menu.waitFor();
+  assert.ok(await menu.evaluate(el => el.getBoundingClientRect().left >= 0 && el.getBoundingClientRect().right <= innerWidth));
+  await activate(button("Share"));
+  repriced = true;
+  await visit("/best-bets");
+  await activate(prop.getByText(pick.playerName));
+  await page.getByText(/doesn’t match this saved pick/).waitFor();
+  assert.doesNotMatch(await page.locator("main").innerText(),/Fixture analysis from/);
+  repriced = false;
+  console.log("Pick expansion, collapse, cache, share bounds and repriced analysis checks passed");
   await visit("/elo");
   await page.locator('a[href="/elo/bos"]').waitFor();
   await checkLayout("elo");
@@ -320,17 +359,42 @@ async function checkFeatures(width, height, touch) {
   const windows = page.getByRole("group", {name:"Recent-games averaging window"});
   assert.ok(await windows.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth));
   await checkLayout("profile");
+  for (const n of [82,100]) {
+    const option = windows.getByRole("button",{name:"Last "+n+" games",exact:true});
+    assert.equal(await option.textContent(),String(n));
+    await activate(option);
+    await text("Only 21 games logged");
+    assert.ok(calls.includes("/api/players/sam/recent-games?limit="+n+"&offset=0"));
+  }
+  await activate(button("Next 20 games"));
+  await page.getByText(/Games 21–21 of 21/).waitFor();
+  await activate(button("Zone"));
+  await text("Aggregate zone");
+  const gameRow = page.locator('tr[aria-pressed]');
+  if (touch) await gameRow.locator("td").first().tap();
+  else await gameRow.press("Enter");
+  const shot = chart.locator(".isolated-shots circle");
+  await shot.waitFor();
+  assert.equal(await page.getByText("Aggregate zone").count(),0);
+  assert.equal(await button("Zone").getAttribute("aria-pressed"),"false");
+  await checkLayout("isolated-game");
   await activate(page.locator("main").getByRole("link", {name:/^←/}));
   await page.locator('a[href="/players/sam"]').waitFor();
   assert.equal(await page.getByPlaceholder(/Search players/).inputValue(), "West");
   assert.equal(await page.locator('a[href="/players/alex"]').count(), 0);
   await page.goForward();
   await page.getByRole("heading", {name:"Sam West",exact:true}).waitFor();
-  for (const n of [100,5]) {
-    const option = windows.getByRole("button",{name:"Last "+n+" games",exact:true});
-    await activate(option);
-    assert.equal(await option.getAttribute("aria-pressed"), "true");
-  }
+  await page.getByText(/Games 21–21 of 21/).waitFor();
+  await shot.waitFor();
+  assert.equal(await gameRow.getAttribute("aria-pressed"),"true");
+  assert.equal(await button("Last 100 games").getAttribute("aria-pressed"),"true");
+  assert.equal(calls.filter(c => c === "/api/players/sam/game-shots/fetch?gameId=west-20").length,1);
+  await activate(button("← All shots"));
+  await text("Aggregate zone");
+  assert.equal(await button("Zone").getAttribute("aria-pressed"),"true");
+  assert.equal(await gameRow.getAttribute("aria-pressed"),"false");
+  await activate(button("Last 5 games"));
+  assert.equal(await button("Last 5 games").getAttribute("aria-pressed"),"true");
   if (touch) {
     const theme = await page.locator(".lfg-theme-toggle").boundingBox();
     const feedback = await button("Send feedback").boundingBox();

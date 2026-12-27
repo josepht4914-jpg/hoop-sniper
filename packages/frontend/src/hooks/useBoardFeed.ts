@@ -13,7 +13,26 @@ export const fetchBoardGames = () => fetchUpcomingGames(30);
 // A fast primary avoids a redundant ESPN call; a slow one starts the
 // independent scoreboard promptly instead of waiting an extra 1.2 s.
 export function useGameBoardFeed(now: Date) {
-  return useBoardFeed(useSlateLoader(fetchBoardGames, now), 500, true);
+  const feed = useBoardFeed(useSlateLoader(fetchBoardGames, now), 500, true);
+  const { value, retry } = feed;
+  useEffect(() => {
+    if (!value) return;
+    // The primary provider checks scores every five minutes. A hidden tab
+    // waits until it is visible again rather than polling in the background.
+    const due = Date.now() + 5 * 60_000;
+    const refresh = () => {
+      if (!document.hidden && Date.now() >= due) retry();
+    };
+    const timer = window.setTimeout(refresh, 5 * 60_000);
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [value, retry]);
+  return feed;
 }
 
 export function useBestBetsFeed(now: Date) {
@@ -23,7 +42,7 @@ export function useBestBetsFeed(now: Date) {
     if (!value) return;
     // Refresh at expiry without polling every minute. The minute clock
     // below also retires started games immediately on returning to a tab.
-    const ttl = value.data.length ? 15 * 60_000 : 2 * 60_000;
+    const ttl = 2 * 60_000;
     const timer = window.setTimeout(retry, ttl);
     return () => window.clearTimeout(timer);
   }, [value, retry]);
@@ -83,8 +102,12 @@ export function useBoardFeed<T>(load: () => Promise<T>, delayMs = 1200, preserve
   const retry = useCallback(() => {
     // Preserve a mounted backup through retries. A healthy result still
     // replaces it; retrying a failed primary must not hide working scores.
-    setResult(prev => prev?.load === load && prev.feed.status === "unavailable" && preserveDelayedOnRetry
-      ? { load, feed: { status: "loading", delayed: true } } : undefined);
+    setResult(prev => {
+      if (!preserveDelayedOnRetry || prev?.load !== load) return undefined;
+      // Avoid a loading flash when the existing board is still on screen.
+      if (prev.feed.status === "ready") return prev;
+      return { load, feed: { status: "loading", delayed: true } };
+    });
     setAttempt((n) => n + 1);
   }, [load, preserveDelayedOnRetry]);
   return { ...feed, retry };

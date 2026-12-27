@@ -1,6 +1,6 @@
 import type { PrismaClient } from "@prisma/client";
 import { computeBestBets } from "../../src/services/bestBets/computeBestBets";
-import { getOrComputeSnapshot } from "../../src/services/bestBets/bestBetsSnapshot";
+import { currentBoard, getOrComputeSnapshot } from "../../src/services/bestBets/bestBetsSnapshot";
 import { bestRows, matchupRows } from "../../src/services/analytics/reviewPredictions";
 import { PLAYER_PROJECTION_VERSION } from "../../src/services/analytics/projectionVersion";
 
@@ -68,6 +68,32 @@ it("counts each source once for matching pre-tip player, stat and line and quote
 
 it("rejects player prices captured at tip", async () => {
   expect((await computeBestBets(setup(null, tip, tip).db, now)).data).toEqual([]);
+});
+
+it("keeps a shifted forecast and its first-captured prices out of both pick lists", async () => {
+  const { db, game } = setup();
+  const summary = {
+    issuedTip: later.toISOString(), impliedTotal: 240, impliedMargin: 8,
+    markets: { observedAt: earlier.toISOString(), total: 218, totalBook: "A", homeSpread: -2, spreadBook: "A" },
+  };
+  const analysis = game.matchupAnalyses[0];
+  Object.assign(analysis, { modelProjection: summary });
+  db.matchupPrediction.findMany = jest.fn().mockResolvedValue([{
+    gameId: "g", predictedAt: earlier, bookCapturedAt: earlier,
+    predictedTotal: 235, bookTotal: 224, bookTotalBook: "B",
+  }]);
+  expect((await computeBestBets(db, now)).data).toHaveLength(1);
+  expect((await computeBestBets(db, now)).gameBets).toHaveLength(2);
+  game.date = new Date(+later + 300_000);
+  expect(await computeBestBets(db, now)).toEqual(empty);
+  Object.assign(analysis, { modelProjection: { issuedTip: summary.issuedTip } });
+  expect(await computeBestBets(db, now)).toEqual(empty);
+  Object.assign(game, { updatedAt: now });
+  Object.assign(analysis, { modelProjection: null });
+  expect(await computeBestBets(db, now)).toEqual(empty);
+  // A score update must not hide a legacy pregame pick after tip.
+  game.date = tip;
+  expect((await computeBestBets(db, now)).data).toHaveLength(1);
 });
 
 it.each([
@@ -239,4 +265,26 @@ it("a full archived slate cannot displace a new pregame pick", async () => {
   const picks = (await getOrComputeSnapshot(db, { now })).result.data;
   expect(picks[0].gameId).toBe("g");
   expect(picks.slice(1)).toEqual(locked);
+});
+
+it("validates only upcoming saved picks against one schedule and report lookup without rewriting history", async () => {
+  const { db, games, game } = setup();
+  const result = await computeBestBets(db, now);
+  expect(result.data).toHaveLength(1);
+  const active = result.data[0];
+  const archive = { ...active, gameId: "archive", gameDate: tip.toISOString() };
+  const snap = { source: "scheduler" as const, cached: true, slateDate: "2026-12-22",
+    result: { ...result, data: [active, archive], totalQualifying: 2 } };
+  games.mockClear();
+  expect((await currentBoard(db, snap, +now)).data).toEqual([active, archive]);
+  expect(games).toHaveBeenCalledTimes(1);
+  expect(games).toHaveBeenCalledWith(expect.objectContaining({
+    where: { id: { in: ["g"] }, homeScore: null, awayScore: null },
+  }));
+  for (const rows of [[], [{ ...game, date: new Date(+later - 60_000) }],
+      [{ ...game, matchupAnalyses: [{ generatedAt: now }] }]]) {
+    games.mockResolvedValueOnce(rows);
+    expect((await currentBoard(db, snap, +now)).data).toEqual([archive]);
+    expect(snap.result.data).toEqual([active, archive]);
+  }
 });

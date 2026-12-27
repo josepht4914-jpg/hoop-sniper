@@ -11,7 +11,7 @@
 // dedupe so a single star doesn't crowd out the slate.
 
 import type { PrismaClient } from "@prisma/client";
-import { identifiedBook, marketPair, savedVersion, verifiedPropQuote } from "../analytics/marketPair";
+import { forecastMatchesTip, identifiedBook, marketPair, savedVersion, verifiedPropQuote } from "../analytics/marketPair";
 import type { StatProjection } from "../analytics/matchupAnalyzer";
 import { SOURCE_TIER, type SourceTier } from "../consensus/expertConsensus";
 import { getSourceWeights } from "../consensus/expertSourceAccuracy";
@@ -277,7 +277,8 @@ export async function computeBestBets(prisma: PrismaClient, now = new Date()): P
     const analysis = game.matchupAnalyses[0];
     // Older caches can contain a retrospective analysis. Never turn
     // it into a published pregame pick after the score is known.
-    if (!analysis || !(analysis.generatedAt <= now && analysis.generatedAt < game.date)) continue;
+    if (!analysis || !(analysis.generatedAt <= now && analysis.generatedAt < game.date) ||
+        !forecastMatchesTip(analysis, game, +now)) continue;
     const players = (analysis.playerProjections as unknown as Array<Record<string, unknown>>) ?? [];
     // Keyed by player, stat and line — per-stat aggregation, not
     // cross-stat. The map name "crossSide" stays because the per-source
@@ -514,7 +515,7 @@ export async function computeBestBets(prisma: PrismaClient, now = new Date()): P
   for (const mp of predictions) {
     const game = gameById.get(mp.gameId);
     if (!game) continue;
-    const pair = marketPair(mp, game.matchupAnalyses[0], game.date, now);
+    const pair = marketPair(mp, game.matchupAnalyses[0], game.date, now, game.updatedAt);
     if (!pair) continue;
     const label = `${game.awayTeam.abbreviation} @ ${game.homeTeam.abbreviation}`;
     if (pair.total != null && pair.total > 0 && identifiedBook(pair.totalBook)) {

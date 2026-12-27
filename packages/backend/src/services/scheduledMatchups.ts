@@ -43,7 +43,7 @@ export async function readSlate(prisma: PrismaClient, previous: ScheduledGame[],
     orderBy: { date: "asc" },
     take: 45,
     select: {
-      id: true, date: true, externalId: true, homeTeamId: true, awayTeamId: true,
+      id: true, date: true, updatedAt: true, externalId: true, homeTeamId: true, awayTeamId: true,
       homeScore: true, awayScore: true,
       homeTeam: { select: { name: true, abbreviation: true } },
       awayTeam: { select: { name: true, abbreviation: true } },
@@ -53,10 +53,14 @@ export async function readSlate(prisma: PrismaClient, previous: ScheduledGame[],
   const games = await filterClosedPlayoffSeries(prisma, rows);
   // All players in a generated report share its version. Probe the first
   // one in Postgres and return only IDs, even for an empty/legacy report.
-  const existing = games.filter(g => +g.date > now && g.matchupAnalyses.length).map(g => g.id);
+  const existing = games.filter(g => +g.date > now && g.matchupAnalyses.length);
   const compatible = existing.length ? await prisma.matchupAnalysis.findMany({
     where: {
-      gameId: { in: existing },
+      // Only require an explicit tip on a report predating a schedule edit.
+      // This also works on a cold start with no previous worker checkpoint.
+      OR: existing.map(g => g.updatedAt > g.matchupAnalyses[0].generatedAt
+        ? { gameId: g.id, modelProjection: { path: ["issuedTip"], equals: g.date.toISOString() } }
+        : { gameId: g.id }),
       playerProjections: { path: ["0", "projectionVersion"], equals: PLAYER_PROJECTION_VERSION },
     },
     select: { gameId: true },
@@ -136,7 +140,7 @@ export async function refreshMatchup(
   prisma: PrismaClient, game: ScheduledGame, fullBatch: boolean,
   injuryKey: string | undefined, lineKey: string | undefined,
   review?: import("./analytics/modelReview").ModelReview["matchup"],
-): Promise<boolean> {
+): Promise<boolean | undefined> {
   const now = Date.now();
   if (game.tip <= now) return false;
   const pass = pregamePass(game, now);
@@ -149,7 +153,7 @@ export async function refreshMatchup(
   if (!needsModel) {
     if (lineKey == null || pass === 0) return false;
     let issued: Date | undefined;
-    const result = await refreshSavedBookLines(prisma, game.id, (generatedAt) => { issued = generatedAt; });
+    const result = await refreshSavedBookLines(prisma, game.id, (generatedAt) => { issued = generatedAt; }, game.tip);
     if (!result || game.tip <= Date.now()) return false;
     // Repricing a saved forecast never advances the model clock. Use the
     // actual source row in case a request refreshed it since readSlate.
@@ -175,7 +179,10 @@ export async function refreshMatchup(
   }
   const publication = forecastPublication(prisma, game.id, game.tip);
   const report = await analyzeMatchup(prisma, game.id, { preview, stage: publication.stage });
-  if (Date.now() >= game.tip || !report.playerProjections.length) return false;
+  if (Date.now() >= game.tip) return false;
+  // Empty output before tip is an incomplete attempt, not a no-op.
+  // Leave the prior forecast and input fingerprints untouched for retry.
+  if (!report.playerProjections.length) return undefined;
   const generatedAt = new Date();
   const data = { ...analysisFields(report), generatedAt };
   // Use optimistic writes. A request completing while the analyzer runs

@@ -50,7 +50,7 @@ function deploymentRevision(): string | null {
   } catch { return null; }
 }
 
-const publicDatabaseRead = /^\/api\/(?:games|players|analytics|matchups|elo|form|picks)(?:\/|$)/;
+const publicDatabaseRead = /^(?:\/feed\.xml$|\/api\/(?:games|players|analytics|matchups|elo|form|picks)(?:\/|$))/;
 
 export function buildServer(
   database = new DatabaseAvailability(prisma),

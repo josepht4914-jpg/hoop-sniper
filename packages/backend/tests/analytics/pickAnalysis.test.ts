@@ -25,7 +25,7 @@ const game = {
   homeTeam, awayTeam, homeScore: null, awayScore: null, date: future,
   matchupAnalyses: [{ generatedAt: past, playerProjections: [{
     playerId: "p", name: "Player", teamAbbr: "OKC",
-    projections: [{ stat: "points", low: 8, mid: 10, high: 12, bookLine: { value: 12, capturedAt: past.toISOString() } }],
+    projections: [{ stat: "points", low: 8, mid: 10, high: 12, bookLine: { book: "QA", value: 12, capturedAt: past.toISOString() } }],
   }] }],
 };
 const find = prisma.game.findUnique as jest.Mock;
@@ -70,6 +70,15 @@ it("serves historical numbers without calling AI or pulling later trends", async
   expect(experts.mock.calls[0][0].where.fetchedAt.lt.getTime()).toBe(now - 2000);
 });
 
+it("does not use a report issued for the old start to generate pick analysis", async () => {
+  const row = { ...game.matchupAnalyses[0], modelProjection: { issuedTip: future.toISOString() } };
+  find.mockResolvedValue({ ...game, date: new Date(+future + 60_000), matchupAnalyses: [row] });
+  expect(await request("rescheduled")).toMatchObject({ ok: false });
+  expect(stored).not.toHaveBeenCalled();
+  expect(logs).not.toHaveBeenCalled();
+  expect(global.fetch).not.toHaveBeenCalled();
+});
+
 it("rejects stale prose and excludes unknown, duplicate and other-market signals", async () => {
   stored.mockResolvedValue({ analysis: "old", generatedAt: new Date(+past-1), provider: "gemini" });
   experts.mockResolvedValue(["points", "points", null, "pra"].map(stat => ({source:"A",stat,side:"under",line:12,fetchedAt:past})));
@@ -96,6 +105,12 @@ it("rejects invalid parameters before DB activity and accepts anonymous reads", 
     const response = await app.inject(url+"under");
     expect(response.statusCode).toBe(200);
     expect(response.json().provider).toBe("template");
+    const source = { gameDate: future.toISOString(), generatedAt: past.toISOString(),
+      observedAt: past.toISOString(), bookSource: "QA", bookLine: 12, modelMid: 10 };
+    expect(response.json().source).toMatchObject(source);
+    const hot = await app.inject(url+"under");
+    expect(hot.json().source).toMatchObject(source);
+    expect(find).toHaveBeenCalledTimes(1);
   } finally { await app.close(); }
 });
 

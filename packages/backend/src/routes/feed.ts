@@ -7,83 +7,90 @@
 // in <content type="html">…</content> without the RSS 2.0 escaping
 // hell. Same syndication payoff.
 //
-// What gets feed'd: tonight's curated best bets (player props +
-// game lines). One entry per pick. Each entry deep-links back to
-// /best-bets so click-throughs land on the live page. Updated
-// daily — the existing 6-hour cache covers Googlebot + reader
-// polling without hammering the DB.
+// A snapshot may contain archives. Recheck eligibility at the time
+// of each response, including requests that share a snapshot read.
 
 import { FastifyInstance } from "fastify";
 import prisma from "../db";
-import { getOrComputeSnapshot } from "../services/bestBets/bestBetsSnapshot";
+import { currentBoard, getOrComputeSnapshot, slateDateCT } from "../services/bestBets/bestBetsSnapshot";
+import type { BestBet, BestGameBet } from "../services/bestBets/computeBestBets";
+import { identifiedBook } from "../services/analytics/marketPair";
 
 const FRONTEND_URL = (process.env.FRONTEND_URL ?? "https://hoopsniper.vercel.app").replace(/\/$/, "");
 const FEED_TITLE = "Hoop Sniper — Tonight's NBA Best Bets";
 const FEED_SUBTITLE = "Model-vetted NBA prop picks and game lines, refreshed daily.";
-const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
-
-let cached: { xml: string; at: number } | null = null;
 
 export async function feedRoutes(app: FastifyInstance): Promise<void> {
   app.get("/feed.xml", async (_req, reply) => {
-    const now = Date.now();
-    if (cached && now - cached.at < CACHE_TTL_MS) {
-      reply.type("application/atom+xml").header(
-        "Cache-Control",
-        "public, max-age=21600, s-maxage=21600",
-      );
-      return cached.xml;
+    reply.header("Cache-Control", "no-store");
+    const snapshot = await getOrComputeSnapshot(prisma);
+    const board = await currentBoard(prisma, snapshot);
+    const now = new Date();
+    if (snapshot.slateDate !== slateDateCT(now) || (snapshot.expiresAt ?? Infinity) <= +now) {
+      return reply.code(503).send({ error: "The board is refreshing. Try again shortly." });
     }
-
-    const xml = await buildAtomXml(prisma);
-    cached = { xml, at: now };
-    reply.type("application/atom+xml").header(
-      "Cache-Control",
-      "public, max-age=21600, s-maxage=21600",
-    );
-    return xml;
+    return reply.type("application/atom+xml").send(buildAtomXml(board, now));
   });
 }
 
-async function buildAtomXml(
-  prismaClient: import("@prisma/client").PrismaClient,
-): Promise<string> {
-  // Read today's picks from the daily snapshot (July 2026 perf audit)
-  // — the same row /api/games/best-bets serves — instead of re-running
-  // the full computeBestBets pipeline per feed rebuild. Feed readers
-  // poll on schedules we don't control; each cache-miss rebuild was
-  // paying the whole multi-query compute AND could surface different
-  // picks than the page the entries deep-link to whenever upstream
-  // inputs shifted intra-day. The snapshot pins both: cheap read,
-  // byte-identical picks to /best-bets. getOrComputeSnapshot falls
-  // back to a live compute (and writes the row) only when no snapshot
-  // exists for today yet. Falls back gracefully when there's nothing
-  // today (no picks → empty feed with a single "no picks today" entry
-  // so subscribers know the source is alive).
-  const { result } = await getOrComputeSnapshot(prismaClient);
-  const { data: bets, gameBets } = result;
+function signed(n: number) {
+  return (n > 0 ? "+" : "") + n.toFixed(1);
+}
 
-  const updatedIso = new Date().toISOString();
+export function buildAtomXml(
+  result: { data: BestBet[]; gameBets: BestGameBet[] }, now: Date,
+): string {
+  const open = (pick: BestBet | BestGameBet) => {
+    if (typeof pick.gameLabel !== "string" || typeof pick.gameDate !== "string" ||
+        typeof pick.generatedAt !== "string" || typeof pick.observedAt !== "string") return false;
+    if ("market" in pick) {
+      if (!Number.isFinite(pick.modelValue) ||
+          (pick.market === "total" ? !["over", "under"].includes(pick.side) :
+            !["spread", "moneyline"].includes(pick.market) || !["home", "away"].includes(pick.side))) return false;
+    } else if (![pick.modelMid, pick.modelLow, pick.modelHigh].every(Number.isFinite) ||
+        !["over", "under"].includes(pick.side) || !["strong", "moderate", "lean"].includes(pick.strengthTier) ||
+        typeof pick.playerName !== "string" || typeof pick.stat !== "string" ||
+        (pick.expertTopRationale != null && typeof pick.expertTopRationale !== "string")) return false;
+    const generated = Date.parse(pick.generatedAt);
+    const observed = Date.parse(pick.observedAt);
+    return Date.parse(pick.gameDate) > +now && generated <= +now &&
+      observed <= ("market" in pick ? generated : +now) &&
+      (!("isPregame" in pick) || pick.isPregame !== false) &&
+      identifiedBook(pick.bookSource) && Number.isFinite(pick.bookLine) && Number.isFinite(pick.edge);
+  };
+  const bets = result.data.filter(open);
+  const gameBets = result.gameBets.filter(open);
+  const updatedIso = now.toISOString();
   const entries: string[] = [];
 
   for (const b of bets.slice(0, 10)) {
     entries.push(buildEntry({
       id: `${b.gameId}-${b.playerId}-${b.stat}-${b.side}`,
       title: `${b.playerName} ${b.side.toUpperCase()} ${b.bookLine.toFixed(1)} ${b.stat}`,
-      summary: `${b.gameLabel} · model ${b.modelLow.toFixed(1)}–${b.modelHigh.toFixed(1)} (mid ${b.modelMid.toFixed(1)}) · edge ${b.edge >= 0 ? "+" : ""}${b.edge.toFixed(1)} · ${b.strengthTier.toUpperCase()}${b.expertTopRationale ? ` · "${b.expertTopRationale.slice(0, 180)}"` : ""}`,
+      summary: `${b.gameLabel} · model ${b.modelLow.toFixed(1)}–${b.modelHigh.toFixed(1)} (mid ${b.modelMid.toFixed(1)}) · edge ${signed(b.side === "under" ? -b.edge : b.edge)} · ${b.strengthTier.toUpperCase()}${b.expertTopRationale ? ` · "${b.expertTopRationale.slice(0, 180)}"` : ""}`,
       url: `${FRONTEND_URL}/best-bets`,
-      updatedIso: b.gameDate || updatedIso,
+      updatedIso,
       category: "Player props",
     }));
   }
 
   for (const g of gameBets.slice(0, 5)) {
+    // Storage uses the home handicap and the home margin, or the
+    // total's over edge. Readers need the selected side throughout.
+    const sign = g.market === "spread" && g.side === "away" ? -1 : 1;
+    const line = g.market === "spread" ? signed(sign * g.bookLine) :
+      g.market === "moneyline" ? "" : g.bookLine.toFixed(1);
+    const comparison = g.market === "spread" ? `${g.side} margin ${signed(sign * g.modelValue)}` :
+      g.market === "moneyline" ? `win chance ${(100 * g.modelValue).toFixed(1)}%` :
+      `total ${g.modelValue.toFixed(1)}`;
+    const edge = g.market === "moneyline" ? signed(100 * (g.modelValue - g.bookLine)) + " pp" :
+      signed(g.side === "under" ? -g.edge : sign * g.edge);
     entries.push(buildEntry({
       id: `${g.gameId}-${g.market}-${g.side}`,
-      title: `${g.gameLabel} — ${g.market.toUpperCase()} ${g.side.toUpperCase()} ${g.bookLine.toFixed(1)}`,
-      summary: `Model ${g.modelValue.toFixed(1)} · edge ${g.edge >= 0 ? "+" : ""}${g.edge.toFixed(1)}. ${g.rationale}`,
+      title: `${g.gameLabel} — ${g.market.toUpperCase()} ${g.side.toUpperCase()} ${line}`.trim(),
+      summary: `Model ${comparison} · edge ${edge} · ${g.bookSource}`,
       url: `${FRONTEND_URL}/best-bets`,
-      updatedIso: g.gameDate || updatedIso,
+      updatedIso,
       category: "Game lines",
     }));
   }
@@ -91,9 +98,9 @@ async function buildAtomXml(
   if (entries.length === 0) {
     entries.push(buildEntry({
       id: `no-picks-${updatedIso.slice(0, 10)}`,
-      title: "No qualifying picks today",
+      title: "No open picks right now",
       summary:
-        "The model didn't flag any picks today. By design — Hoop Sniper only surfaces bets with a strong edge AND independent confirmation.",
+        "There are no upcoming picks with verified pregame prices on the current board.",
       url: `${FRONTEND_URL}/best-bets`,
       updatedIso,
       category: "Status",

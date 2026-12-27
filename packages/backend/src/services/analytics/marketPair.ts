@@ -3,6 +3,21 @@
 // Only use that fallback when its two timestamps still match.
 import { z } from "zod";
 
+// The schedule can move without changing gameId. Only legacy reports
+// lack an issued tip. A later game edit invalidates their pregame use,
+// while score writes after tip must leave archived reports readable.
+export function forecastMatchesTip(
+  analysis: { modelProjection?: unknown; generatedAt: Date },
+  game: { date: Date; updatedAt?: Date },
+  asOf = Date.now(),
+): boolean {
+  const summary = analysis.modelProjection;
+  if (summary && typeof summary === "object" && "issuedTip" in summary) {
+    return summary.issuedTip === game.date.toISOString();
+  }
+  return +game.date <= asOf || !game.updatedAt || game.updatedAt <= analysis.generatedAt;
+}
+
 export function identifiedBook(book: unknown): book is string {
   // Missing totals used to be published with the literal source "book".
   return typeof book === "string" && !!book.trim() && book.trim().length <= 100 &&
@@ -68,9 +83,12 @@ export function marketPair(
   analysis: { generatedAt: Date; modelProjection: unknown; playerProjections?: unknown } | undefined,
   tip: Date,
   asOf: Date,
+  gameUpdatedAt?: Date,
 ) {
   const beforeTip = (when: Date) => when <= asOf && when < tip;
   if (!beforeTip(prediction.predictedAt)) return;
+  // A rescheduled analysis cannot authorize the legacy prediction fallback.
+  if (analysis && !forecastMatchesTip(analysis, { date: tip, updatedAt: gameUpdatedAt }, +asOf)) return;
   if (analysis && beforeTip(analysis.generatedAt)) {
     const result = saved.safeParse(analysis.modelProjection);
     if (result.success) {
@@ -83,6 +101,7 @@ export function marketPair(
       };
     }
   }
+  if (tip > asOf && gameUpdatedAt && gameUpdatedAt > prediction.predictedAt) return;
   if (!prediction.bookCapturedAt || +prediction.bookCapturedAt !== +prediction.predictedAt) return;
   return {
     // This fallback has no projection version. Never borrow it from a

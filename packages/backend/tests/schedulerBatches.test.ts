@@ -196,6 +196,38 @@ test("a late model result or a schedule change cannot create a retroactive forec
   expect(f.save).not.toHaveBeenCalled();
 });
 
+test("a pregame schedule edit requires a matching report tip even on a cold start", async () => {
+  const row = { ...game("1", "BOS", "NYK", tip + 86_400_000), updatedAt: new Date(start) };
+  row.matchupAnalyses = [{ generatedAt: new Date(start - minute) }];
+  const f = fixture([row]);
+  (f.db.matchupAnalysis.findMany as jest.Mock).mockResolvedValue([]);
+  const job = f.launch();
+  await jest.advanceTimersByTimeAsync(minute);
+  job.cancel();
+  expect(f.db.matchupAnalysis.findMany).toHaveBeenCalledWith(expect.objectContaining({
+    where: expect.objectContaining({ OR: [{
+      gameId: row.id, modelProjection: { path: ["issuedTip"], equals: row.date.toISOString() },
+    }] }),
+  }));
+  expect(f.analyze).toHaveBeenCalledTimes(1);
+});
+
+test("a moved matchup cannot supply old player lines or accept a price-only update", async () => {
+  const date = new Date(tip + minute);
+  const findUnique = jest.fn().mockResolvedValue({
+    generatedAt: new Date(start), game: { date, homeScore: null, awayScore: null },
+    modelProjection: { issuedTip: new Date(tip).toISOString() },
+    playerProjections: [{ name: "Player", projections: [{
+      stat: "points", mid: 24, bookLine: { book: "A", value: 20, capturedAt: new Date(start).toISOString() },
+    }] }],
+  });
+  const db = { matchupAnalysis: { findUnique } } as unknown as PrismaClient;
+  const getLines = jest.spyOn(lines, "getLinesForGame");
+  expect(await model.refreshSavedBookLines(db, "1")).toBeNull();
+  expect((await model.loadPreviousBookLines(db, "1", date)).size).toBe(0);
+  expect(getLines).not.toHaveBeenCalled();
+});
+
 test("a prolonged outage backs off, then performs one recovery in the current slot", async () => {
   const f = fixture([]);
   f.query.mockRejectedValue(new Error("quota exceeded"));
@@ -252,6 +284,36 @@ test("empty model output leaves the row missing and retries once at the next pre
   expect(f.analyze).toHaveBeenCalledTimes(2);
   expect(f.save).toHaveBeenCalledTimes(1);
   job.cancel();
+});
+
+test("empty output at T-25 retries the last pregame pass and stops after publishing", async () => {
+  const f = fixture([game("1", "BOS", "NYK", start + 25 * minute)]);
+  f.analyze.mockResolvedValueOnce({ ...report, playerProjections: [] });
+  const job = f.launch();
+  await jest.advanceTimersByTimeAsync(4 * minute);
+  expect(f.analyze).toHaveBeenCalledTimes(1);
+  expect(f.save).not.toHaveBeenCalled();
+  await jest.advanceTimersByTimeAsync(minute);
+  expect(f.analyze).toHaveBeenCalledTimes(2);
+  expect(f.save).toHaveBeenCalledTimes(1);
+  await jest.advanceTimersByTimeAsync(25 * minute);
+  job.cancel();
+  expect(f.analyze).toHaveBeenCalledTimes(2);
+  expect(f.gameFind).toHaveBeenCalledTimes(1);
+});
+
+test("empty late injury updates preserve the saved forecast and exhaust only two retries", async () => {
+  const f = fixture([game("1", "BOS", "NYK")]);
+  const job = f.launch();
+  await jest.advanceTimersByTimeAsync(269 * minute);
+  expect(f.analyze).toHaveBeenCalledTimes(1);
+  f.status.set("bos", "out");
+  f.analyze.mockResolvedValue({ ...report, playerProjections: [] });
+  await jest.advanceTimersByTimeAsync(45 * minute);
+  job.cancel();
+  expect(f.analyze).toHaveBeenCalledTimes(4);
+  expect(f.save).toHaveBeenCalledTimes(1);
+  expect(f.gameFind).toHaveBeenCalledTimes(1);
 });
 
 test("older model versions are regenerated even if the stored forecast is recent", async () => {

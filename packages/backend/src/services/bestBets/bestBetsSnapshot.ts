@@ -261,3 +261,31 @@ export async function writeSnapshot(
     throw err;
   }
 }
+
+// Daily records are immutable evidence. Check the open rows against the
+// current schedule and reports before showing them to visitors, without
+// rewriting the stored picks or removing games that have already tipped.
+export async function currentBoard(prisma: PrismaClient, snapshot: SnapshotResult, now = Date.now()) {
+  const board = snapshot.result;
+  const ids = [...new Set([...board.data, ...board.gameBets]
+    .filter(p => Date.parse(p.gameDate) > now).map(p => p.gameId))];
+  if (!ids.length) return board;
+  const games = await prisma.game.findMany({
+    where: { id: { in: ids }, homeScore: null, awayScore: null },
+    select: { id: true, date: true, matchupAnalyses: { take: 1, select: { generatedAt: true } } },
+  });
+  const active = new Map(games.map(g => [g.id, g]));
+  const keep = (row: { gameId: string; gameDate: string; generatedAt?: string }) => {
+    const tip = Date.parse(row.gameDate);
+    if (tip <= now) return true;
+    const game = active.get(row.gameId);
+    if (!game || +game.date !== tip) return false;
+    const latest = game.matchupAnalyses[0]?.generatedAt;
+    return !latest || !(+latest > Date.parse(row.generatedAt ?? ""));
+  };
+  const data = board.data.filter(keep), gameBets = board.gameBets.filter(keep);
+  return { data, gameBets,
+    totalQualifying: board.totalQualifying - (board.data.length - data.length),
+    totalQualifyingGames: board.totalQualifyingGames - (board.gameBets.length - gameBets.length),
+  };
+}

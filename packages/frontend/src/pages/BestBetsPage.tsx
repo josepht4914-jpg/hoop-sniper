@@ -21,6 +21,13 @@ import { ShareButton } from "../components/ShareButton";
 // audit notes — color drift across pages was the trigger.
 import { STAT_UNIT, tierStyles } from "../lib/betDisplay";
 
+// Remount an expanded card when a refresh changes the inputs. A slow
+// response for the previous price must never populate the new card.
+function cardKey(b: BestBet) {
+  return JSON.stringify([b.gameId, b.playerId, b.stat, b.side, b.gameDate, b.bookSource,
+    b.bookLine, b.generatedAt, b.observedAt, b.projectionVersion, b.modelLow, b.modelMid, b.modelHigh]);
+}
+
 export function BestBetsPage(): JSX.Element {
   const now = useMinuteClock();
   const feed = useBestBetsFeed(now);
@@ -53,6 +60,7 @@ export function BestBetsPage(): JSX.Element {
           </p>
         </div>
         {bets && bets.length > 0 && (
+          <div style={{ marginLeft: "auto" }}>
           <ShareButton
             text={(() => {
               const top = bets[0];
@@ -62,6 +70,7 @@ export function BestBetsPage(): JSX.Element {
             url={`${window.location.origin}/best-bets`}
             title="Hoop Sniper — Today's Best Bets"
           />
+          </div>
         )}
       </header>
 
@@ -99,7 +108,7 @@ export function BestBetsPage(): JSX.Element {
           />
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             {bets.map((b, i) => (
-              <BestBetCard key={`${b.playerId}-${b.stat}`} bet={b} rank={i + 1} />
+              <BestBetCard key={cardKey(b)} bet={b} rank={i + 1} />
             ))}
           </div>
         </>
@@ -126,7 +135,7 @@ export function BestBetsPage(): JSX.Element {
           <p className="lfg-page-lead">These games have started or the original quote time could not be verified.</p>
           <div style={{ display: "grid", gap: 12 }}>
             {lockedProps.map((bet, i) =>
-              <BestBetCard key={bet.gameId + bet.playerId + bet.stat} bet={bet} rank={i + 1} />)}
+              <BestBetCard key={cardKey(bet)} bet={bet} rank={i + 1} />)}
             {lockedGames.map((bet, i) =>
               <GameBetCard key={bet.gameId + bet.market} bet={bet} rank={i + 1} />)}
           </div>
@@ -234,6 +243,15 @@ function BestBetCard({ bet, rank }: { bet: BestBet; rank: number }): JSX.Element
         side: bet.side,
       })
         .then((r) => {
+          const source = r.source;
+          if (!source || !bet.generatedAt || !bet.observedAt ||
+              source.gameDate !== bet.gameDate || source.generatedAt !== bet.generatedAt ||
+              source.observedAt !== bet.observedAt || source.projectionVersion !== bet.projectionVersion ||
+              source.bookSource !== bet.bookSource || source.bookLine !== bet.bookLine ||
+              source.modelLow !== bet.modelLow || source.modelMid !== bet.modelMid ||
+              source.modelHigh !== bet.modelHigh) {
+            throw new Error("The available analysis doesn’t match this saved pick. Its original projection is shown above.");
+          }
           setAnalysis(r.analysis);
           setExperts(r.experts);
           setRelatedExperts(r.relatedExperts ?? []);

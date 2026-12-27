@@ -233,7 +233,9 @@ export function startScheduler(
         refreshMatchup(prisma, g, fullBatch, injuryKeys?.get(g.id), lineKeys?.get(g.id), hooks.review)) : false;
       if (refreshed) updated++;
       const inputsReady = (!injuries || injuryKeys != null) && (!analytics || !pass || lineKeys != null);
-      checkpointPass(g, "pregame", pass, refreshed != null && inputsReady && (!analytics || !g.outdated));
+      // false is a completed no-op. An empty forecast or a failed attempt
+      // returns undefined and stays eligible for the bounded pass retries.
+      checkpointPass(g, "pregame", pass, refreshed !== undefined && inputsReady && (!analytics || !g.outdated));
     }
     if (updated && !stopped) hooks.clearGameCaches?.();
     // Republish existing rows on full passes too: the previous worker

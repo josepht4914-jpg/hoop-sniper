@@ -4,7 +4,7 @@
 
 import { Prisma, PrismaClient } from "@prisma/client";
 import { PLAYER_PROJECTION_VERSION } from "./projectionVersion";
-import { identifiedBook, verifiedPropQuote } from "./marketPair";
+import { forecastMatchesTip, identifiedBook, verifiedPropQuote } from "./marketPair";
 import { priorFinals } from "./scoreEligibility";
 import { isFreeThrow, pointsForShot } from "./shotAggregation";
 import { claudeMessage, hasClaudeApiKey } from "../ai/claude";
@@ -141,6 +141,7 @@ export interface PlayerScoringProjection {
 
 export interface ModelProjectionSummary {
   projectionVersion?: string;
+  issuedTip?: string; // The scheduled start used to compute this report. Absent on older rows.
   // This quote belongs to this exact published projection. Never pair a
   // refreshed margin with the first price from an older prediction.
   markets?: CapturedLine & { observedAt: string };
@@ -2064,6 +2065,7 @@ export async function analyzeMatchup(
     game.homeTeam.name,
     game.awayTeam.name,
   );
+  modelProjection.issuedTip = game.date.toISOString();
   if (capturedLine && Date.parse(marketsObservedAt) < +game.date) {
     modelProjection.markets = { ...capturedLine, observedAt: marketsObservedAt };
   }
@@ -2897,17 +2899,20 @@ export async function refreshSavedBookLines(
   prisma: PrismaClient,
   gameId: string,
   onSaved?: (generatedAt: Date) => void,
+  expectedTip?: number,
 ): Promise<unknown[] | null> {
   const existing = await prisma.matchupAnalysis.findUnique({
     where: { gameId },
     select: {
       generatedAt: true,
       playerProjections: true,
-      game: { select: { date: true, homeScore: true, awayScore: true } },
+      modelProjection: true,
+      game: { select: { date: true, updatedAt: true, homeScore: true, awayScore: true } },
     },
   });
   if (!existing || !Array.isArray(existing.playerProjections)) return null;
   const { game, generatedAt } = existing;
+  if ((expectedTip != null && +game.date !== expectedTip) || !forecastMatchesTip(existing, game)) return null;
   const list = existing.playerProjections as unknown as PlayerScoringProjection[];
   // A read must never change the lines on a finished or live forecast.
   if (game.homeScore != null || game.awayScore != null || game.date.getTime() <= Date.now()) return list;
@@ -2949,7 +2954,7 @@ export async function refreshSavedBookLines(
   if (changed && game.date.getTime() > Date.now()) {
     // Do not overwrite a new analysis that finished during the refresh.
     const saved = await prisma.matchupAnalysis.updateMany({
-      where: { gameId, generatedAt, game: { date: { gt: new Date() }, homeScore: null, awayScore: null } },
+      where: { gameId, generatedAt, game: { date: { equals: game.date, gt: new Date() }, homeScore: null, awayScore: null } },
       data: { playerProjections: list as unknown as Prisma.InputJsonValue },
     });
     if (saved?.count) onSaved?.(generatedAt);
@@ -2970,9 +2975,10 @@ export async function loadPreviousBookLines(
   const idx: PropLineIndex = new Map();
   const existing = await prisma.matchupAnalysis.findUnique({
     where: { gameId },
-    select: { playerProjections: true },
+    select: { playerProjections: true, modelProjection: true, generatedAt: true,
+      game: { select: { updatedAt: true } } },
   });
-  if (!existing) return idx;
+  if (!existing || !forecastMatchesTip(existing, { date: tip, updatedAt: existing.game?.updatedAt })) return idx;
   const asOf = Date.now();
   const list = Array.isArray(existing.playerProjections)
     ? (existing.playerProjections as Array<{

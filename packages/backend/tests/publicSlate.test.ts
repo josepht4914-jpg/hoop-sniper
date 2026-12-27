@@ -224,16 +224,46 @@ test("empty picks expire after two minutes independently of the schedule and sch
   } finally { await app.close(); }
 });
 
-test("ESPN schedule parsing rejects malformed games, understands DST and treats postponements separately", async () => {
-  const event = { id: game.id, date: game.tip, status: { type: { state: "pre", name: "STATUS_POSTPONED" } },
+function espnEvent(id: string, name = "STATUS_SCHEDULED") {
+  return { id, date: game.tip, status: { type: { state: "pre", name } },
     competitions: [{ competitors: ["home","away"].map((homeAway, i) =>
       ({ homeAway, team: { id: String(i + 1), abbreviation: i ? "GS" : "NY" } })) }] };
+}
+
+test("ESPN schedule parsing rejects malformed games, understands DST and treats postponements separately", async () => {
+  const event = espnEvent(game.id, "STATUS_POSTPONED");
   const rows = await schedule(dayKey(tip), async () => Response.json({events:[{},event]}));
   expect(rows[0]).toMatchObject({...game, state:"removed"});
+  expect(rows.partial).toBe(true);
   await expect(schedule(dayKey(tip), async () => Response.json({events:[{}]}))).rejects.toThrow();
   expect(dayKey(Date.parse("2026-03-08T04:30:00Z"),1)).toBe("20260308");
   expect(dayKey(Date.parse("2026-11-01T04:30:00Z"),1)).toBe("20261102");
   expect(checkpoint(0)).toBe("locked");
+});
+
+test("a partial ESPN day preserves missing forecasts, honors postponements and retries in five minutes", async () => {
+  const { deps, t } = fixture();
+  t.now = tip - 6 * h;
+  let events: unknown[] = [espnEvent(game.id), espnEvent("912346")];
+  const service = new SlateService({
+    ...deps,
+    schedule: day => schedule(day, async () => Response.json({ events: day === dayKey(tip) ? events : [] })),
+  });
+  await service.tick();
+  const previous = service.read()!.games;
+  expect(previous).toHaveLength(2);
+  t.now += h;
+  events = [{ ...espnEvent(game.id), competitions: [] }, espnEvent("912346", "STATUS_POSTPONED")];
+  await service.tick();
+  expect(service.read()).toMatchObject({ stale: true, games: [previous[0]] });
+  events = []; // A complete empty day can confirm the remaining removal.
+  t.now += 4 * 60_000;
+  await service.tick();
+  expect(service.read()).toMatchObject({ stale: true, games: [previous[0]] });
+  t.now += 60_000;
+  await service.tick();
+  expect(service.read()).toMatchObject({ stale: false, games: [] });
+  expect(deps.project).toHaveBeenCalledTimes(2);
 });
 
 test("a single compact database query normalizes ESPN aliases and rejects malformed stats", async () => {
@@ -245,6 +275,25 @@ test("a single compact database query normalizes ESPN aliases and rejects malfor
   const games = await readModelBatch(prisma,new Date(tip-h));
   expect(games[0].players).toEqual(players);
   expect(query).toHaveBeenCalledTimes(1);
+});
+
+test("the database batch cannot relabel issued forecasts when both schedules move", async () => {
+  const row = { gameId: "g", home: "NYK", away: "GSW", tip: new Date(tip),
+    generatedAt: new Date(tip - 3 * h), updatedAt: new Date(tip - 2 * h) };
+  const query = jest.spyOn(prisma, "$queryRaw");
+  const batch = async (modelProjection: unknown) => {
+    query.mockResolvedValueOnce(players.map((p, i) => ({
+      ...p, ...row, modelProjection, side: i ? "away" : "home",
+    })));
+    return readModelBatch(prisma, new Date(tip - h));
+  };
+  for (const issuedTip of [iso(tip - 300_000), iso(tip + 300_000), "invalid", null]) {
+    expect(await batch({ issuedTip })).toEqual([]);
+  }
+  expect(await batch(null)).toEqual([]); // An edit after an unstamped report requires a fresh forecast.
+  expect(await batch({ issuedTip: iso(tip) })).toMatchObject([{ tip: iso(tip), players }]);
+  row.updatedAt = new Date(tip - 4 * h);
+  expect(await batch(null)).toMatchObject([{ tip: iso(tip), players }]);
 });
 
 test("a saved legacy public slate stays visible until an upgraded explanation can replace it", async () => {
