@@ -240,8 +240,6 @@ export async function recomputeOpponentPresenceEffects(
     }
   }
 
-  await prisma.opponentPresenceEffect.deleteMany({});
-
   const rowsToWrite: Array<{
     beneficiaryId: string;
     opponentId: string;
@@ -336,15 +334,17 @@ export async function recomputeOpponentPresenceEffects(
     } // end for stat
   } // end for benefData
 
-  // Batch insert. Prisma's createMany handles up to ~1000 per call
-  // efficiently; chunk if larger.
-  const CHUNK = 1000;
-  for (let i = 0; i < rowsToWrite.length; i += CHUNK) {
-    await prisma.opponentPresenceEffect.createMany({
-      data: rowsToWrite.slice(i, i + CHUNK),
-    });
+  // Prisma batches these lazy writes in one transaction. An empty
+  // source or failed insert must leave the last valid generation intact.
+  if (rowsToWrite.length) {
+    const batches = [];
+    for (let i = 0; i < rowsToWrite.length; i += 1000) {
+      batches.push(prisma.opponentPresenceEffect.createMany({ data: rowsToWrite.slice(i, i + 1000) }));
+    }
+    await prisma.$transaction([prisma.opponentPresenceEffect.deleteMany({}), ...batches],
+      { isolationLevel: "Serializable" });
+    result.pairsWritten = rowsToWrite.length;
   }
-  result.pairsWritten = rowsToWrite.length;
   return result;
 }
 
@@ -360,7 +360,10 @@ export async function loadOpponentPresenceEffects(
     where: {
       beneficiaryId,
       samples: { gte: MIN_WITH_GAMES },
-      ...(asOf ? { computedAt: { lte: asOf } } : {}),
+      // This derived table can outlive its producer. Expire an unrefreshed
+      // estimate after the weekly analytics window instead of reusing
+      // old matchups indefinitely.
+      ...(asOf ? { computedAt: { lte: asOf, gte: new Date(+asOf - 7 * 86_400_000) } } : {}),
     },
     select: { opponentId: true, stat: true, shrunkDelta: true, samples: true },
   });

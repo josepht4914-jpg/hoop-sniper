@@ -1,6 +1,6 @@
 import type { PrismaClient } from "@prisma/client";
 import {
-  applyContextFactorsToProjections, buildTeamContext, calibratedMarginProbability,
+  applyContextFactorsToProjections, buildTeamContext, finalMarginProbability,
   gaussianStatRange, projectAllStats, residualPlayoffTotalDeflator,
 } from "../../src/services/analytics/matchupAnalyzer";
 import { getSourceAccuracy } from "../../src/services/consensus/expertSourceAccuracy";
@@ -81,12 +81,13 @@ describe("season and recent evidence", () => {
 });
 
 describe("propagation into the final forecast", () => {
-  it("uses the effective context blend, including explicit zero", () => {
-    const global = { winProbBlend: 0.1, homeWinProbAdjust: 0.01 };
+  it("uses only the final margin and bounded explicit regime shifts", () => {
     const logistic = 1 / (1 + Math.exp(-1));
-    expect(calibratedMarginProbability(5.8,{winProbBlendApplied:0.2},global)).toBeCloseTo(0.8 * logistic + 0.11,12);
-    expect(calibratedMarginProbability(5.8,{winProbBlendApplied:0},global)).toBeCloseTo(logistic+0.01,12);
-    expect(calibratedMarginProbability(5.8,{},global)).toBeCloseTo(0.9*logistic+0.06,12);
+    expect(finalMarginProbability(5.8)).toBeCloseTo(logistic, 12);
+    expect(finalMarginProbability(5.8, 0.01)).toBeCloseTo(logistic + 0.01, 12);
+    expect(finalMarginProbability(0.1, -0.05)).toBeGreaterThan(0.5);
+    expect(finalMarginProbability(-0.1, 0.05)).toBeLessThan(0.5);
+    expect(finalMarginProbability(0, 0.1)).toBe(0.5);
   });
   it("integrates the positive part of a normal distribution without random drift", () => {
     const input = {baseline:0,baselineSigma:3,factorDeltas:[4,-4],factorSigmaWeight:0.5};

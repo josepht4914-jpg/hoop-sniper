@@ -2,6 +2,7 @@
 // never downloads every MatchupAnalysis just to decide whether work is due.
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { createHash } from "node:crypto";
+import { forecastPublication } from "./analytics/publishForecast";
 import { z } from "zod";
 import {
   analyzeMatchup, isMatchupPreview, PLAYER_PROJECTION_VERSION,
@@ -99,7 +100,8 @@ export async function refreshInjuries(games: ScheduledGame[], fullBatch: boolean
 // supplies any subsequent repricing. Ignore download times when comparing.
 export async function changedLines(games: ScheduledGame[]) {
   const keys = new Map<string, string>();
-  const { lines } = await fetchUnderdogNba();
+  const { lines, errors } = await fetchUnderdogNba();
+  if (!lines.length && errors.length) throw new Error("Player line feed unavailable");
   for (const game of games) {
     const tag = gameTagFor(...game.codes);
     const offers = lines.filter(l =>
@@ -171,22 +173,26 @@ export async function refreshMatchup(
     game.generatedAt = +previous;
     return false;
   }
-  const report = await analyzeMatchup(prisma, game.id, { preview });
+  const publication = forecastPublication(prisma, game.id, game.tip);
+  const report = await analyzeMatchup(prisma, game.id, { preview, stage: publication.stage });
   if (Date.now() >= game.tip || !report.playerProjections.length) return false;
   const generatedAt = new Date();
   const data = { ...analysisFields(report), generatedAt };
   // Use optimistic writes. A request completing while the analyzer runs
   // wins. Counts keep the large projection JSON out of the return path.
-  const saved = previous
-    ? await prisma.matchupAnalysis.updateMany({
-        where: { gameId: game.id, generatedAt: previous,
-          game: { date: current.date, homeScore: null, awayScore: null } },
-        data,
-      })
-    : await prisma.matchupAnalysis.createMany({
-        data: [{ gameId: game.id, ...data }], skipDuplicates: true,
-      });
-  if (!saved.count) return false;
+  const published = await publication.save(async tx => {
+    const saved = previous
+      ? await tx.matchupAnalysis.updateMany({
+          where: { gameId: game.id, generatedAt: previous,
+            game: { date: current.date, homeScore: null, awayScore: null } },
+          data,
+        })
+      : await tx.matchupAnalysis.createMany({
+          data: [{ gameId: game.id, ...data }], skipDuplicates: true,
+        });
+    return saved.count ? true : null;
+  });
+  if (!published) return false;
   review?.(...game.codes, new Date(game.tip).toISOString(), report.modelProjection, report.playerProjections, generatedAt.toISOString());
   game.outdated = false;
   game.generatedAt = +generatedAt;

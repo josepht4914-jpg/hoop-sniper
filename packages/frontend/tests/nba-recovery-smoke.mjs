@@ -188,6 +188,37 @@ try {
     await activate(page.getByRole("button", {name:"Sam Example"}));
     await page.getByText("18.5", {exact:true}).nth(1).waitFor();
     await layout("comparison");
+    const season = page.getByLabel("Matchup season");
+    await season.selectOption("prior");
+    await activate(page.getByRole("button", {name:"Swap roles"}));
+    const selections = page.locator(".tracking-pickers a");
+    const checkSelections = async () => {
+      await selections.nth(1).waitFor();
+      assert.deepEqual(await selections.evaluateAll(links => links.map(a => a.getAttribute("href"))),
+        ["/nba/players/112", "/nba/players/111"]);
+      assert.equal(await season.inputValue(), "prior");
+    };
+    await checkSelections();
+    await activate(selections.first());
+    await page.getByRole("heading", {name:"Sam Example"}).waitFor();
+    // Even if the primary roster is back, return to the comparison we left.
+    await page.route(/\/api\/players\?/, route => route.fulfill({json:{
+      data:[{id:"primary", firstName:"Primary", lastName:"Player"}],
+    }}));
+    await page.goBack();
+    await page.getByRole("button", {name:"Switch to head-to-head"}).waitFor();
+    await checkSelections();
+    await page.goForward();
+    await page.getByRole("heading", {name:"Sam Example"}).waitFor();
+    await activate(page.locator("main").getByRole("link", {name:"← Matchups"}));
+    await checkSelections();
+    await activate(page.getByRole("button", {name:"Change defender"}));
+    await page.getByRole("searchbox", {name:"Defender"}).fill("Alex");
+    await activate(selections.first());
+    await page.getByRole("heading", {name:"Sam Example"}).waitFor();
+    await page.goBack();
+    assert.equal(await page.getByRole("searchbox", {name:"Defender"}).inputValue(), "Alex");
+    assert.equal(await season.inputValue(), "prior");
     assert.ok(!requests.some(url => /search=|\/players\/11[12]|\/games\/90[12]|\/elo\/2|\/matchups\?/.test(url)));
     await page.close();
     console.log("Database outage flows passed at " + width + "px");

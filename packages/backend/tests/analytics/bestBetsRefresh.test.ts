@@ -1,7 +1,7 @@
 import type { PrismaClient } from "@prisma/client";
 import { computeBestBets } from "../../src/services/bestBets/computeBestBets";
 import { getOrComputeSnapshot } from "../../src/services/bestBets/bestBetsSnapshot";
-import { bestRows } from "../../src/services/analytics/reviewPredictions";
+import { bestRows, matchupRows } from "../../src/services/analytics/reviewPredictions";
 import { PLAYER_PROJECTION_VERSION } from "../../src/services/analytics/projectionVersion";
 
 jest.mock("../../src/services/consensus/expertSourceAccuracy", () => ({
@@ -70,6 +70,57 @@ it("rejects player prices captured at tip", async () => {
   expect((await computeBestBets(setup(null, tip, tip).db, now)).data).toEqual([]);
 });
 
+it.each([
+  { isPregame: false }, { capturedAt: undefined }, { capturedAt: "bad" },
+  { capturedAt: later.toISOString() }, { book: "unknown" }, { book: "book" }, { book: "" }, { value: 0 },
+])("keeps an unverifiable price out of picks and matchup comparisons %#", async changes => {
+  const { db, game } = setup();
+  const players = game.matchupAnalyses[0].playerProjections;
+  Object.assign(players[0], { team: "home" });
+  Object.assign(players[0].projections[0].bookLine, changes);
+  expect((await computeBestBets(db, now)).data).toEqual([]);
+  const rows = matchupRows("BOS", "NYK", null, players,
+    earlier.toISOString(), now.toISOString(), later.toISOString());
+  expect(rows).toMatchObject([{ market: "points", predicted: 30 }]);
+  expect(rows[0].line).toBeUndefined();
+});
+
+it("accepts a verified price refresh while excluding invalid cached picks from new reviews", async () => {
+  const { db } = setup(null, later, now);
+  const result = await computeBestBets(db, now);
+  const save = jest.fn();
+  const [valid] = result.data;
+  expect(valid).toMatchObject({ observedAt: now.toISOString(), generatedAt: earlier.toISOString() });
+  result.data.push(
+    { ...valid, observedAt: undefined }, { ...valid, observedAt: later.toISOString() },
+    { ...valid, bookSource: "unknown" }, { ...valid, bookLine: 0 },
+  );
+  bestRows(result, now.toISOString(), save);
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(save.mock.calls[0][2]).toMatchObject({ observed: now.toISOString(), generated: earlier.toISOString() });
+});
+
+it.each([
+  [{}, "strong"],
+  [{ risk: { variabilityWidening: 1.49 } }, "strong"],
+  [{ risk: { variabilityWidening: 1.5 } }, "moderate"],
+  [{ risk: { variabilityWidening: 1.4999999999999996 } }, "moderate"],
+  [{ risk: { injuryReturn: true } }, "moderate"],
+  [{ risk: { blowoutReduction: 1.5 } }, "moderate"],
+  [{ factors: [{ label: "Blowout risk (favored)", delta: -2 }] }, "moderate"],
+  [{ factors: [{ label: "Points · Blowout risk (favored)", delta: -2 }] }, "moderate"],
+  [{ factors: [{ label: "Minutes cap (25 of 30)", detail: "Return ramp (game 2)", delta: -1 }] }, "moderate"],
+  [{ factors: [{ label: "Minutes cap (27 of 30)", detail: "Blowout truncation -3.0m", delta: -2 }] }, "moderate"],
+  [{ factors: [{ label: "Inconsistency penalty", delta: -1.5 }] }, "moderate"],
+] as const)("gates Strong for structured risk and older named factors %#", async (changes, tier) => {
+  const { db, game, votes } = setup();
+  votes.mockResolvedValue([{ ...vote, source: "editorial" }]);
+  Object.assign(game.matchupAnalyses[0].playerProjections[0].projections[0], changes);
+  const [pick] = (await computeBestBets(db, now)).data;
+  expect(pick.strengthTier).toBe(tier);
+  expect(pick.rationale).toContain("line moved with the pick");
+});
+
 it("retains the same verified quote time for totals and spreads in the review archive", async () => {
   const { db } = setup();
   db.matchupPrediction.findMany = jest.fn().mockResolvedValue([{
@@ -85,6 +136,15 @@ it("retains the same verified quote time for totals and spreads in the review ar
       expect.objectContaining({ market, observed: earlier.toISOString(), generated: earlier.toISOString(),
         model: "Best Bets legacy" }));
   }
+});
+
+it.each([undefined, "bad", now.toISOString()])("requires verified game prices at issuance %#", observedAt => {
+  const rows = matchupRows("BOS", "NYK", {
+    projectionVersion: PLAYER_PROJECTION_VERSION, homeWinProb: 0.7, impliedMargin: 8, impliedTotal: 230,
+    markets: { observedAt, homeSpread: -3, total: 214, spreadBook: "A", totalBook: "B" },
+  }, [], earlier.toISOString(), now.toISOString(), later.toISOString());
+  expect(rows).toHaveLength(3);
+  expect(rows.every(r => r.line == null)).toBe(true);
 });
 
 it("preserves each pick's model version and source time across a cached board read", async () => {
@@ -171,4 +231,12 @@ it("never promotes a pick to strong when the expert feed goes silent", async () 
   const { db } = setup();
   const result = await computeBestBets(db, now);
   expect(result.data[0].strengthTier).toBe("moderate");
+});
+
+it("a full archived slate cannot displace a new pregame pick", async () => {
+  const locked = Array.from({length:25}, (_, i) => ({gameId: "old"+i, gameDate: earlier.toISOString()}));
+  const { db } = setup({ ...fallback, payload: { ...empty, data: locked } });
+  const picks = (await getOrComputeSnapshot(db, { now })).result.data;
+  expect(picks[0].gameId).toBe("g");
+  expect(picks.slice(1)).toEqual(locked);
 });

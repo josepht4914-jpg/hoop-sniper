@@ -10,7 +10,7 @@ jest.mock("../../src/db", () => ({
   __esModule: true,
   default: {
     game: { findUnique: jest.fn(), findMany: jest.fn() },
-    matchupAnalysis: { findUnique: jest.fn(), upsert: jest.fn(), updateMany: jest.fn() },
+    matchupAnalysis: { findUnique: jest.fn(), create: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
   },
   withRetry: (read: () => unknown) => read(),
 }));
@@ -73,7 +73,8 @@ it("serves only pregame analysis after tip even on explicit refresh", async () =
   }
   expect(generate).not.toHaveBeenCalled();
   expect(getLinesForGame).not.toHaveBeenCalled();
-  expect(prisma.matchupAnalysis.upsert).not.toHaveBeenCalled();
+  expect(prisma.matchupAnalysis.create).not.toHaveBeenCalled();
+  expect(prisma.matchupAnalysis.update).not.toHaveBeenCalled();
 });
 
 it("a timed-out refresh cannot overwrite the next successful pregame forecast", async () => {
@@ -81,7 +82,8 @@ it("a timed-out refresh cannot overwrite the next successful pregame forecast", 
   try {
     const id = "delayed";
     (prisma.game.findUnique as jest.Mock).mockResolvedValue({ ...game, id, date: future });
-    const saved = prisma.matchupAnalysis.upsert as jest.Mock;
+    (prisma.matchupAnalysis.findUnique as jest.Mock).mockResolvedValue(null);
+    const saved = prisma.matchupAnalysis.create as jest.Mock;
     saved.mockResolvedValue({ generatedAt: new Date() });
     const report = {
       gameId: id, homeTendencies: {}, awayTendencies: {}, playerProjections: [{}],
@@ -98,7 +100,7 @@ it("a timed-out refresh cannot overwrite the next successful pregame forecast", 
     finish({ ...report, summary: "Old" });
     await jest.advanceTimersByTimeAsync(1);
     expect(saved).toHaveBeenCalledTimes(1);
-    expect(saved.mock.calls[0][0].create.summary).toBe("New");
+    expect(saved.mock.calls[0][0].data.summary).toBe("New");
   } finally {
     jest.useRealTimers();
   }
@@ -125,9 +127,53 @@ it("refreshes cached directional calls without re-anchoring or retaining opposit
   }));
 });
 
+it("does not backdate, relabel or re-anchor unverified saved quotes on regeneration", async () => {
+  const quote = { value: 20, book: "A", capturedAt: earlier.toISOString() };
+  const projections = [
+    { stat: "points", bookLine: quote, bookLines: [
+      { book: "A", line: 20 }, { book: "B", line: 22, capturedAt: earlier.toISOString() },
+      { book: "C", line: 25 }, { book: "D", line: 26, capturedAt: past.toISOString() },
+    ] },
+    { stat: "assists", bookLine: { ...quote, capturedAt: undefined } },
+    { stat: "rebounds", bookLine: { ...quote, isPregame: false } },
+    { stat: "threes", bookLine: { ...quote, capturedAt: past.toISOString() } },
+    { stat: "pra", bookLine: { ...quote, book: "unknown" } },
+  ];
+  (prisma.matchupAnalysis.findUnique as jest.Mock).mockResolvedValue({
+    playerProjections: [{ name: "Test Player", projections }],
+  });
+  const index = await analyzer.loadPreviousBookLines(prisma, game.id, past);
+  const [saved] = [...index.values()];
+  expect([...saved.keys()]).toEqual(["points"]);
+  expect(saved.get("points")?.best).toEqual(quote);
+  expect(saved.get("points")?.all.map(b => b.book).sort()).toEqual(["A", "B"]);
+});
+
+it("does not use an unverified opener or a future book in refreshed market signals", async () => {
+  const points = {
+    stat: "points", mid: 20, leaning: "over", bookLine: { value: 18, book: "A", isPregame: false },
+    firstBookLine: { value: 15, book: "A" },
+  };
+  const player = { name: "Test Player", projections: [points] };
+  (prisma.matchupAnalysis.findUnique as jest.Mock).mockResolvedValue({
+    playerProjections: [player], generatedAt: earlier, game: { ...game, date: future },
+  });
+  const line = { market: "player_points", playerName: player.name, line: 20, fetchedAt: past.toISOString() };
+  (getLinesForGame as jest.Mock).mockResolvedValue({ playerProps: { p: [
+    { ...line, book: "A" }, { ...line, book: "B", fetchedAt: future.toISOString() },
+    { ...line, book: "C", isPregame: false }, { ...line, book: "D", fetchedAt: undefined },
+  ] } });
+  await analyzer.refreshSavedBookLines(prisma, game.id);
+  expect(points).toMatchObject({
+    bookLine: { book: "A", capturedAt: past.toISOString() }, firstBookLine: null,
+    marketSignal: { bookCount: 1, movementDelta: null, sharpAgreement: null },
+  });
+});
+
 it("excludes post-tip predictions and book prices from the best-bets list", async () => {
   const findMany = jest.fn().mockResolvedValue([{ ...game, matchupAnalyses: [] }]);
-  const forecast = { gameId: game.id, bookTotal: 210, predictedTotal: 240, predictedAt: earlier, bookCapturedAt: earlier };
+  const forecast = { gameId: game.id, bookTotal: 210, bookTotalBook: "Test book",
+    predictedTotal: 240, predictedAt: earlier, bookCapturedAt: earlier };
   const client = {
     game: { findMany },
     expertPick: { groupBy: async () => [], findMany: async () => [] },
@@ -140,4 +186,24 @@ it("excludes post-tip predictions and book prices from the best-bets list", asyn
   expect(findMany.mock.calls[0][0].include.matchupAnalyses.select).toEqual({
     generatedAt: true, playerProjections: true, modelProjection: true,
   });
+});
+
+it("a newer scheduled revision wins against a slow request and keeps its own snapshots", async () => {
+  const id = "worker-won";
+  const stageWrite = jest.fn();
+  const db = prisma as unknown as { $transaction: jest.Mock };
+  db.$transaction = jest.fn(work => work(prisma));
+  (prisma.game.findUnique as jest.Mock).mockResolvedValue({ ...game, id, date: future });
+  (prisma.matchupAnalysis.findUnique as jest.Mock).mockResolvedValue({ generatedAt: earlier });
+  (prisma.matchupAnalysis.update as jest.Mock).mockRejectedValueOnce({ code: "P2025" });
+  generate.mockImplementationOnce(async (_client, _id, options) => {
+    options?.stage?.(stageWrite);
+    return { homeTendencies: {}, awayTendencies: {}, playerProjections: [{}] } as unknown as analyzer.MatchupReport;
+  });
+  const response = await app.inject({ url: "/" + id + "/matchup?refresh=1" });
+  expect(response.statusCode).toBe(409);
+  expect(prisma.matchupAnalysis.update).toHaveBeenCalledWith(expect.objectContaining({
+    where: { gameId: id, generatedAt: earlier },
+  }));
+  expect(stageWrite).not.toHaveBeenCalled();
 });

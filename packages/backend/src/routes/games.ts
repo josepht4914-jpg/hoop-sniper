@@ -1,3 +1,4 @@
+import { forecastPublication } from "../services/analytics/publishForecast";
 import type { AccuracyLedger } from "../services/analytics/accuracy";
 import { hasDecidedScore } from "../services/analytics/scoreEligibility";
 import { FastifyInstance } from "fastify";
@@ -13,15 +14,10 @@ import {
   computeSeriesContexts,
 } from "../services/playoffSeries";
 
-// In-memory cache for sportsbook lines. OddsAPI's free tier is 500
-// credits/month and EACH call costs 3 credits (markets × regions),
-// so a 90s TTL would burn through the budget in 12 hours. 6h TTL
-// keeps us at ~120 credits/month — well under quota — and game-level
-// spread/total values rarely move enough intra-day to matter for
-// projection use. The matchup endpoint also exposes a `?refresh=1`
-// param if you specifically need a fresh pull.
-const linesCache = new Map<string, { fetchedAt: number; data: unknown }>();
-const LINES_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+// Provider modules enforce their own request budgets. This response
+// cache is specific to one game and must never cross tip or a new report.
+const linesCache = new Map<string, { expiresAt: number; data: unknown }>();
+const LINES_TTL_MS = 5 * 60_000;
 
 // Share a slate and individual public predictions across visitors. Scheduled
 // writes evict these immediately. Keep a time bound when the scheduler is off.
@@ -36,7 +32,7 @@ export function clearGameCaches() {
   pendingSlates.clear();
   matchupCache.clear();
   bestBoard = undefined;
-  // Provider credits are separate. Leave the longer-lived odds cache intact.
+  linesCache.clear();
 }
 
 // A live game now also has null scores. Check the clock in both the
@@ -248,8 +244,9 @@ export async function gamesRoutes(
     if (!game) return reply.code(404).send({ error: true, message: "Game not found.", statusCode: 404 });
     const tipped = hasTipped(game);
 
+    // A forced refresh still needs the revision it is replacing.
+    const cached = await prisma.matchupAnalysis.findUnique({ where: { gameId: id } });
     if (!forced || tipped) {
-      const cached = await prisma.matchupAnalysis.findUnique({ where: { gameId: id } });
       if (tipped) {
         // Never rebuild a missed forecast from an in-progress or final
         // box score. Nor should a cached read mutate its pregame lines.
@@ -347,15 +344,29 @@ export async function gamesRoutes(
       });
       const work = (async () => {
         if (hasTipped(game)) throw Object.assign(new Error(noForecast), { statusCode: 404 });
-        const report = await analyzeMatchup(prisma, id, { signal: controller.signal });
+        const publication = forecastPublication(prisma, id, +game.date, controller.signal);
+        const report = await analyzeMatchup(prisma, id, { signal: controller.signal, stage: publication.stage });
         controller.signal.throwIfAborted();
         if (hasTipped(game)) throw Object.assign(new Error(noForecast), { statusCode: 404 });
         const fields = analysisFields(report);
-        const saved = await prisma.matchupAnalysis.upsert({
-          where: { gameId: id },
-          create: { gameId: id, ...fields },
-          update: { generatedAt: new Date(), ...fields },
+        const saved = await publication.save(async tx => {
+          try {
+            return cached
+              ? await tx.matchupAnalysis.update({
+                  where: { gameId: id, generatedAt: cached.generatedAt },
+                  data: { generatedAt: new Date(), ...fields },
+                })
+              : await tx.matchupAnalysis.create({ data: { gameId: id, ...fields } });
+          } catch (error) {
+            // The worker can publish a newer analysis while this request
+            // computes. A losing request must not write any training data.
+            if (["P2002", "P2025"].includes((error as { code?: string }).code ?? "")) {
+              throw Object.assign(new Error("Forecast updated during refresh. Please retry."), { statusCode: 409 });
+            }
+            throw error;
+          }
         });
+        if (!saved) throw Object.assign(new Error(noForecast), { statusCode: 404 });
         clearGameCaches();
         controller.signal.throwIfAborted();
         reviews?.matchup(game.homeTeam.abbreviation, game.awayTeam.abbreviation, game.date.toISOString(),
@@ -485,11 +496,10 @@ export async function gamesRoutes(
       _schemaMissing: snap.schemaMissing,
     };
     if (version === generation && !snap.schemaMissing && snap.slateDate === day) {
-      // Empty boards were the most expensive case: every two minutes
-      // another reader could trigger a full set of projection JSON reads.
+      // Never mask expiry of the underlying provisional snapshot.
       const now = Date.now();
       const tips = [...snap.result.data, ...snap.result.gameBets].map(b => Date.parse(b.gameDate)).filter(t => t > now);
-      const expiresAt = Math.min(now + 30 * 60_000, ...tips);
+      const expiresAt = Math.min(snap.expiresAt ?? now + (snap.result.data.length ? 15 : 2) * 60_000, ...tips);
       bestBoard = { day, expiresAt, payload: { ...payload, _cached: true } };
     }
     reviews?.best(payload);
@@ -499,26 +509,30 @@ export async function gamesRoutes(
 
   // GET /api/games/:id/lines — fetch live sportsbook lines (PrizePicks for
   // player props, OddsAPI for spread/total/h2h if ODDS_API_KEY is set).
-  // Cached for 6 hours to keep us under upstream rate limits and to
-  // survive Underdog/PrizePicks outages (see stale-while-error path).
+  // Provider rate limits are enforced below the response cache.
   app.get("/:id/lines", async (req, reply) => {
     const { id } = req.params as { id: string };
     const { refresh } = req.query as { refresh?: string };
     const cached = linesCache.get(id);
-    if (!refresh && cached && Date.now() - cached.fetchedAt < LINES_TTL_MS) {
+    if (!refresh && cached && Date.now() < cached.expiresAt) {
       return { data: cached.data, cached: true };
     }
+    const version = generation;
     const data = await getLinesForGame(id);
     const hasMarket = data && (data.spread.length || data.h2h.length || data.total.length ||
       Object.values(data.playerProps).some(lines => lines.length));
     if (hasMarket) {
-      linesCache.set(id, { fetchedAt: Date.now(), data });
+      const now = Date.now();
+      const tip = data.tip ? Date.parse(data.tip) : NaN;
+      if (version === generation && tip > now) {
+        linesCache.set(id, { expiresAt: Math.min(tip, now + LINES_TTL_MS), data });
+      }
       return { data, cached: false };
     }
-    // An empty result must never mask provider recovery for six hours.
+    // Empty results must not mask provider recovery.
     reply.header("Cache-Control", "no-store");
     if (data?.errors.length) {
-      if (cached) return { data: cached.data, cached: true, stale: true };
+      if (cached && Date.now() < cached.expiresAt) return { data: cached.data, cached: true, stale: true };
       return reply.code(503).send({ error: "Current lines unavailable." });
     }
     return { data, cached: false };

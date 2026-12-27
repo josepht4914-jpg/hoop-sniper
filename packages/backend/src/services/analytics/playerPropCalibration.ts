@@ -21,6 +21,7 @@
 // reconciledAt is set, the row is never updated again. So no actual
 // outcome can ever leak back into a frozen prediction.
 
+import { PLAYER_PROJECTION_VERSION } from "./projectionVersion";
 import type { PrismaClient, Prisma } from "@prisma/client";
 
 export type StatKind = "points" | "rebounds" | "assists" | "threes" | "pra";
@@ -54,7 +55,7 @@ export interface PlayerPropPredictionInput {
 // reconciliation sample stays leak-free even if the projection math
 // drifts on a later refresh.
 export async function recordPlayerPropPredictions(
-  prisma: PrismaClient,
+  prisma: Prisma.TransactionClient,
   gameId: string,
   predictions: PlayerPropPredictionInput[],
 ): Promise<{ created: number; skipped: number }> {
@@ -277,7 +278,7 @@ export async function recordPlayerPropPredictions(
           if (statSet && statSet.has(baseLabel)) return false;
           return true;
         })
-      : p.factors;
+      : [];
     rows.push({
       gameId,
       playerId: p.playerId,
@@ -289,7 +290,9 @@ export async function recordPlayerPropPredictions(
       leaning: p.leaning,
       bookLine: p.bookLine,
       bookLineSource: p.bookLineSource,
-      factors: filteredFactors as unknown as Prisma.InputJsonValue,
+      // Preserve the array shape consumed by historical accuracy reports.
+      // Empty arrays have no eligible signal for a future fit.
+      factors: filteredFactors.map(f => ({ ...f, projectionVersion: PLAYER_PROJECTION_VERSION })),
       position: p.position,
       minutesPerGame: p.minutesPerGame,
       archetype: p.archetype ?? null,
@@ -297,24 +300,11 @@ export async function recordPlayerPropPredictions(
   }
   if (rows.length > 0) {
     if (Date.now() >= tipoffMinusBuffer) return { created: 0, skipped: predictions.length };
-    try {
-      // Single round-trip for the whole snapshot (~70 rows/analyze —
-      // this used to be ~70 awaited one-by-one creates). skipDuplicates
-      // + the (gameId, playerId, stat) unique constraint preserve the
-      // lock-in semantics: rows that lose a race to a concurrent
-      // writer are dropped silently, first writer wins.
-      const res = await prisma.playerPropPrediction.createMany({
-        data: rows,
-        skipDuplicates: true,
-      });
-      created = res.count;
-      skipped += rows.length - res.count;
-    } catch {
-      // Same swallow semantics as the old per-row catch: a write
-      // failure counts the rows as skipped rather than failing the
-      // analyze pass that called us.
-      skipped += rows.length;
-    }
+    // Publication and snapshots share a transaction. Propagate write
+    // failures so the caller cannot announce a rolled-back generation.
+    const res = await prisma.playerPropPrediction.createMany({ data: rows, skipDuplicates: true });
+    created = res.count;
+    skipped += rows.length - res.count;
   }
   if (skippedOut > 0) {
     // eslint-disable-next-line no-console
@@ -603,7 +593,7 @@ export interface PlayerPropAccuracySummary {
 // calibration tiers; nullable for cold-start rows that pre-date those
 // columns.
 export interface ReconciledPropRow {
-  // Live training always selects this. Older ungrouped callers supply one row per observation.
+  // Diagnostic training selects this. Older ungrouped callers supply one row per observation.
   gameId?: string;
   stat: string;
   predictedMid: number;
@@ -638,10 +628,8 @@ export async function getPlayerPropAccuracySummary(
 ): Promise<PlayerPropAccuracySummary> {
   const lookbackDays = options.lookbackDays ?? 60;
   const sinceWindow = new Date(Date.now() - lookbackDays * 86_400_000);
-  // DISPLAY filter only — anchor to DISPLAY_RESET_DATE so the user-
-  // facing W/L counter and total O/U record start fresh from the
-  // overhaul date. Factor calibration training (above) is unaffected
-  // and continues using the full 60-day window.
+  // The historical accuracy report spans model versions. Its date cutoff
+  // is independent of the current-version factor diagnostic below.
   const since = sinceWindow > DISPLAY_RESET_DATE ? sinceWindow : DISPLAY_RESET_DATE;
   const rows = await prisma.playerPropPrediction.findMany({
     where: {
@@ -1236,7 +1224,7 @@ export function resolveCorrection(
   return statScoped ?? null;
 }
 
-// Reuse one 60-day training read across staggered pregame checks. Local
+// Reuse one 60-day read across repeated diagnostic requests. Local
 // grades invalidate the cache immediately. Six hours bounds the delay for
 // updates from another process and rolling-window changes. Historical
 // cutoffs always compute independently and cannot populate this cache.
@@ -1244,17 +1232,12 @@ let correctionCache = new WeakMap<PrismaClient, { corrections: FactorCorrections
 let pendingTraining = new WeakMap<PrismaClient, Promise<FactorCorrections>>();
 const CORRECTIONS_TTL_MS = 6 * 60 * 60 * 1000;
 
-// DISPLAY-ONLY reset cutoff. Used by getPlayerPropAccuracySummary so
-// the displayed W/L counter reflects only post-overhaul predictions.
-// CALIBRATION TRAINING (getFactorCorrections below) deliberately
-// keeps the full 60-day window so factor scales continue learning
-// from all historical data — only the user-facing counter resets.
-// Bumped from May 4 00:00 UTC → May 5 00:00 UTC so the displayed
-// counter is truly 0-0 from this point forward. Predictions made
-// earlier on May 4 (before the overhaul finished) were still passing
-// the previous cutoff and appearing in the score.
+// Historical reporting cutoff only. The version-specific diagnostic fit
+// has its own rolling window, unchanged by display settings.
 const DISPLAY_RESET_DATE = new Date("2026-05-05T00:00:00Z");
 
+// Diagnostic only. Do not feed these selected multipliers into the
+// analyzer without independent, chronological validation.
 export async function getFactorCorrections(
   prisma: PrismaClient,
   tipoff?: Date,
@@ -1283,11 +1266,9 @@ export async function getFactorCorrections(
 }
 
 async function trainCorrections(prisma: PrismaClient, cutoff: number): Promise<FactorCorrections> {
-  // Look back the same window the accuracy summary uses (60 days)
-  // so the corrections track recent model behavior, not ancient
-  // pre-tuning eras. Calibration uses ALL reconciled rows in the
-  // window — no display-cutoff filtering — so factor scales benefit
-  // from the full 679+ row sample for stability.
+  // Diagnostic fits use only factors from the current model version.
+  // Grouping older or partially stamped rows into this cohort would confound
+  // model changes with observed performance.
   const since = new Date(cutoff - 60 * 86_400_000);
   const rows = await prisma.playerPropPrediction.findMany({
     where: {
@@ -1338,6 +1319,9 @@ async function trainCorrections(prisma: PrismaClient, cutoff: number): Promise<F
   const cleanRows = rows.filter(
     (r) =>
       r.stat !== "pra" &&
+      Array.isArray(r.factors) && r.factors.length > 0 &&
+      r.factors.every(f => f && typeof f === "object" && !Array.isArray(f) &&
+        f.projectionVersion === PLAYER_PROJECTION_VERSION) &&
       r.reconciledAt && r.reconciledAt.getTime() < cutoff &&
       r.predictedAt &&
       r.game.date && r.game.date < r.reconciledAt &&

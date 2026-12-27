@@ -3,6 +3,7 @@ import { isDatabaseUnreachable } from "../db";
 import { DatabaseAvailability } from "./observability/databaseAvailability";
 import { ingestNbaSchedule } from "./ingest/nbaStats";
 import { backfillMissingPlayByPlay } from "./ingest/nbaPlayByPlay";
+import { PLAYER_PROJECTION_VERSION } from "./analytics/projectionVersion";
 import { createScheduledEloReplay } from "./analytics/scheduledElo";
 import { reconcilePredictions } from "./analytics/calibration";
 import { reconcilePlayerPropPredictions } from "./analytics/playerPropCalibration";
@@ -54,6 +55,9 @@ function scorePass(g: ScheduledGame, now: number) {
 }
 
 const checkpoint = z.object({
+  // The first checkpoint format carried no model version. Keep those
+  // checkpoints readable so deployments retain history and grading slots.
+  projectionVersion: z.string().optional(),
   lastBatch: z.number().finite(),
   lastImpact: z.number().finite(),
   games: z.array(scheduledGame).max(45),
@@ -182,6 +186,32 @@ export function startScheduler(
     }
   }
 
+  // A provider error gets two narrow retries, five and ten minutes
+  // apart. A new phase has its own budget. Never replay a full batch.
+  const retries = new Map<string, { pass: number; attempts: number; after: number }>();
+  function dueFor(g: ScheduledGame, phase: "pregame" | "final", now: number) {
+    const pass = phase === "pregame" ? pregamePass(g, now) : scorePass(g, now);
+    const completed = phase === "pregame" ? g.pregamePass : g.scorePass;
+    const retry = retries.get(phase + g.id);
+    const staleForecast = analytics && phase === "pregame" && g.outdated && g.tip > now;
+    return (pass > completed || staleForecast) && (!retry || retry.pass !== pass || now >= retry.after);
+  }
+  function checkpointPass(g: ScheduledGame, phase: "pregame" | "final", pass: number, success: boolean) {
+    // A stale preview outside the three-hour window uses pass zero and
+    // the same retry budget. The next actual pass starts a new budget.
+    if (!pass && !g.outdated) return;
+    const key = phase + g.id;
+    const prior = retries.get(key);
+    if (!success) {
+      const attempts = (prior?.pass === pass ? prior.attempts : 0) + 1;
+      retries.set(key, { pass, attempts, after: attempts > 2 ? Infinity : Date.now() + attempts * 5 * MINUTE });
+      return;
+    }
+    retries.delete(key);
+    if (phase === "pregame") g.pregamePass = Math.max(g.pregamePass, pass);
+    else g.scorePass = Math.max(g.scorePass, pass);
+  }
+
   async function refreshGames(games: ScheduledGame[], fullBatch: boolean) {
     const future = games.filter(g => g.tip > Date.now());
     if (!future.length) return 0;
@@ -199,11 +229,11 @@ export function startScheduler(
     for (const g of future) {
       if (stopped) break;
       const pass = pregamePass(g, Date.now());
-      if (analytics && await attempt("matchup", () =>
-        refreshMatchup(prisma, g, fullBatch, injuryKeys?.get(g.id), lineKeys?.get(g.id), hooks.review))) {
-        updated++;
-      }
-      g.pregamePass = Math.max(g.pregamePass, pass);
+      const refreshed = analytics ? await attempt("matchup", () =>
+        refreshMatchup(prisma, g, fullBatch, injuryKeys?.get(g.id), lineKeys?.get(g.id), hooks.review)) : false;
+      if (refreshed) updated++;
+      const inputsReady = (!injuries || injuryKeys != null) && (!analytics || !pass || lineKeys != null);
+      checkpointPass(g, "pregame", pass, refreshed != null && inputsReady && (!analytics || !g.outdated));
     }
     if (updated && !stopped) hooks.clearGameCaches?.();
     // Republish existing rows on full passes too: the previous worker
@@ -217,6 +247,23 @@ export function startScheduler(
       }
     }
     return updated;
+  }
+
+  async function refreshSlate(now: number) {
+    // Check actual stored forecast versions before invalidating any passes.
+    // Another worker may already have published the new generation.
+    state.games = await readSlate(prisma, state.games, now);
+    if (analytics && state.projectionVersion !== PLAYER_PROJECTION_VERSION) {
+      if (state.lastBatch) {
+        for (const game of state.games) {
+          if (game.tip > now && (game.outdated || game.generatedAt == null)) {
+            game.outdated = true;
+            game.pregamePass = 0;
+          }
+        }
+      }
+      state.projectionVersion = PLAYER_PROJECTION_VERSION;
+    }
   }
 
   async function batch(now: number) {
@@ -234,7 +281,8 @@ export function startScheduler(
     }
     if (analytics) await updateHistory(now, wide);
     if (stopped) return;
-    state.games = await readSlate(prisma, state.games, Date.now());
+    await refreshSlate(Date.now());
+    retries.clear();
     if (stats && state.games.some(g => g.tip > Date.now()))
       await attempt("statsProjections", () => ingestStatsProjections(prisma));
     if (experts) await attempt("consensus", () => runRefreshTick(prisma));
@@ -251,7 +299,7 @@ export function startScheduler(
       since: new Date(Math.min(...tips)), until: new Date(Math.max(...tips)),
       includeUpcoming: false,
     }));
-    for (const g of games) g.scorePass = scorePass(g, now);
+    for (const g of games) checkpointPass(g, "final", scorePass(g, now), schedule != null);
     if (schedule?.gamesUpserted) hooks.clearGameCaches?.();
   }
 
@@ -260,17 +308,22 @@ export function startScheduler(
     if (stopped || !active || running || now < retryAt) return;
     const needsBatch = !state.lastBatch ||
       (batchSlot(now) !== batchSlot(state.lastBatch) && now - state.lastBatch >= 3 * HOUR);
-    const pregame = analytics || injuries
-      ? state.games.filter(g => pregamePass(g, now) > g.pregamePass) : [];
-    const final = scores ? state.games.filter(g => scorePass(g, now) > g.scorePass) : [];
+    const upgrade = analytics && state.projectionVersion !== PLAYER_PROJECTION_VERSION &&
+      state.games.some(g => g.tip > now);
+    const pregameDue = (g: ScheduledGame) => (analytics || injuries) && dueFor(g, "pregame", now);
+    const finalDue = (g: ScheduledGame) => scores && dueFor(g, "final", now);
     // Critical for Neon auto-suspend: no SQL, readiness probe or network
     // call before this guard, even on an otherwise busy match day.
-    if (!needsBatch && !pregame.length && !final.length) return;
+    if (!needsBatch && !upgrade && !state.games.some(pregameDue) && !state.games.some(finalDue)) return;
     running = true;
     try {
       if (needsBatch) await batch(now);
       else {
         if (!await database.allowRead()) throw new Error("Database unavailable");
+        // A same-slot upgrade reads only active games, never season history.
+        if (upgrade) await refreshSlate(Date.now());
+        const pregame = state.games.filter(pregameDue);
+        const final = state.games.filter(finalDue);
         if (pregame.length) await refreshGames(pregame, false);
         if (final.length && !stopped) await finals(final, now);
       }

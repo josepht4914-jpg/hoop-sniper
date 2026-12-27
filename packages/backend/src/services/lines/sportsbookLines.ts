@@ -133,6 +133,7 @@ export function gameTagFor(home: string | undefined, away: string | undefined): 
 
 export interface GameLines {
   gameId: string;
+  tip?: string;
   homeTeam: string; // abbreviation
   awayTeam: string;
   spread: BookLine[];
@@ -1444,6 +1445,7 @@ export async function getLinesForGame(gameId: string): Promise<GameLines | null>
 
   const result: GameLines = {
     gameId,
+    tip: game.date.toISOString(),
     homeTeam: game.homeTeam.abbreviation,
     awayTeam: game.awayTeam.abbreviation,
     spread: [],
@@ -1454,9 +1456,9 @@ export async function getLinesForGame(gameId: string): Promise<GameLines | null>
     errors,
   };
 
-  // POST-TIPOFF: skip live sportsbook fetches (they return drifting
-  // in-game lines that aren't placeable) but HYDRATE the spread/total
-  // arrays from the locked pregame snapshot stored on MatchupPrediction.
+  // Skip live markets after tip. A newer model may have replaced the
+  // prediction without replacing the opener. In that case, only the
+  // report's own market pair can be displayed with its prediction.
   // That way the user still sees the pregame line they would have
   // bet against — just frozen, not live. playerProps stays empty
   // because per-player pregame lines are handled separately by the
@@ -1475,10 +1477,12 @@ export async function getLinesForGame(gameId: string): Promise<GameLines | null>
           bookTotal: true,
           bookTotalBook: true,
           bookCapturedAt: true,
+          predictedAt: true,
         },
       })
       .catch(() => null);
-    if (!pregame?.bookCapturedAt || !(pregame.bookCapturedAt < game.date &&
+    if (!pregame?.bookCapturedAt || +pregame.bookCapturedAt !== +pregame.predictedAt ||
+        !(pregame.bookCapturedAt < game.date &&
         +pregame.bookCapturedAt <= Date.now())) return result;
     if (pregame.bookSpreadHome != null && Number.isFinite(pregame.bookSpreadHome)) {
       // bookSpreadHome is from home team's perspective (negative = home is

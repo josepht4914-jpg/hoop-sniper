@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { fetchPlayers, fetchMatchup, fetchShotChart, Player, MatchupData, ShotBin, RawShot } from "../api";
 import { useBoardFeed } from "../hooks/useBoardFeed";
+import { useViewState } from "../components/NavigationHistory";
 import { NbaComparison } from "../components/NbaStats";
 import { FeedFailure } from "../components/FeedFailure";
 import { ShotChart } from "../components/ShotChart";
@@ -17,12 +18,12 @@ export function MatchupExplorer() {
     track("matchup_explored");
   }, []);
   const roster = useBoardFeed(fetchRoster, 450, true);
-  const [keepComparison, setKeepComparison] = useState(false);
+  const [keepComparison, setKeepComparison] = useViewState("keepComparison", false);
   const players = roster.value?.data ?? [];
-  const [offPlayerId, setOffPlayerId] = useState("");
-  const [defPlayerId, setDefPlayerId] = useState("");
-  const [offSearch, setOffSearch] = useState("");
-  const [defSearch, setDefSearch] = useState("");
+  const [offPlayerId, setOffPlayerId] = useViewState("offPlayerId", "");
+  const [defPlayerId, setDefPlayerId] = useViewState("defPlayerId", "");
+  const [offSearch, setOffSearch] = useViewState("offSearch", "");
+  const [defSearch, setDefSearch] = useViewState("defSearch", "");
   const [matchup, setMatchup] = useState<MatchupData | null>(null);
   const [offShots, setOffShots] = useState<ShotBin[]>([]);
   // Raw shot coordinates surfaced when a defender is selected — lets
@@ -117,12 +118,13 @@ export function MatchupExplorer() {
   // the pair differs from the last one we fetched. This replaces the
   // explicit Compare button — the moment you pick a defender (or
   // change either player), the request fires automatically. Guards:
-  //   1. Both IDs must be set
+  //   1. The current roster must confirm both restored IDs and the
+  //      head-to-head view must be active.
   //   2. The pair must differ from the most recently-fetched pair
   //      (avoids redundant refetch right after handleSwap fires
   //      runCompare directly)
   useEffect(() => {
-    if (!offPlayerId || !defPlayerId) {
+    if (!bothSelected || keepComparison) {
       requestIdRef.current++;
       lastComparedRef.current = null;
       setLoading(false);
@@ -133,7 +135,7 @@ export function MatchupExplorer() {
     if (last && last.off === offPlayerId && last.def === defPlayerId) return;
     void runCompare(offPlayerId, defPlayerId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [offPlayerId, defPlayerId]);
+  }, [offPlayerId, defPlayerId, bothSelected, keepComparison]);
 
   // Track shot chart views — fires once per shooter selection, not on
   // every re-render. defPlayerId is reported as a property so we can
@@ -392,7 +394,7 @@ export function MatchupExplorer() {
             </div>
           )}
 
-          {error && offPlayerId && defPlayerId && (
+          {error && bothSelected && (
             <FeedFailure label="the comparison" retry={() => void runCompare(offPlayerId, defPlayerId)} />
           )}
         </div>

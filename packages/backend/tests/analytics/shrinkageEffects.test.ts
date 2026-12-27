@@ -18,7 +18,7 @@ it.each([[60, 60, 60], [30, 60, 90], [1, 2, 3, 4]])(
     })));
     const createMany = jest.fn(), findMany = jest.fn();
     const db = {
-      playerDefenderMatchup: {findMany:async () => rows},
+      $transaction: jest.fn(), playerDefenderMatchup: {findMany:async () => rows},
       defenderShooterEffect: {findMany, createMany, deleteMany:jest.fn()},
     } as unknown as PrismaClient;
     await recomputeDefenderEffects(db,tip);

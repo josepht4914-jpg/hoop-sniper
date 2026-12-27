@@ -24,7 +24,9 @@ import { STAT_UNIT, tierStyles } from "../lib/betDisplay";
 export function BestBetsPage(): JSX.Element {
   const now = useMinuteClock();
   const feed = useBestBetsFeed(now);
-  const { data: bets, gameBets, totalQualifying, totalQualifyingGames } = feed.value ?? {};
+  const { data: bets, gameBets, totalQualifying, totalQualifyingGames,
+    lockedProps = [], lockedGames = [] } = feed.value ?? {};
+  const locked = lockedProps.length + lockedGames.length;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
@@ -78,9 +80,13 @@ export function BestBetsPage(): JSX.Element {
         } />
       )}
 
+      {feed.value && ["scheduler", "admin-recompute"].includes(feed.value._source ?? "") && (
+        <p className="lfg-page-lead">Saved daily picks. Prices may have changed since the times shown.</p>
+      )}
+
       {bets && bets.length === 0 && (
         <div className="lfg-empty">
-          <div className="lfg-empty-title">No player props listed yet.</div>
+          <div className="lfg-empty-title">{lockedProps.length ? "No upcoming player picks." : "No player props listed yet."}</div>
         </div>
       )}
 
@@ -89,7 +95,7 @@ export function BestBetsPage(): JSX.Element {
           <SectionHeader
             label="Player Props"
             count={bets.length}
-            total={totalQualifying ?? bets.length}
+            total={lockedProps.length ? bets.length : totalQualifying ?? bets.length}
           />
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             {bets.map((b, i) => (
@@ -104,7 +110,7 @@ export function BestBetsPage(): JSX.Element {
           <SectionHeader
             label="Game Lines"
             count={gameBets.length}
-            total={totalQualifyingGames ?? gameBets.length}
+            total={lockedGames.length ? gameBets.length : totalQualifyingGames ?? gameBets.length}
             sub={gameBets.some(b => b.market === "moneyline") ? "Totals · spreads · moneyline" : "Totals · spreads"}
           />
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -113,6 +119,18 @@ export function BestBetsPage(): JSX.Element {
             ))}
           </div>
         </>
+      )}
+      {locked > 0 && (
+        <section aria-label="Archived picks">
+          <h2>Archived picks ({locked})</h2>
+          <p className="lfg-page-lead">These games have started or the original quote time could not be verified.</p>
+          <div style={{ display: "grid", gap: 12 }}>
+            {lockedProps.map((bet, i) =>
+              <BestBetCard key={bet.gameId + bet.playerId + bet.stat} bet={bet} rank={i + 1} />)}
+            {lockedGames.map((bet, i) =>
+              <GameBetCard key={bet.gameId + bet.market} bet={bet} rank={i + 1} />)}
+          </div>
+        </section>
       )}
     </div>
   );
@@ -365,7 +383,10 @@ function BestBetCard({ bet, rank }: { bet: BestBet; rank: number }): JSX.Element
                 letterSpacing: 0.4,
               }}
             >
-              {bet.teamAbbr} · {bet.gameLabel}
+              {bet.teamAbbr} · {bet.gameLabel}{Number.isFinite(Date.parse(bet.gameDate)) &&
+                <> · Tip {new Date(bet.gameDate).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</>}
+              {bet.observedAt && Number.isFinite(Date.parse(bet.observedAt)) &&
+                <> · Quote {new Date(bet.observedAt).toLocaleString([], {month:"short",day:"numeric",hour:"numeric",minute:"2-digit"})}</>}
             </span>
           </div>
           <div
@@ -475,9 +496,9 @@ function BestBetCard({ bet, rank }: { bet: BestBet; rank: number }): JSX.Element
           >
             {bet.sharpAgreement && (
               <SignalChip
-                label="↗ sharp"
+                label="Line moved"
                 tone="success"
-                title="Sportsbook line moved toward our pick since first capture. Sharp money is on the same side."
+                title="The line moved toward this pick since the first quote."
               />
             )}
             {bet.expertAgree >= 1 && (
@@ -550,7 +571,7 @@ function BestBetCard({ bet, rank }: { bet: BestBet; rank: number }): JSX.Element
               fontVariantNumeric: "tabular-nums",
               lineHeight: 1,
             }}
-            title={`Composite edge score — combines edge magnitude (${edgeAbs.toFixed(1)} ${STAT_UNIT[bet.stat]}), sharp money agreement, and expert source agreement. Higher is stronger BUT picks are ranked by tier first (STRONG > MODERATE > LEAN), THEN by this score within the tier — so a STRONG with score 1.5 ranks above a MODERATE with score 1.8.`}
+            title={`Composite edge score — combines edge magnitude (${edgeAbs.toFixed(1)} ${STAT_UNIT[bet.stat]}), observed line movement, and expert source agreement. Higher is stronger BUT picks are ranked by tier first (STRONG > MODERATE > LEAN), THEN by this score within the tier — so a STRONG with score 1.5 ranks above a MODERATE with score 1.8.`}
           >
             {bet.score.toFixed(1)}
           </span>
@@ -1052,7 +1073,10 @@ function GameBetCard({ bet, rank }: { bet: BestGameBet; rank: number }): JSX.Ele
               {bet.market}
             </span>
             <span style={{ fontSize: 14, fontWeight: 700, color: "var(--text-primary)" }}>
-              {bet.gameLabel}
+              {bet.gameLabel}{Number.isFinite(Date.parse(bet.gameDate)) &&
+                <> · Tip {new Date(bet.gameDate).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</>}
+              {bet.observedAt && Number.isFinite(Date.parse(bet.observedAt)) &&
+                <> · Quote {new Date(bet.observedAt).toLocaleString([], {month:"short",day:"numeric",hour:"numeric",minute:"2-digit"})}</>}
             </span>
           </div>
           <div

@@ -24,6 +24,7 @@ const players = [
   { id: "sam", firstName: "Sam", lastName: "West", position: "C", jersey: 9, team: awayTeam },
 ];
 const pick = {
+  generatedAt:new Date(Date.now()-60000).toISOString(), observedAt:new Date(Date.now()-60000).toISOString(),
   gameId: game.id, gameLabel: "DAL @ BOS", gameDate: game.date,
   playerId: "alex", playerName: "Alex East", teamAbbr: "BOS", headshotUrl: null,
   stat: "points", side: "over", bookLine: 21, bookSource: "QA",
@@ -35,7 +36,7 @@ const projection = {
   favoredTeam: "away", favoriteName: awayTeam.name, homeWinProb: .35, favoriteWinProb: .65,
   impliedMargin: -3, impliedTotal: 221.1, marginRange: {low:1,high:5}, totalRange: {low:217,high:225}, notes: [],
 };
-const quote = {book:"QA", market:"spread", team:"BOS", line:-5, fetchedAt:game.date};
+const quote = {book:"QA", market:"spread", team:"BOS", line:-5, fetchedAt:new Date(Date.now()-300_000).toISOString()};
 const propGames = [25,21,18,21,23].map((points,i) => ({
   gameId:"p"+i, date:new Date(Date.UTC(2026,11,15-i,18)).toISOString(),
   opponent:i === 0 ? "—" : "DAL", isHome:i === 0 ? null : true, minutes:31, points,
@@ -119,7 +120,7 @@ async function checkFeatures(width, height, touch) {
     if (path === "games/upcoming") return data([game]);
     if (path === "games/calibration") return data({reconciledCount:0, rollingSampleSize:0});
     if (path === "games/qa/matchup") return gameDown ? failure() : data({
-      game, summary: "Recovered matchup fixture.", homeMismatchScore: 0.11, awayMismatchScore: 0.24,
+      game, generatedAt:projected.markets && new Date(Date.now()-60_000).toISOString(), summary: "Recovered matchup fixture.", homeMismatchScore: 0.11, awayMismatchScore: 0.24,
       homeOffenseTendencies: [], awayOffenseTendencies: [], homeDefenseTendencies: [],
       awayDefenseTendencies: [], playerProjections: [projectionPlayer], modelProjection: projected,
     });
@@ -250,6 +251,14 @@ async function checkFeatures(width, height, touch) {
   await page.getByText(/edge 6\.0 pts/).waitFor();
   await page.getByLabel("Total points line").fill("241");
   await page.getByText(/Model 221\.1 vs 241\.0 \(-19.9\)/).waitFor();
+  // Opening home -1 would pick BOS on a +3 margin. The quote captured
+  // with this forecast is -7, yielding the opposite side.
+  spreads = [{ ...quote, line: -1 }];
+  projected = { ...projected, impliedMargin:3,
+    markets: { observedAt: capturedAt, spreadBook: "Paired", homeSpread: -7 } };
+  await revisit();
+  await page.getByText(/Take DAL \+7\.0/i).first().waitFor();
+  assert.doesNotMatch(await page.locator("main").innerText(), /Take BOS/i);
   console.log("Game retries, signed spreads, exact totals, saved and live player quotes passed");
   await visit("/best-bets");
   const prop = page.locator(".lfg-bet-row").first();
@@ -364,6 +373,14 @@ async function checkFeatures(width, height, touch) {
   await activate(page.getByTitle("Swap offense and defense"));
   await text("No shared shots for sam");
   await checkLayout("compare");
+  if (width <= 1060) await activate(button("Open navigation"));
+  await activate(page.locator('#lfg-nav-links a[href="/players"]'));
+  await page.locator('a[href="/players/alex"]').waitFor();
+  await page.goBack();
+  await text("No shared shots for sam");
+  await activate(button("Reset"));
+  await page.getByRole("combobox").nth(1).waitFor();
+  assert.equal(await page.getByTitle("Swap offense and defense").count(), 0);
   assert.ok(!calls.some(c => /billing|subscription|stripe|checkout/i.test(c)));
   console.log("Guest Elo, team, player search and matchup swap passed");
   await visit("/admin");

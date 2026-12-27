@@ -1,5 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import prisma from "../../db";
+import { z } from "zod";
 
 /**
  * Pulls the NBA's public league schedule JSON and upserts Teams + completed Games.
@@ -55,39 +56,34 @@ export function isNbaFranchiseId(teamId: number): boolean {
   return NBA_TEAM_IDS.has(teamId);
 }
 
-interface RawTeam {
-  teamId: number;
-  teamName: string;
-  teamCity: string;
-  teamTricode: string;
-  // NBA's CDN sometimes returns score as a string (contract drift seen
-  // historically). Typed loosely + coerced at the upsert site via
-  // `finalScore()` rather than `typeof === "number"` rejecting strings.
-  score: number | string | null | undefined;
-}
-
-interface RawGame {
-  gameId: string;
-  gameCode: string;
-  gameStatus: number; // 1 scheduled, 2 live, 3 final
-  gameStatusText: string;
-  gameDateEst: string; // calendar date at 00:00Z — no tipoff time
-  gameDateTimeUTC?: string; // actual tipoff timestamp (ISO, e.g. 2026-04-19T23:30:00Z)
-  homeTeam: RawTeam;
-  awayTeam: RawTeam;
-}
-
-interface RawGameDate {
-  gameDate: string;
-  games: RawGame[];
-}
-
-interface ScheduleResponse {
-  leagueSchedule: {
-    seasonYear: string; // e.g. "2025-26"
-    gameDates: RawGameDate[];
-  };
-}
+// Validate the season feed before any database activity. A CDN error
+// document can be HTTP 200. It must not consume a finals refresh slot.
+// Preserve string scores, provisional teams and date-only games.
+const feedTeam = z.object({
+  teamId: z.number().int(),
+  teamName: z.string(),
+  teamCity: z.string(),
+  teamTricode: z.string(),
+  score: z.union([z.number(), z.string()]).nullish(),
+});
+const feedGame = z.object({
+  gameId: z.string().trim().min(1),
+  gameStatus: z.union([z.number().int(), z.string().regex(/^\d+$/)]),
+  gameDateEst: z.string(),
+  gameDateTimeUTC: z.string().nullish(),
+  homeTeam: feedTeam,
+  awayTeam: feedTeam,
+}).refine(g => Number.isFinite(Date.parse(g.gameDateTimeUTC ?? "")) ||
+  Number.isFinite(Date.parse(g.gameDateEst)));
+const scheduleResponse = z.object({
+  leagueSchedule: z.object({
+    seasonYear: z.string().trim().min(1),
+    gameDates: z.array(z.object({ games: z.array(feedGame) }))
+      .refine(dates => dates.some(d => d.games.length > 0)),
+  }),
+});
+type RawGame = z.infer<typeof feedGame>;
+type RawTeam = z.infer<typeof feedTeam>;
 
 export interface NbaIngestOptions {
   /** Only ingest games on or after this date (inclusive). Defaults to no lower bound. */
@@ -154,9 +150,9 @@ export async function ingestNbaSchedule(
   if (!res.ok) {
     throw new Error(`NBA schedule fetch failed: ${res.status} ${res.statusText}`);
   }
-  const json = (await res.json()) as ScheduleResponse;
-  const seasonYear = json.leagueSchedule?.seasonYear ?? "unknown";
-  const dates = json.leagueSchedule?.gameDates ?? [];
+  const parsed = scheduleResponse.safeParse(await res.json());
+  if (!parsed.success) throw new Error("Invalid NBA schedule at " + parsed.error.issues[0].path.join("."));
+  const { seasonYear, gameDates: dates } = parsed.data.leagueSchedule;
 
   const sinceMs = opts.since?.getTime() ?? -Infinity;
   const untilMs = opts.until?.getTime() ?? Infinity;

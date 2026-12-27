@@ -819,6 +819,9 @@ export function fetchUpcomingGames(limit = 20) {
 // one independent confirmation (sharp money OR ≥1 editorial expert
 // source) agrees. Picks where signals fade the model are excluded.
 export interface BestBet {
+  observedAt?: string;
+  generatedAt?: string;
+  isPregame?: boolean;
   gameId: string;
   gameLabel: string; // e.g. "BOS @ PHI"
   gameDate: string; // ISO
@@ -849,6 +852,9 @@ export interface BestBet {
 // Game-level best bets (totals / spreads / moneyline). Surfaced
 // alongside player props in the same Best Bets view.
 export interface BestGameBet {
+  observedAt?: string;
+  generatedAt?: string;
+  isPregame?: boolean;
   gameId: string;
   gameLabel: string;
   gameDate: string;
@@ -868,6 +874,7 @@ export function fetchBestBets() {
     totalQualifying: number;
     gameBets: BestGameBet[];
     totalQualifyingGames: number;
+    _source?: string;
   }>(`/games/best-bets`);
 }
 
@@ -1015,6 +1022,7 @@ export interface PlayerScoringProjection {
 }
 
 export interface ModelProjectionSummary {
+  markets?: { observedAt: string; homeSpread?: number; spreadBook?: string; total?: number; totalBook?: string };
   favoredTeam: "home" | "away";
   favoriteName: string;
   homeWinProb: number;
@@ -1028,6 +1036,7 @@ export interface ModelProjectionSummary {
 
 export interface MatchupFullResponse {
   data: {
+    generatedAt?: string;
     summary: string;
     homeMismatchScore: number;
     awayMismatchScore: number;
@@ -1099,6 +1108,8 @@ export function fetchGameLines(id: string, refresh = false) {
 
 // --- Calibration ---
 export interface CalibrationSummary {
+  adaptiveMode?: "diagnostic-only";
+  projectionVersion?: string;
   reconciledCount: number;
   rollingSampleSize?: number;
   rollingTotalMae: number;

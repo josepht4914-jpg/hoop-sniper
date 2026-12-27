@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useViewState } from "./NavigationHistory";
 import { Link } from "react-router-dom";
 import { filterNbaPlayers, NbaPlayer, NbaStats, useNbaFeed } from "../hooks/useNbaFeed";
 import { FeedFailure } from "./FeedFailure";
@@ -42,7 +42,7 @@ function ComparePicker({ label, players, selected, setSelected, exclude, defende
   label: string; players: NbaPlayer[]; selected?: NbaPlayer; setSelected: (p?: NbaPlayer) => void;
   exclude?: string; defenders?: DefenderRow[];
 }) {
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useViewState("comparisonSearch:" + label, "");
   const tracked = new Map(defenders?.map(item => [item.id, item]));
   const matches = filterNbaPlayers(players, query).filter(p => p.id !== exclude);
   if (tracked.size) matches.sort((a, b) =>
@@ -87,9 +87,15 @@ function ComparePicker({ label, players, selected, setSelected, exclude, defende
 
 export function NbaComparison({ onInteract }: { onInteract: () => void }) {
   const feed = useNbaFeed("directory");
-  const [first, setFirst] = useState<NbaPlayer>();
-  const [second, setSecond] = useState<NbaPlayer>();
-  const [previous, setPrevious] = useState(false);
+  // Resolve restored ESPN IDs against the current directory. Never carry
+  // stale player records or send these IDs to the primary matchup API.
+  const [scorerId, setScorerId] = useViewState("nbaScorer", "");
+  const [defenderId, setDefenderId] = useViewState("nbaDefender", "");
+  const [previous, setPrevious] = useViewState("previousSeason", false);
+  const first = feed.value?.data.players.find(p => p.id === scorerId);
+  const second = feed.value?.data.players.find(p => p.id === defenderId);
+  const setFirst = (player?: NbaPlayer) => setScorerId(player?.id ?? "");
+  const setSecond = (player?: NbaPlayer) => setDefenderId(player?.id ?? "");
   const tracking = useTracking(first?.id, previous);
   return (
     <section className="nba" onInputCapture={onInteract} onClickCapture={onInteract}>

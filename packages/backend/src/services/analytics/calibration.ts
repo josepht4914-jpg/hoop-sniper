@@ -1,26 +1,14 @@
-// Self-calibration — turns past prediction errors into bias corrections that
-// future predictions apply automatically.
-//
-// Workflow per game:
-//   1) analyzeMatchup() runs and produces raw projection numbers (total, home
-//      margin, home win-prob).
-//   2) Before returning, we snapshot those raw values into MatchupPrediction
-//      with the *current* correction profile applied — both raw and corrected
-//      values are saved so we can audit.
-//   3) After the game finishes (cron), reconcilePredictions() pairs each
-//      prediction with the actual final score and stamps actualTotal,
-//      actualHomeMargin, etc.
-//   4) On the next analyze run, getCurrentCorrections() recomputes the
-//      bias offsets from all RECONCILED predictions (i.e. games that have
-//      already played out).
-//
-// Only pre-tip snapshots with a known capture policy can be graded.
-// Previous versions allowed updates through the end of the game and
-// did not timestamp refreshes. Keep them for audit, outside this sample.
+// Forecasts keep both their raw inputs and their published total and margin.
+// The historical residual fits below are diagnostic only. Each marginal
+// slope can explain the same error, and Brier score alone does not establish
+// a direction of miscalibration. Neither can authorize a live adjustment.
+// Keep the capture policy and model in the cohort key so a model change
+// cannot borrow the previous version's validation record.
 
-import type { PrismaClient } from "@prisma/client";
+import { PLAYER_PROJECTION_VERSION } from "./projectionVersion";
+import type { PrismaClient, Prisma } from "@prisma/client";
 
-const SNAPSHOT_VERSION = "v7-pregame:";
+const SNAPSHOT_VERSION = `v7-pregame:${PLAYER_PROJECTION_VERSION}:`;
 
 export interface Corrections {
   // Global offset — average residual across all reconciled games.
@@ -429,11 +417,8 @@ export async function getCurrentCorrections(
   const marginScale = Math.max(MIN_MARGIN_SCALE, Math.min(MAX_MARGIN_SCALE, gatedSlope));
   const marginMae = marginAbsErr / valid.length;
 
-  // Win-prob calibration via Brier score. If we're underconfident or
-  // overconfident, blend toward 0.5 by some weight. We compute a simple
-  // "miscalibration score" = mean Brier score relative to baseline 0.25
-  // (max for a coin flip). High Brier → over-eager probabilities → blend
-  // toward 0.5 more heavily.
+  // Brier is an error metric, not a test of overconfidence. For example,
+  // a perfectly calibrated group of 60% favorites has expected loss 0.24.
   let brierSum = 0;
   for (const r of valid) {
     const o = r.actualHomeWon ? 1 : 0;
@@ -441,14 +426,7 @@ export async function getCurrentCorrections(
     brierSum += (p - o) ** 2;
   }
   const brier = brierSum / valid.length;
-  // Reduced max blend (0.2 instead of 0.4) so calibration doesn't
-  // squeeze elite-team predictions toward coin-flip. With max 0.2:
-  // raw 80% → calibrated 74% in worst case (acceptable). With the old
-  // 0.4: raw 80% → calibrated 68% — too much compression.
-  // Threshold also tightened: only kicks in when brier > 0.22, which
-  // already indicates real miscalibration.
-  const winProbBlend =
-    brier <= 0.23 ? 0 : brier >= 0.31 ? 0.1 : ((brier - 0.23) / 0.08) * 0.1;
+  const winProbBlend = 0;
 
   // Context-aware coefficients. Each fits a residual-vs-feature
   // slope (or per-bucket effect) on the subset of reconciled rows
@@ -837,16 +815,8 @@ export interface RawPrediction {
   homeWinProb: number;
 }
 
-// Context features for the bias-correction model. Same fields we
-// persist on MatchupPrediction at write time, plus we use them at
-// read time to apply the right context-specific correction.
-//
-// The model fits an independent slope coefficient per (output, feature)
-// — so each of total / margin / winProb learns its own response to
-// pace, star availability, off-rating quality, etc. This is what
-// replaces the old single-scalar correction: a richer feature vector
-// means the calibrator understands the situation rather than applying
-// the same number to every game.
+// Store the inputs at forecast time so diagnostic fits can evaluate
+// context without reconstructing pregame features from later data.
 export interface PredictionContext {
   paceVsLeague: number | null;
   homeBackToBack: boolean | null;
@@ -895,6 +865,22 @@ export interface CalibratedPrediction extends RawPrediction {
   winProbBlendApplied?: number;
 }
 
+// Live predictions start at the fixed model. They can still receive the
+// explicit schedule, series and market adjustments in the analyzer.
+// This entry point deliberately accepts no fitted coefficients.
+export function fixedGamePrediction(raw: RawPrediction): CalibratedPrediction {
+  return {
+    ...raw,
+    calibratedTotal: raw.total,
+    calibratedHomeMargin: raw.homeMargin,
+    calibratedHomeWinProb: raw.homeWinProb,
+    correctionVersion: `${SNAPSHOT_VERSION}fixed`,
+    totalAdjustmentApplied: 0,
+    winProbBlendApplied: 0,
+  };
+}
+
+// Offline replay of a candidate fit. Never use it to publish a forecast.
 export function applyCorrections(
   raw: RawPrediction,
   c: Corrections,
@@ -910,10 +896,8 @@ export function applyCorrections(
   //                starOutSlope * starOutImpact +
   //                restDiffSlope * restDiff
   //
-  // Each slope is fit independently from reconciled past games. The
-  // model "understands the situation" because each contextual feature
-  // contributes its own learned shift — no single rigid scalar
-  // applied to every game.
+  // The marginal fits can explain overlapping errors. This replay
+  // preserves the candidate calculation for offline comparison only.
   let totalAdjustment = c.totalOffset;
   let marginAdjust = 0;
   let blend = c.winProbBlend;
@@ -1034,7 +1018,7 @@ export interface CapturedLine {
 // separately timestamped. A delayed reconciliation must never allow
 // post-tip information to overwrite a forecast.
 export async function recordPrediction(
-  prisma: PrismaClient,
+  prisma: Prisma.TransactionClient,
   gameId: string,
   prediction: CalibratedPrediction,
   capturedLine?: CapturedLine | null,
@@ -1172,9 +1156,10 @@ export async function reconcilePredictions(prisma: PrismaClient): Promise<Reconc
   return { reconciled, pending: stillPending, skipped };
 }
 
-// Public summary for the UI. Returns rolling accuracy over the last N games
-// and the current correction profile in human-readable form.
+// Rolling raw accuracy and unapplied diagnostic estimates for the current model.
 export interface CalibrationSummary {
+  adaptiveMode: "diagnostic-only";
+  projectionVersion: string;
   reconciledCount: number;
   rollingSampleSize: number;
   rollingTotalMae: number;
@@ -1184,11 +1169,7 @@ export interface CalibrationSummary {
   totalOffsetActive: number;
   marginScaleActive: number;
   winProbBlendActive: number;
-  // Per-feature context coefficients — surfaced so the UI can show
-  // "the live correction varies by game (pace −0.47 pts per pace
-  // point, off-rating −0.50 pts per rating point, star-out 0 pts
-  // per ELO drained, rest-diff 0 pts per day)" instead of a single
-  // misleading scalar.
+  // Independent residual estimates for review, never applied to picks.
   contextSlopes: {
     paceTotal: number;
     paceMargin: number;
@@ -1253,7 +1234,7 @@ export async function getCalibrationSummary(
     if (modelPickedHome === r.actualHomeWon) correctPicks++;
   }
   const n = valid.length || 1;
-  // The rolling window and total lifetime count describe different samples.
+  // Both counts are version-specific. Only the rolling sample is capped at 20.
   const snapshotCount = await prisma.matchupPrediction.count({
     where: {
       reconciledAt: { not: null },
@@ -1261,15 +1242,17 @@ export async function getCalibrationSummary(
     },
   });
   return {
+    adaptiveMode: "diagnostic-only",
+    projectionVersion: PLAYER_PROJECTION_VERSION,
     reconciledCount: snapshotCount,
     rollingSampleSize: valid.length,
     rollingTotalMae: totalAbsErr / n,
     rollingMarginMae: marginAbsErr / n,
     rollingBrier: brierSum / n,
     rollingWinPct: valid.length ? correctPicks / valid.length : 0,
-    totalOffsetActive: corrections.totalOffset,
-    marginScaleActive: corrections.marginScale,
-    winProbBlendActive: corrections.winProbBlend,
+    totalOffsetActive: NEUTRAL_CORRECTIONS.totalOffset,
+    marginScaleActive: NEUTRAL_CORRECTIONS.marginScale,
+    winProbBlendActive: NEUTRAL_CORRECTIONS.winProbBlend,
     contextSlopes: {
       paceTotal: corrections.paceTotalSlope,
       paceMargin: corrections.paceMarginSlope,

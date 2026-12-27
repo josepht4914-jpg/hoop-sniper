@@ -268,6 +268,7 @@ describe("forward-only review archive", () => {
           headshotUrl: null,
           stat: "points",
           bookLine: 20.5,
+          observedAt: captured,
           modelLow: 13,
           modelHigh: 34,
           modelMid: 25,
@@ -401,6 +402,7 @@ describe("forward-only review archive", () => {
       ...fixture,
       rows: [
         { model: "Best Bets v34", market: "margin", predicted: -8, line: 2, captured },
+        { model: "Best Bets v35", market: "margin", predicted: -8, line: 2, book: "Book", captured, generated: captured },
         { model: "Best Bets legacy", market: "total", predicted: 214, line: 211, captured, generated: captured },
       ],
     }));
@@ -409,7 +411,7 @@ describe("forward-only review archive", () => {
     now = tip + 4 * hour;
     await worker.tick(feed(now, score), []);
     expect(detail(worker).rows.filter(r => r.model.startsWith("Best Bets")).map(r => r.result))
-      .toEqual(["Won", "Won"]);
+      .toEqual(["Won", "Won", "Won"]);
     expect(overview(worker).checks.map(c => c.model)).toEqual(["Season Elo v1", "Season Elo v1"]);
   });
 
@@ -612,4 +614,46 @@ test("only sufficiently populated comparison groups appear and each fixture gets
   }
   expect(overview(review).patterns[0]).toMatchObject({ market: "winner", games: 10 });
   expect(overview(review).patterns[0].bias).toBeCloseTo(-0.53);
+});
+
+test.each([false, true])("retire an omitted player only on a complete roster refresh, same issue time %s", async sameIssue => {
+  let now = tip - 2 * hour;
+  const worker = new ModelReview({ now: () => now, box: async () => box() });
+  const first = { ...slate(captured, 20), checkedAt: iso(now) };
+  await worker.tick(feed(now), [first]);
+  now += 1000;
+  const next = { ...slate(sameIssue ? captured : iso(now), 20), checkedAt: iso(now) };
+  const active = () => detail(worker).rows.filter(r => !r.previous && r.playerId === "88");
+  await worker.tick(feed(now), [{ ...next, players: next.players.slice(1) }]);
+  expect(active()).toHaveLength(5);
+  next.players[0] = { ...next.players[0], id: "777", name: "Replacement" };
+  await worker.tick(feed(now), [next, first]);
+  expect(active()).toHaveLength(0);
+  expect(detail(worker).rows.filter(r => r.playerId === "88")).toHaveLength(5);
+  now = tip + 4 * hour;
+  await worker.tick(feed(now, score), []);
+  expect(overview(worker).checks.some(c => c.market === "points")).toBe(false);
+});
+
+test("a full matchup replaces the roster, partial or delayed repricing cannot retire or revive players", async () => {
+  let now = tip - 2 * hour;
+  const worker = new ModelReview({ now: () => now, box: async () => box() });
+  await worker.tick(feed(now), []);
+  const projection = { projectionVersion: "v36", impliedMargin: 2, impliedTotal: 222, homeWinProb: .6 };
+  const player = (name: string, team: string) => ({
+    name, team, projectionVersion: "v36", projections: [{ stat: "points", mid: 20 }],
+  });
+  const guard = player("Visiting guard", "away");
+  const home = player("Home player", "home");
+  const send = (items: typeof guard[], issue: string, full = true) =>
+    worker.matchup("CHI", "DET", fixture.tip, full ? projection : undefined, items, issue);
+  send([guard, home], captured);
+  const active = () => detail(worker).rows.filter(r => r.name === guard.name && !r.previous);
+  now += 1000;
+  send([home], captured, false);
+  expect(active()).toHaveLength(1);
+  send([home, player("New player", "away")], iso(now));
+  send([guard], captured, false);
+  expect(active()).toHaveLength(0);
+  expect(detail(worker).rows.filter(r => r.name === guard.name)).toHaveLength(1);
 });

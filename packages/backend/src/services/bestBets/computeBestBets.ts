@@ -11,7 +11,8 @@
 // dedupe so a single star doesn't crowd out the slate.
 
 import type { PrismaClient } from "@prisma/client";
-import { marketPair, savedVersion } from "../analytics/marketPair";
+import { identifiedBook, marketPair, savedVersion, verifiedPropQuote } from "../analytics/marketPair";
+import type { StatProjection } from "../analytics/matchupAnalyzer";
 import { SOURCE_TIER, type SourceTier } from "../consensus/expertConsensus";
 import { getSourceWeights } from "../consensus/expertSourceAccuracy";
 import { filterClosedPlayoffSeries } from "../playoffSeries";
@@ -85,6 +86,28 @@ const STRONG_EDGE: Record<string, number> = {
 // Spread: ≥2.5 pts.
 const TOTAL_EDGE = 3;
 const SPREAD_EDGE = 2.5;
+
+// This is a ranking guard, not a probability estimate. Current projections
+// report how much variability widened each side of the range. Use 1.5 stat
+// units as a conservative screen, without subtracting it from the midpoint.
+function hasStrongTierRisk(prop: Record<string, unknown>) {
+  const risk = prop.risk as StatProjection["risk"];
+  const screen = 1.5 - 1e-9; // Decimal range calculations can round 1.5 down by one ulp.
+  if (risk?.injuryReturn || (risk?.blowoutReduction ?? 0) >= screen ||
+      (risk?.variabilityWidening ?? 0) >= screen) return true;
+  if (risk || !Array.isArray(prop.factors)) return false;
+  // Older forecasts only preserved display labels, including prefixed PRA
+  // factors and the component breakdown inside a combined minutes cap.
+  return prop.factors.some(f => {
+    if (typeof f?.label !== "string") return false;
+    const label = f.label.replace(/^(?:Points|Rebounds|Assists)\s*·\s*/, "");
+    const minutes = label.startsWith("Minutes cap") && typeof f.detail === "string";
+    if (label.startsWith("Returning from injury") || (minutes && f.detail.includes("Return ramp"))) return true;
+    return typeof f.delta === "number" && Math.abs(f.delta) >= screen &&
+      (label === "Blowout risk" || label === "Blowout risk (favored)" ||
+       label === "Inconsistency penalty" || (minutes && f.detail.includes("Blowout truncation")));
+  });
+}
 
 // US/Central day window — used to scope best-bets to TONIGHT's
 // calendar games per the user's local timezone. Returns
@@ -305,16 +328,8 @@ export async function computeBestBets(prisma: PrismaClient, now = new Date()): P
         const stat = typeof sp.stat === "string" ? sp.stat : null;
         if (!stat || !STRONG_EDGE[stat]) continue;
         const mid = typeof sp.mid === "number" ? sp.mid : null;
-        const bl = sp.bookLine as
-          | { value?: unknown; book?: unknown; capturedAt?: string }
-          | null
-          | undefined;
-        if (!bl || typeof bl.value !== "number" || !(bl.value > 0) || !Number.isFinite(bl.value) ||
-            mid == null || !Number.isFinite(mid)) continue;
-        if (bl.capturedAt != null) {
-          const capturedAt = Date.parse(bl.capturedAt);
-          if (!Number.isFinite(capturedAt) || capturedAt >= +game.date || capturedAt > +now) continue;
-        }
+        const bl = verifiedPropQuote(sp.bookLine, +now, +game.date);
+        if (!bl || mid == null || !Number.isFinite(mid)) continue;
         const lineValue = bl.value;
         const edgeRaw = mid - lineValue;
         const absEdge = Math.abs(edgeRaw);
@@ -364,29 +379,7 @@ export async function computeBestBets(prisma: PrismaClient, now = new Date()): P
         // QUALITY GATES — applied only to the STRONG tier classification.
         // A pick that fails these still qualifies as moderate/lean if
         // its edge ratio supports it, but won't be promoted to strong.
-        // Inspect the projection's factor list for known noise sources
-        // that historically correlate with prop misses.
-        const factorsArr = Array.isArray(sp.factors)
-          ? (sp.factors as Array<{ label?: string; delta?: number }>)
-          : [];
-        const hasInjuryReturn = factorsArr.some(
-          (f) => typeof f.label === "string" && f.label.startsWith("Returning from injury"),
-        );
-        const blowoutSeverity = factorsArr.find((f) => f.label === "Blowout risk")?.delta;
-        const severeBlowout =
-          typeof blowoutSeverity === "number" && Math.abs(blowoutSeverity) >= 1.5;
-        // CV — high variance players blow up tight margins. The
-        // projection JSON exposes recent CV per stat at the player
-        // level (not on each prop), so we approximate from inconsistency
-        // penalty firing: if Inconsistency penalty fires substantially,
-        // the player's been spiky → drop from strong.
-        const inconsistencyPenalty = factorsArr.find(
-          (f) => f.label === "Inconsistency penalty",
-        )?.delta;
-        const highVariance =
-          typeof inconsistencyPenalty === "number" &&
-          Math.abs(inconsistencyPenalty) >= 1.5;
-        const qualityPass = !hasInjuryReturn && !severeBlowout && !highVariance;
+        const qualityPass = !hasStrongTierRisk(sp);
 
         const confirmationCount =
           (sharpFor ? 1 : 0) + (expertConfirms || crossConfirms ? 1 : 0);
@@ -428,7 +421,7 @@ export async function computeBestBets(prisma: PrismaClient, now = new Date()): P
         if (modelOnlyEligible && !sharpFor && !expertConfirms && !crossConfirms) {
           rationaleParts.push("⚠ unverified — model-only (no expert coverage for this game)");
         }
-        if (sharpFor) rationaleParts.push("sharp money agrees");
+        if (sharpFor) rationaleParts.push("line moved with the pick");
         if (expertConfirms) {
           rationaleParts.push(`${expertAgree} source${expertAgree > 1 ? "s" : ""} on ${stat}`);
         } else if (crossHighSame > 0) {
@@ -467,7 +460,7 @@ export async function computeBestBets(prisma: PrismaClient, now = new Date()): P
           stat,
           side,
           bookLine: lineValue,
-          bookSource: typeof bl.book === "string" ? bl.book : "unknown",
+          bookSource: bl.book,
           modelMid: mid,
           modelLow: typeof sp.low === "number" ? (sp.low as number) : mid,
           modelHigh: typeof sp.high === "number" ? (sp.high as number) : mid,
@@ -524,7 +517,7 @@ export async function computeBestBets(prisma: PrismaClient, now = new Date()): P
     const pair = marketPair(mp, game.matchupAnalyses[0], game.date, now);
     if (!pair) continue;
     const label = `${game.awayTeam.abbreviation} @ ${game.homeTeam.abbreviation}`;
-    if (pair.total != null && pair.total > 0) {
+    if (pair.total != null && pair.total > 0 && identifiedBook(pair.totalBook)) {
       const edge = pair.projectedTotal - pair.total;
       if (Number.isFinite(edge) && Math.abs(edge) >= TOTAL_EDGE) {
         const side: "over" | "under" = edge > 0 ? "over" : "under";
@@ -537,7 +530,7 @@ export async function computeBestBets(prisma: PrismaClient, now = new Date()): P
           projectionVersion: pair.projectionVersion,
           side,
           bookLine: pair.total,
-          bookSource: pair.totalBook ?? "book",
+          bookSource: pair.totalBook,
           observedAt: pair.observedAt,
           modelValue: pair.projectedTotal,
           edge,
@@ -546,7 +539,7 @@ export async function computeBestBets(prisma: PrismaClient, now = new Date()): P
         });
       }
     }
-    if (pair.homeSpread != null && pair.spreadBook) {
+    if (pair.homeSpread != null && identifiedBook(pair.spreadBook)) {
       const modelHomeMargin = pair.margin;
       const bookHomeMargin = -pair.homeSpread;
       const edge = modelHomeMargin - bookHomeMargin;
@@ -573,10 +566,18 @@ export async function computeBestBets(prisma: PrismaClient, now = new Date()): P
   }
   gameBets.sort((a, b) => b.score - a.score);
 
+  // Rank today's upcoming picks separately so an early tip does not
+  // consume a slot that belongs to a still-open game.
+  function ranked<T extends {gameDate: string}>(rows: T[], limit: number) {
+    return [
+      ...rows.filter(row => Date.parse(row.gameDate) > +now).slice(0, limit),
+      ...rows.filter(row => Date.parse(row.gameDate) <= +now).slice(0, limit),
+    ];
+  }
   return {
-    data: bets.slice(0, 25),
+    data: ranked(bets, 25),
     totalQualifying: bets.length,
-    gameBets: gameBets.slice(0, 10),
+    gameBets: ranked(gameBets, 10),
     totalQualifyingGames: gameBets.length,
   };
 }

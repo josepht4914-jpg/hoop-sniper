@@ -1401,7 +1401,7 @@ export function ModelAccuracyPanel({ injectedCal }: { injectedCal?: CalibrationS
           flexWrap: "wrap",
         }}
       >
-        <span style={{ fontWeight: 700, color: "var(--text-primary)" }}>Self-calibration:</span>
+        <span style={{ fontWeight: 700, color: "var(--text-primary)" }}>Forecast review</span>
         <span>
           Collecting pregame forecasts. No scored forecasts yet.
         </span>
@@ -1476,7 +1476,13 @@ export function ModelAccuracyPanel({ injectedCal }: { injectedCal?: CalibrationS
           sub="Probability error"
         />
       </div>
-      {isCalibrationActive && (
+      {cal.adaptiveMode === "diagnostic-only" && (
+        <p className="nba-source">
+          Matchup model {cal.projectionVersion} tracks past errors for review.
+          These estimates do not adjust live forecasts.
+        </p>
+      )}
+      {cal.adaptiveMode !== "diagnostic-only" && isCalibrationActive && (
         <div
           style={{
             marginTop: 10,
@@ -2408,7 +2414,8 @@ function SportsbookCompare({
   ), [structuredProjections]);
   const tip = Date.parse(data.game?.date ?? "");
   const now = useMinuteClock();
-  const tipped = data.game?.isFinal || now.getTime() >= tip;
+  const asOf = Math.max(+now, Date.now());
+  const tipped = data.game?.isFinal || asOf >= tip;
   const homeAbbr = data.game?.homeTeam.abbreviation ?? "HOME";
   const awayAbbr = data.game?.awayTeam.abbreviation ?? "AWAY";
   // Manual fallback inputs (only used for spread/total when the live source
@@ -2431,11 +2438,26 @@ function SportsbookCompare({
 
   const modelMargin = headerStats?.homeMargin ?? null;
   const modelTotal = headerStats?.total ?? null;
-  const liveTotalLines = (lines?.total ?? []).filter(l =>
-    !l.isAlternate && l.line != null && Number.isFinite(l.line) && l.line > 0,
-  );
-  const totalBestValue = modelTotal != null ? pickBestValueClient(modelTotal, liveTotalLines) : null;
-  const spreadLines = homeMarginLines(lines?.spread ?? [], homeAbbr, awayAbbr);
+  // Prefer the price captured with this forecast. An opening quote can
+  // imply the opposite side after a model refresh. Never pair it at tip.
+  const saved = data.modelProjection?.markets;
+  const generated = Date.parse(data.generatedAt ?? "");
+  const paired = saved && Date.parse(saved.observedAt) <= generated &&
+    generated < tip && generated <= asOf ? saved : undefined;
+  const identified = (book?: string) => typeof book === "string" &&
+    !!book.trim() && book.trim() !== "book" && !/^(unknown|implied)$/i.test(book.trim());
+  const beforeTip = (l: BookLine) => !tipped && identified(l.book) && Date.parse(l.fetchedAt) < tip &&
+    Date.parse(l.fetchedAt) <= asOf && (!Number.isFinite(generated) || Date.parse(l.fetchedAt) >= generated);
+  const pairedTotal = paired && identified(paired.totalBook) && Number.isFinite(paired.total) && paired.total! > 0;
+  const pairedSpread = paired && identified(paired.spreadBook) && Number.isFinite(paired.homeSpread);
+  const totals: BookLine[] = pairedTotal ? [{
+    market: "total", book: paired.totalBook!, line: paired.total, fetchedAt: paired.observedAt,
+  }] : (lines?.total ?? []).filter(l => beforeTip(l) && !l.isAlternate &&
+    l.line != null && Number.isFinite(l.line) && l.line > 0);
+  const totalBestValue = modelTotal != null ? pickBestValueClient(modelTotal, totals) : null;
+  const spreadLines = homeMarginLines(pairedSpread ? [{
+    market: "spread", book: paired.spreadBook!, team: homeAbbr, line: paired.homeSpread, fetchedAt: paired.observedAt,
+  }] : (lines?.spread ?? []).filter(beforeTip), homeAbbr, awayAbbr);
   const spreadBestValue = modelMargin != null ? pickBestValueClient(modelMargin, spreadLines) : null;
 
   // Group the payload's prop lines by canonicalized player name once per
@@ -2500,7 +2522,7 @@ function SportsbookCompare({
         // same axis as standard lines would mis-rank "best value".
         const standardLines = tipped ? [] : liveLines.filter(l =>
           !l.isAlternate && l.line != null && Number.isFinite(l.line) && l.line > 0 &&
-          Date.parse(l.fetchedAt) < tip,
+          identified(l.book) && Date.parse(l.fetchedAt) <= asOf && Date.parse(l.fetchedAt) < tip,
         );
         const projsByStat = new Map<StatKind, StatCandidate["proj"]>();
         // Always seed points from the top-level projection (works even
@@ -2545,7 +2567,7 @@ function SportsbookCompare({
           let sLines = standardLines.filter((l) => l.market === market);
           const saved = sProj.bookLine;
           const usable = saved && saved.isPregame === true &&
-            typeof saved.book === "string" && saved.book.trim() && saved.value > 0 &&
+            identified(saved.book) && Date.parse(saved.capturedAt) <= asOf && saved.value > 0 &&
             Number.isFinite(saved.value) && Date.parse(saved.capturedAt) < tip ? saved : null;
           if (sLines.length === 0 && usable) {
             sLines = [{book:usable.book, market, line:usable.value,
@@ -2639,10 +2661,11 @@ function SportsbookCompare({
         }}
       >
         <div style={{ fontSize: 12, color: "var(--text-muted)", lineHeight: 1.5, flex: 1, minWidth: 220 }}>
-          Player props auto-fetched from Underdog Fantasy (primary) with
-          PrizePicks as fallback. Spread / total / h2h via The Odds API
-          (DraftKings, FanDuel, BetMGM). The book with the best edge vs the
-          model is highlighted.
+          {tipped && <strong>Closed · Pregame comparison only. </strong>}
+          {paired && (pairedTotal || pairedSpread) &&
+            <>Forecast lines saved {new Date(paired.observedAt).toLocaleString()}. </>}
+          This page compares the size of each gap with the posted line.
+          <Link to="/best-bets"> Best Bets</Link> also checks risk and supporting signals.
         </div>
       </div>
       {Boolean(lines?.errors?.length) && (
@@ -2661,6 +2684,7 @@ function SportsbookCompare({
         {/* Spread card */}
         <div style={{ background: "var(--surface-2)", border: "1px solid var(--border-subtle)", borderRadius: 10, padding: "14px 16px" }}>
           <div style={labelStyle}>Spread</div>
+          {spreadBestValue && <small>{new Date(spreadBestValue.best.fetchedAt).toLocaleString()}</small>}
 
           {spreadBestValue ? (
             (() => {
@@ -2728,6 +2752,7 @@ function SportsbookCompare({
         {/* Total card */}
         <div style={{ background: "var(--surface-2)", border: "1px solid var(--border-subtle)", borderRadius: 10, padding: "14px 16px" }}>
           <div style={labelStyle}>Total (Over/Under)</div>
+          {totalBestValue && <small>{new Date(totalBestValue.best.fetchedAt).toLocaleString()}</small>}
           {totalBestValue ? (
             (() => {
               const bestLine = (totalBestValue.best.line ?? 0).toFixed(1);
@@ -3522,22 +3547,20 @@ function ConsensusChips({
   // and only render the chip when bookCount ≥ 3 with meaningful
   // spread between the books.)
 
-  // 2. Sharp money chip. Line moved meaningfully (≥0.4) and the model
-  //    is on the same side as the move = sharp money agrees. Or moved
-  //    against us = sharp fade.
-  if (signal.sharpAgreement === true) {
+  // A line change does not identify who moved the market.
+  if (signal.sharpAgreement === true && signal.movementDelta != null) {
     chips.push({
-      label: `↗ sharp ${signal.movementDelta != null && signal.movementDelta >= 0 ? "+" : ""}${signal.movementDelta?.toFixed(1)}`,
+      label: `Moved ${signal.movementDelta != null && signal.movementDelta >= 0 ? "+" : ""}${signal.movementDelta?.toFixed(1)}`,
       color: "var(--success)",
       bg: "var(--success-soft)",
-      title: `Line moved ${signal.movementDelta?.toFixed(1)} since first capture, in our direction. Sharp money is on the same side.`,
+      title: `Line moved ${signal.movementDelta?.toFixed(1)} toward this pick since first capture.`,
     });
-  } else if (signal.sharpAgreement === false) {
+  } else if (signal.sharpAgreement === false && signal.movementDelta != null) {
     chips.push({
-      label: `↘ fade ${signal.movementDelta != null && signal.movementDelta >= 0 ? "+" : ""}${signal.movementDelta?.toFixed(1)}`,
+      label: `Moved ${signal.movementDelta != null && signal.movementDelta >= 0 ? "+" : ""}${signal.movementDelta?.toFixed(1)}`,
       color: "var(--danger)",
       bg: "var(--danger-soft)",
-      title: `Line moved ${signal.movementDelta?.toFixed(1)} since first capture, AGAINST our pick. Sharp money is on the other side.`,
+      title: `Line moved ${signal.movementDelta?.toFixed(1)} against this pick since first capture.`,
     });
   }
 

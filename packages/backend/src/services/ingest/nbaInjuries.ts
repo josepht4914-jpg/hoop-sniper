@@ -55,6 +55,17 @@ const injuryFeed = z.object({
   })).min(1),
 });
 
+type Injury = z.infer<typeof injuryFeed>["injuries"][number]["injuries"][number];
+function injuryNote(injury: Injury) {
+  const date = injury.details?.returnDate?.trim();
+  const parts = [
+    injury.type?.description, injury.details?.detail,
+    date && "return " + (date.match(/^\d{4}-\d{2}-\d{2}/)?.[0] ?? date),
+    injury.shortComment,
+  ];
+  return parts.filter(Boolean).join(" · ") || null;
+}
+
 export interface InjuryIngestResult {
   teamsSeen: number;
   injuriesFetched: number;
@@ -92,6 +103,11 @@ export async function ingestNbaInjuries(
   if (!parsed.success || !parsed.data.injuries.some(group => group.injuries.length)) {
     throw new Error("Malformed or empty ESPN injury feed");
   }
+  // reportedAt is the time we observed this status, just as it is for a
+  // repeat observation or a clearance. ESPN's date may be the original
+  // injury date, even when the status has just changed. Record the clock
+  // before waiting on the roster so slower database reads cannot reorder it.
+  const now = new Date();
   const groups = parsed.data.injuries;
   if (opts.shouldPersist) {
     const statuses = new Map<string, string>();
@@ -101,7 +117,13 @@ export async function ingestNbaInjuries(
       const entries = group.injuries.map(i => {
         if (i.athlete.team && injuryTeamKey(i.athlete.team.displayName) !== team)
           throw new Error("Mismatched ESPN injury team");
-        return [canonicalizeName(i.athlete.displayName), i.status];
+        // A changed return day can change the projected rotation without
+        // changing the status. Ignore time-of-day and editorial rewrites.
+        // Read the same return date the analyzer extracts from the note.
+        const returnDay = injuryNote(i)?.match(/return\s+(\d{4}-\d{2}-\d{2})/i)?.[1];
+        const entry = [canonicalizeName(i.athlete.displayName), i.status];
+        if (returnDay) entry.push(returnDay);
+        return entry;
       });
       statuses.set(team, JSON.stringify(entries.sort()));
     }
@@ -136,14 +158,12 @@ export async function ingestNbaInjuries(
   // the feed's state hasn't changed. Without this, polling every 3 minutes
   // piles up hundreds of identical "Embiid out" rows per day.
   const matchedPlayerIds = new Set<string>();
-  const now = new Date();
 
   // First pass: collect matched playerIds so we can batch-load their latest reports.
   const matchedInjuries: Array<{
     playerId: string;
     status: string;
     note: string | null;
-    reportedAt: Date;
   }> = [];
   let injuriesFetched = 0;
   let playersMatched = 0;
@@ -170,15 +190,7 @@ export async function ingestNbaInjuries(
       if (matchedPlayerIds.has(playerId)) throw new Error("Duplicate ESPN injury entry");
       playersMatched++;
       matchedPlayerIds.add(playerId);
-      const status = inj.status;
-      const noteParts: string[] = [];
-      if (inj.type?.description) noteParts.push(inj.type.description);
-      if (inj.details?.detail) noteParts.push(inj.details.detail);
-      if (inj.details?.returnDate) noteParts.push(`return ${inj.details.returnDate}`);
-      if (inj.shortComment) noteParts.push(inj.shortComment);
-      const note = noteParts.join(" · ") || null;
-      const reportedAt = inj.date ? new Date(inj.date) : now;
-      matchedInjuries.push({ playerId, status, note, reportedAt });
+      matchedInjuries.push({ playerId, status: inj.status, note: injuryNote(inj) });
     }
     if (complete) completeTeams.add(team);
   }
@@ -186,13 +198,14 @@ export async function ingestNbaInjuries(
 
   // One latest row per player powers both the dedup and clearance
   // passes. Use PostgreSQL DISTINCT ON because Prisma's client-side
-  // distinct would still transfer the whole 14-day history every poll.
+  // distinct would transfer the entire history every poll. Match the
+  // analyzer's 45-day window so a clearance can retire an older absence.
   const latest = await prisma.$queryRaw<Array<{
     id: string; playerId: string; status: string; note: string | null;
   }>>`
     SELECT DISTINCT ON (player_id) id, player_id AS "playerId", status, note
     FROM injury_reports
-    WHERE reported_at >= ${new Date(now.getTime() - 14 * 86_400_000)}
+    WHERE reported_at >= ${new Date(now.getTime() - 45 * 86_400_000)} AND reported_at <= ${now}
     ORDER BY player_id, reported_at DESC, created_at DESC, id DESC
   `;
   const latestByPlayer = new Map<string, { id: string; status: string; note: string | null }>(
@@ -216,16 +229,9 @@ export async function ingestNbaInjuries(
       touchIds.push(prev.id);
       continue;
     }
-    // Clamp the stored timestamp into the 14-day lookup window. The
-    // feed's date stays pinned to the ORIGINAL report for long-term
-    // injuries, so writing it verbatim would create a row the next
-    // tick's bounded findMany above can't see — which would create
-    // ANOTHER copy, every poll, forever (and the stale date would also
-    // keep the player outside the analyzer's recency window).
-    const cutoff = new Date(now.getTime() - 14 * 86_400_000);
     const created = await prisma.injuryReport.create({
       select: { id: true },
-      data: { ...m, reportedAt: m.reportedAt >= cutoff ? m.reportedAt : now },
+      data: { ...m, reportedAt: now },
     });
     latestByPlayer.set(m.playerId, { id: created.id, status: m.status, note: m.note });
     injuriesWritten++;

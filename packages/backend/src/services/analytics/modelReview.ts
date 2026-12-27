@@ -50,6 +50,7 @@ const saved = z
     home: team,
     away: team,
     rows: z.array(prediction),
+    rosterChecks: z.record(stamp).optional(),
     void: z.boolean().optional(),
     final: z.object({ home: z.number().int(), away: z.number().int() }).optional(),
     settled: stamp.optional(),
@@ -316,7 +317,7 @@ export class ModelReview {
       home,
       away,
       tip,
-      matchupRows(alias(home), alias(away), m, players, generated, iso(this.now())),
+      matchupRows(alias(home), alias(away), m, players, generated, iso(this.now()), tip),
     );
   }
   private capture(home: string, away: string, tip: string, rows: Forecast[]) {
@@ -326,7 +327,33 @@ export class ModelReview {
       if (this.pending.length < 1024) this.pending.push({ home, away, tip, rows });
       return;
     }
-    for (const row of rows) this.put(g, row);
+    const head = rows.find(r => r.market === "winner" && r.model.startsWith("Matchup "));
+    if (head?.generated && !head.model.endsWith(" legacy") &&
+        rows.every(r => r.model === head.model && r.generated === head.generated &&
+          prediction.safeParse(r).success && Date.parse(r.captured) <= this.now() && Date.parse(r.captured) < Date.parse(tip))) {
+      const issue = Date.parse(head.generated);
+      const prior = g.rows.filter(r => r.model === head.model && r.generated);
+      if (prior.some(r => Date.parse(r.generated!) > issue)) return;
+      // Both teams and a game forecast identify a full generation. Never
+      // retire another player on a quote-only or one-team update.
+      const players = rows.filter(r => r.name && r.market === "points");
+      if ([g.home, g.away].every(team => players.some(r => r.team === team))) {
+        const current = new Set(players.map(target));
+        for (const old of prior) {
+          if (!old.previous && old.name && Date.parse(old.generated!) < issue && !current.has(target(old))) {
+            old.previous = true;
+            this.dirty.add(g.id);
+          }
+        }
+      }
+    }
+    for (const row of rows) {
+      // A delayed quote from a retired player must not revive the row.
+      if (row.name && row.model.startsWith("Matchup ") && row.generated &&
+          g.rows.some(r => r.model === row.model && r.market === "winner" && r.generated &&
+            Date.parse(r.generated) > Date.parse(row.generated!))) continue;
+      this.put(g, row);
+    }
     this.queueSave();
   }
   best(bets: BestBetsResult) {
@@ -397,13 +424,36 @@ export class ModelReview {
       )
         continue;
       const g = this.ensure(s);
-      if (
-        !g ||
-        g.final ||
-        g.rows.some((r) => r.name && r.generated === s.generatedAt && r.model === slateModel(s))
-      )
-        continue;
-      for (const r of publicRows(s, iso(this.now()))) this.put(g, r);
+      if (!g || g.final) continue;
+      const model = slateModel(s);
+      const checked = s.checkedAt ?? s.generatedAt;
+      const issue = Date.parse(s.generatedAt);
+      const check = Date.parse(checked);
+      // Only a complete two-team slate can retire omitted forecasts. This
+      // never runs for partial matchup repricing or individual Best Bets.
+      if (!Number.isFinite(check) || check < issue || check > this.now() ||
+          check >= Date.parse(g.tip) || ![g.home, g.away].every(team => s.players.some(p => p.team === team)) ||
+          s.players.some(p => p.team !== g.home && p.team !== g.away)) continue;
+      const prior = g.rows.filter(r => r.model === model && r.name && r.generated);
+      const latest = Math.max(0, ...prior.map(r => Date.parse(r.generated!)));
+      const lastCheck = Date.parse(g.rosterChecks?.[model] ?? iso(latest));
+      if (issue < latest || (issue === latest && check <= lastCheck)) continue;
+      const rows = publicRows(s, iso(this.now()));
+      if (!rows.length || rows.some(r => !prediction.safeParse(r).success)) continue;
+      const key = (r: Forecast) => [r.model, r.market, target(r)].join(":");
+      const next = new Map(rows.map(r => [key(r), r]));
+      if (next.size !== rows.length) continue;
+      for (const old of g.rows) {
+        if (old.previous || !old.name || !old.generated || Date.parse(old.generated) > issue) continue;
+        const derived = s.source === "public" && ["Combined v1", "Season rate v1"].includes(old.model);
+        if (old.model !== model && !derived) continue;
+        const replacement = next.get(key(old));
+        if (!replacement || (old.generated === s.generatedAt && old.status !== replacement.status &&
+            old.predicted === replacement.predicted)) old.previous = true;
+      }
+      for (const r of rows) this.put(g, r);
+      (g.rosterChecks ??= {})[model] = checked;
+      this.dirty.add(g.id);
     }
   }
   private evaluate() {

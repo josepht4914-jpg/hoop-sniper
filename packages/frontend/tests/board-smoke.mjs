@@ -20,14 +20,15 @@ const game = {
   homeScore: 120, awayScore: 119, hasAnalysis: false
 };
 const pick = {
-  playerId: "sample", gameId: "sample", gameLabel: "DAL @ BOS",
+  generatedAt:new Date(Date.now()-120000).toISOString(), observedAt:new Date(Date.now()-120000).toISOString(),
+  playerId: "sample", gameDate: new Date(Date.now()+3600000).toISOString(), gameId: "sample", gameLabel: "DAL @ BOS",
   teamAbbr: "DAL", stat: "points", playerName: "Example Player",
   strengthTier: "moderate", edge: 1.5, bookLine: 21.5, modelMid: 23,
   side: "over", expertAgree: 1, expertDisagree: 0, modelLow: 19, modelHigh: 27,
   bookSource: "Test", score: 1.3, sharpAgreement: false,
 };
 const spread = {
-  gameId: "away", gameDate: game.date, bookSource: "QA", gameLabel: "DAL @ BOS",
+  generatedAt:pick.generatedAt, observedAt:pick.observedAt, gameId: "away", gameDate: pick.gameDate, bookSource: "QA", gameLabel: "DAL @ BOS",
   market: "spread", bookLine: -5, modelValue: 1, edge: -4, score: 1.6, rationale: "Test", side: "away",
 };
 const errors = [];
@@ -142,7 +143,7 @@ try {
 
     // Exercise both signs from the selected team's perspective, including a
     // real pick'em line, an under, and an old spread-derived moneyline row.
-    props = { json: { data: [], gameBets: [
+    props = { json: { data: [{...pick, gameDate:new Date(Date.now()-60000).toISOString()}], gameBets: [
       spread,
       {...spread, gameId:"home", side:"home", bookLine:0, modelValue:3, edge:3},
       {...spread, gameId:"favorite", bookLine:4, modelValue:-7, edge:-3},
@@ -153,6 +154,8 @@ try {
     await page.goto("/best-bets");
     const line = id => page.locator('main a[href="/games/' + id + '"]');
     await line("away").waitFor();
+    await page.getByRole("region",{name:"Archived picks"}).getByText("Example Player",{exact:true}).first().waitFor();
+    assert.equal(await page.locator("main header").getByRole("button",{name:/Share/}).count(), 0);
     for (const [id, title, comparison] of [
       ["away", "DAL +5.0 SPREAD", "DAL margin -1.0 vs implied -5.0 · edge +4.0"],
       ["home", "BOS +0.0 SPREAD", "BOS margin +3.0 vs implied 0.0 · edge +3.0"],

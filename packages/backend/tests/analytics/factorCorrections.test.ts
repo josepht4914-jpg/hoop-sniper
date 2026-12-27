@@ -1,3 +1,4 @@
+import { PLAYER_PROJECTION_VERSION } from "../../src/services/analytics/projectionVersion";
 import {
   applyFactorCorrection,
   deriveFactorCorrections,
@@ -51,6 +52,7 @@ describe("deriveFactorCorrections", () => {
     const tipoff = new Date("2026-04-10T00:00:00Z");
     const sample = {
       ...row({ baseline: 18, actualValue: 20, factors: [{ label: "Pace", delta: 1 }] }),
+      factors: [{ label: "Pace", delta: 1, projectionVersion: PLAYER_PROJECTION_VERSION }],
       predictedAt: new Date("2026-04-11T00:00:00Z"),
       game: { date: new Date("2026-04-11T01:00:00Z") },
       reconciledAt: new Date("2026-04-11T08:00:00Z"),

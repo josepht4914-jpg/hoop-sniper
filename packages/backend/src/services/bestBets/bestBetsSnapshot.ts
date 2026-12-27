@@ -10,6 +10,7 @@ import { isMissingTableError } from "../util/schemaErrors";
 type SnapshotSource = "scheduler" | "route-fallback" | "admin-recompute";
 
 export interface SnapshotResult {
+  expiresAt?: number;
   result: BestBetsResult;
   source: SnapshotSource;
   // True when this came from the snapshot table (the user request
@@ -72,8 +73,8 @@ function freezeStarted<T extends { gameId: string; gameDate: string }>(
 ): T[] {
   const locked = previous.filter(b => Date.parse(b.gameDate) <= +now);
   const lockedIds = new Set(locked.map(b => b.gameId));
-  return [...locked, ...fresh.filter(b =>
-    Date.parse(b.gameDate) > +now && !lockedIds.has(b.gameId))].slice(0, limit);
+  const open = fresh.filter(b => Date.parse(b.gameDate) > +now && !lockedIds.has(b.gameId));
+  return [...open.slice(0, limit), ...locked];
 }
 
 // The old producer labeled a spread-derived probability as a book
@@ -129,7 +130,8 @@ async function readBoard(
       // but no player props. Retry those boards sooner.
       const ttl = previous.data.length ? 15 * 60_000 : 2 * 60_000;
       if (existing.source !== "route-fallback" || +now - +computedAt < ttl) {
-        return { result: previous, source: existing.source as SnapshotSource, cached: true, slateDate };
+        return { result: previous, source: existing.source as SnapshotSource, cached: true, slateDate,
+          expiresAt: existing.source === "route-fallback" ? +computedAt + ttl : undefined };
       }
     }
   } catch (err) {

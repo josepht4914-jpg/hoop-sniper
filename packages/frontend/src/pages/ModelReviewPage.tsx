@@ -250,7 +250,7 @@ function Breakdown({ r, g }: { r: Row; g: Detail }) {
         {r.model} · Saved {date(r.captured)}
         {r.previous
           ? " · Earlier forecast, excluded from calibration"
-          : r.model.endsWith(" legacy") || (r.model.startsWith("Best Bets ") && !r.generated)
+          : r.model.endsWith(" legacy") || (r.model.startsWith("Best Bets ") && (!r.generated || !r.observed))
             ? " · Missing original time or version, excluded from calibration"
             : ""}
       </small>

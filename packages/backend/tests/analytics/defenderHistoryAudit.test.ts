@@ -17,7 +17,7 @@ function log(i: number, playerId: string, teamId: string, points = 10) {
 function training(logs: ReturnType<typeof log>[]) {
   const effects = { deleteMany: jest.fn(), createMany: jest.fn(), findMany: jest.fn().mockResolvedValue([]) };
   const db = {
-    team: { findMany: jest.fn().mockResolvedValue([{id:"H"}]) },
+    $transaction: jest.fn(), team: { findMany: jest.fn().mockResolvedValue([{id:"H"}]) },
     playerGameLog: { findMany: jest.fn().mockResolvedValue(logs) },
     game: { findMany: jest.fn().mockResolvedValue(logs.map(l => l.game)) },
     teammateOutEffect: effects, opponentPresenceEffect: effects,
@@ -72,7 +72,7 @@ it.each([5,6])("opponent ridge honors the six-game floor for %i real appearances
     expect(effect.shrunkDelta).toBeCloseTo((effect.withMean - effect.baseline) * 6 / 31);
   }
   await loadOpponentPresenceEffects(prisma, "p", tip);
-  expect(effects.findMany.mock.calls[0][0].where).toMatchObject({samples:{gte:6},computedAt:{lte:tip}});
+  expect(effects.findMany.mock.calls[0][0].where).toMatchObject({samples:{gte:6},computedAt:{lte:tip,gte:new Date(+tip - 7*day)}});
 });
 
 function pair(i:number, defenderId: string, partialPossessions = 14) {
@@ -81,7 +81,7 @@ function pair(i:number, defenderId: string, partialPossessions = 14) {
 }
 function defenders(rows: ReturnType<typeof pair>[]) {
   const db = {
-    playerDefenderMatchup: {findMany:jest.fn().mockResolvedValue(rows)},
+    $transaction: jest.fn(), playerDefenderMatchup: {findMany:jest.fn().mockResolvedValue(rows)},
     defenderShooterEffect:{findMany:jest.fn().mockResolvedValue([]),deleteMany:jest.fn(),createMany:jest.fn()},
     playerStats:{findMany:jest.fn().mockResolvedValue([])},
   };
@@ -128,4 +128,21 @@ it("keeps defender pair, fallback and minutes snapshots scoped to the projection
   expect(db.playerStats.findMany.mock.calls[0][0]).toMatchObject({where:{fetchedAt:{lte:tip}},orderBy:{season:"desc"}});
   expect(db.defenderShooterEffect.findMany.mock.calls.map(([q]) => q.where.computedAt.lte))
     .toEqual([tip,tip,tip,new Date(+tip-day),new Date(+tip-day)]);
+});
+
+it("retains the entire previous generation when any team history read fails", async () => {
+  const { prisma, logsQuery, effects } = training([]);
+  logsQuery.mockRejectedValueOnce(Error("history unavailable"));
+  const result = await recomputeTeammateOutEffects(prisma, tip);
+  expect(result.errors).toHaveLength(1);
+  expect(effects.deleteMany).not.toHaveBeenCalled();
+  expect(prisma.$transaction).not.toHaveBeenCalled();
+});
+
+it("submits deletion and inserts as one serializable replacement", async () => {
+  const { prisma, db } = defenders([pair(1,"valid")]);
+  db.defenderShooterEffect.deleteMany.mockReturnValue("delete");
+  db.defenderShooterEffect.createMany.mockReturnValue("insert");
+  await recomputeDefenderEffects(prisma, tip);
+  expect(db.$transaction).toHaveBeenCalledWith(["delete","insert"], { isolationLevel: "Serializable" });
 });

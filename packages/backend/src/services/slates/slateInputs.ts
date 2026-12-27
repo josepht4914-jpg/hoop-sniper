@@ -37,7 +37,8 @@ export const snapshot = z.object({
 }).refine(g => g.home !== g.away && Date.parse(g.generatedAt) < Date.parse(g.tip) &&
   [g.home, g.away].every(team => g.players.some(p => p.team === team)) &&
   g.players.every(p => p.team === g.home || p.team === g.away));
-export type Snapshot = z.infer<typeof snapshot>;
+// The slate reader also supplies the last successful availability check.
+export type Snapshot = z.infer<typeof snapshot> & { checkedAt?: string };
 export type Fixture = {
   id: string; home: string; away: string; homeId: string; awayId: string; tip: string;
   state: "scheduled" | "started" | "removed";

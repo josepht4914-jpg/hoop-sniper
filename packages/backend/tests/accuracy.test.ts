@@ -40,10 +40,12 @@ test("observes public forecasts once, preserves the spread's own model and never
     expect(quote).toHaveBeenCalledTimes(1);
     const bet = {
       gameId: "db", gameLabel: "POR @ WAS", gameDate: game.tip, market: "spread" as const,
-      side: "away" as const, bookLine: -6, bookSource: "Second", modelValue: 2, observedAt: iso(now),
+      side: "away" as const, bookLine: -6, bookSource: "Second", modelValue: 2, observedAt: iso(now), generatedAt: iso(now),
       edge: -4, score: 2, rationale: "do not expose",
     };
-    await store.recordSpreads([{ ...bet, observedAt: iso(tip) }, { ...bet, side: "home" }]);
+    await store.recordSpreads([{ ...bet, observedAt: iso(tip) }, { ...bet, side: "home" },
+      { ...bet, generatedAt: undefined }, { ...bet, bookSource: "unknown" },
+      { ...bet, generatedAt: iso(now - 1) }, { ...bet, generatedAt: iso(now + 1) }]);
     expect(store.read()?.games[0].spread).toBeUndefined();
     await store.recordSpreads([bet, { ...bet, bookLine: -5 }]);
     expect(store.read()?.games[0]).toMatchObject({

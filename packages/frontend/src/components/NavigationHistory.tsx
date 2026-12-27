@@ -75,7 +75,7 @@ export function SkipLink({ target, children }: { target: string; children: React
 
 const destinations: Record<string, string> = {
   "/": "Scoreboard", "/dashboard": "Dashboard", "/upcoming": "NBA schedule",
-  "/players": "Players", "/projections": "Projections", "/elo": "Team Elo",
+  "/matchups": "Matchups", "/players": "Players", "/projections": "Projections", "/elo": "Team Elo",
   "/best-bets": "Best Bets", "/accuracy": "Forecast accuracy", "/intelligence": "Game review",
 };
 function label(path: string) {

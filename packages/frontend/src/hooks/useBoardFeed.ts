@@ -17,7 +17,33 @@ export function useGameBoardFeed(now: Date) {
 }
 
 export function useBestBetsFeed(now: Date) {
-  return useBoardFeed(useSlateLoader(fetchBestBets, now));
+  const feed = useBoardFeed(useSlateLoader(fetchBestBets, now));
+  const { value, retry } = feed;
+  useEffect(() => {
+    if (!value) return;
+    // Refresh at expiry without polling every minute. The minute clock
+    // below also retires started games immediately on returning to a tab.
+    const ttl = value.data.length ? 15 * 60_000 : 2 * 60_000;
+    const timer = window.setTimeout(retry, ttl);
+    return () => window.clearTimeout(timer);
+  }, [value, retry]);
+  const open = (pick: { gameDate: string; generatedAt?: string; observedAt?: string;
+    bookSource: string; isPregame?: boolean; market?: string }) => {
+    const generated = Date.parse(pick.generatedAt ?? "");
+    const observed = Date.parse(pick.observedAt ?? "");
+    const asOf = Math.max(+now, Date.now());
+    return Date.parse(pick.gameDate) > asOf && generated <= asOf &&
+      observed <= (pick.market ? generated : asOf) && pick.isPregame !== false &&
+      typeof pick.bookSource === "string" && !!pick.bookSource.trim() && pick.bookSource.trim() !== "book" &&
+      !/^(unknown|implied)$/i.test(pick.bookSource.trim());
+  };
+  return { ...feed, value: value && {
+    ...value,
+    data: value.data.filter(open),
+    gameBets: value.gameBets.filter(open),
+    lockedProps: value.data.filter(p => !open(p)),
+    lockedGames: value.gameBets.filter(p => !open(p)),
+  } };
 }
 
 // A changed loader immediately hides yesterday's rows and invalidates

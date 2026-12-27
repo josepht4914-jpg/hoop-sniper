@@ -3,6 +3,27 @@
 // Only use that fallback when its two timestamps still match.
 import { z } from "zod";
 
+export function identifiedBook(book: unknown): book is string {
+  // Missing totals used to be published with the literal source "book".
+  return typeof book === "string" && !!book.trim() && book.trim().length <= 100 &&
+    book.trim() !== "book" && !/^(?:unknown|implied)$/i.test(book.trim());
+}
+
+// A price may be refreshed after the original projection was issued.
+// Compare its own observation time with the read clock and tipoff.
+const propQuote = z.object({
+  value: z.number().finite().positive(),
+  book: z.string().trim().refine(identifiedBook),
+  capturedAt: z.string().datetime(),
+  isPregame: z.literal(true).optional(),
+});
+export function verifiedPropQuote(raw: unknown, asOf: number, tip: number) {
+  const result = propQuote.safeParse(raw);
+  if (!result.success) return;
+  const when = Date.parse(result.data.capturedAt);
+  if (when <= asOf && when < tip) return result.data;
+}
+
 export function savedVersion(value: unknown) {
   return typeof value === "string" && /^v[0-9]+$/.test(value) ? value : undefined;
 }

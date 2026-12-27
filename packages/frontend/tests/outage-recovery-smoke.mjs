@@ -225,7 +225,7 @@ try {
         const id = day === "2026-12-23" ? "yesterday" : "today";
         if (key === "upcoming") return route.fulfill({json:{data:[{...game,id}]}});
         return route.fulfill({json:{data:[{
-          playerId:"p",gameId:"pick-"+id,gameLabel:"DAL @ BOS",teamAbbr:"DAL",stat:"points",
+          generatedAt:"2026-12-24T05:00:00Z",observedAt:"2026-12-24T05:00:00Z",playerId:"p",gameDate:"2026-12-24T20:00:00Z",gameId:"pick-"+id,gameLabel:"DAL @ BOS",teamAbbr:"DAL",stat:"points",
           playerName:"Player "+id,strengthTier:"moderate",edge:1.5,bookLine:21.5,modelMid:23,
           side:"over",expertAgree:1,expertDisagree:0,modelLow:19,modelHigh:27,bookSource:"Test",score:1.3,
         }],gameBets:[]}});

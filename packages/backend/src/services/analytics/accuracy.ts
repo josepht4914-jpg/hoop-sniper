@@ -1,3 +1,4 @@
+import { identifiedBook } from "./marketPair";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { z } from "zod";
@@ -191,9 +192,11 @@ export class AccuracyLedger {
     let changed = false;
     const now = this.now();
     for (const bet of bets) {
-      if (bet.market !== "spread" || !bet.observedAt || !(Date.parse(bet.observedAt) <= now) ||
+      if (bet.market !== "spread" || !bet.observedAt || !bet.generatedAt ||
+          !(Date.parse(bet.observedAt) <= Date.parse(bet.generatedAt) && Date.parse(bet.generatedAt) <= now) ||
+          ("isPregame" in bet && bet.isPregame === false) ||
           !(Date.parse(bet.gameDate) > now) || typeof bet.gameLabel !== "string" ||
-          typeof bet.bookSource !== "string" || !bet.bookSource.trim() ||
+          !identifiedBook(bet.bookSource) ||
           !Number.isFinite(bet.modelValue) || !Number.isFinite(bet.bookLine)) continue;
       const [away, home] = bet.gameLabel.split(" @ ").map(code => aliases[code] ?? code);
       const game = this.data.games.find(g => g.tip === bet.gameDate && g.home === home && g.away === away);

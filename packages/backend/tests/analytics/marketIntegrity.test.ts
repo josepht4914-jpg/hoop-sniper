@@ -1,3 +1,4 @@
+import { PLAYER_PROJECTION_VERSION } from "../../src/services/analytics/projectionVersion";
 import type { PrismaClient } from "@prisma/client";
 import {
   reconcileExpertPicks,
@@ -202,6 +203,7 @@ const forecast = {
   predictedAt: before,
   bookCapturedAt: before,
   bookTotal: 210,
+  bookTotalBook: "Real book",
   predictedTotal: 215,
   bookSpreadHome: -5,
   bookSpreadBook: "Real book",
@@ -214,6 +216,10 @@ it("retains the game total and spread without inventing a moneyline from the spr
     ["total", "over", 5],
     ["spread", "away", -4],
   ]);
+});
+it("excludes totals and spreads without an identifiable source", async () => {
+  const db = marketDb([{ ...forecast, bookTotalBook: null, bookSpreadBook: "implied" }]).db;
+  expect((await computeBestBets(db, now)).gameBets).toEqual([]);
 });
 it("excludes a future forecast, a future price and a future player analysis from a replay", async () => {
   const future = new Date(+now + 5000);
@@ -622,7 +628,7 @@ it("isolates factor estimates across clients even during concurrent training", a
         baseline: 22,
         predictedMid: 22,
         actualValue: 24,
-        factors: [{ label: "Pace", delta: 1 }],
+        factors: [{ label: "Pace", delta: 1, projectionVersion: PLAYER_PROJECTION_VERSION }],
         predictedAt: new Date(+past - hour),
         game: { date: past },
         reconciledAt: before,
@@ -837,4 +843,15 @@ it("keeps old prices visible but ungraded after a model refresh and uses a match
   expect((await resultRow(refreshed, score)).spread.ats).toBeNull();
   const stale = { ...forecast, predictedAt: now };
   expect((await computeBestBets(marketDb([stale]).db, now)).gameBets).toEqual([]);
+});
+
+it("never combines an opening game line with a later locked prediction", async () => {
+  (prisma.game.findUnique as jest.Mock).mockResolvedValue(final);
+  const predictedAt = new Date(+past - hour);
+  (prisma.matchupPrediction.findUnique as jest.Mock)
+    .mockResolvedValueOnce({ ...forecast, predictedAt, bookCapturedAt: new Date(+predictedAt - hour) })
+    .mockResolvedValueOnce({ ...forecast, predictedAt, bookCapturedAt: predictedAt });
+  expect(await getLinesForGame("g")).toMatchObject({ spread: [], total: [] });
+  expect((await getLinesForGame("g"))?.spread).toHaveLength(2);
+  expect(global.fetch).not.toHaveBeenCalled();
 });

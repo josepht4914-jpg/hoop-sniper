@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import files from "node:fs/promises";
+import { PLAYER_PROJECTION_VERSION } from "../src/services/analytics/projectionVersion";
 import type { PrismaClient } from "@prisma/client";
 import { batchSlot, startScheduler } from "../src/services/scheduler";
 import { refreshMatchup, type ScheduledGame } from "../src/services/scheduledMatchups";
@@ -302,4 +305,124 @@ test("the primary pass records a game-day prediction even if its early preview i
   expect(f.analyze).toHaveBeenCalledTimes(2);
   expect(f.reprice).not.toHaveBeenCalled();
   job.cancel();
+});
+
+test("a failed last pregame pass retries only that window and stops after success", async () => {
+  const f = fixture([game("1", "BOS", "NYK")]);
+  const job = f.launch();
+  await jest.advanceTimersByTimeAsync(269 * minute);
+  const before = f.books.mock.calls.length;
+  f.books.mockResolvedValueOnce({ lines: [], errors: ["upstream timeout"] });
+  await jest.advanceTimersByTimeAsync(5 * minute);
+  expect(f.books).toHaveBeenCalledTimes(before + 1);
+  await jest.advanceTimersByTimeAsync(1 * minute);
+  expect(f.books).toHaveBeenCalledTimes(before + 2);
+  await jest.advanceTimersByTimeAsync(25 * minute);
+  job.cancel();
+  expect(f.books).toHaveBeenCalledTimes(before + 2);
+  expect(f.gameFind).toHaveBeenCalledTimes(1);
+});
+
+test("a sustained final pregame feed failure gets at most two retries", async () => {
+  const f = fixture([game("1", "BOS", "NYK", start + 25 * minute)]);
+  f.books.mockRejectedValue(Error("provider down"));
+  const job = f.launch();
+  await jest.advanceTimersByTimeAsync(45 * minute);
+  job.cancel();
+  expect(f.books).toHaveBeenCalledTimes(3);
+  expect(f.gameFind).toHaveBeenCalledTimes(1);
+});
+
+// In-memory disk lets the real scheduler resume twice in the same batch
+// slot without waiting on filesystem timing under the fake clock.
+function resumeCheckpoint(rows: ReturnType<typeof game>[], version?: string) {
+  process.env.SLATE_DATA_DIR = "/tmp/scheduler-checkpoint-test";
+  let contents = JSON.stringify({
+    projectionVersion: version, lastBatch: start, lastImpact: start - minute,
+    games: rows.map(row => ({
+      id: row.id, tip: +row.date, teams: ["bos", "nyk"], codes: ["BOS", "NYK"],
+      generatedAt: start - minute, outdated: false, pregamePass: 2,
+      scorePass: +row.date <= start ? 1 : 0,
+    })),
+  });
+  const read = fs.readFileSync;
+  jest.spyOn(fs, "readFileSync").mockImplementation((path, options) =>
+    String(path).endsWith("/scheduler-v1.json") ? contents : read(path, options));
+  jest.spyOn(files, "mkdir").mockResolvedValue(undefined);
+  jest.spyOn(files, "writeFile").mockImplementation(async (_path, data) => { contents = String(data); });
+  jest.spyOn(files, "rename").mockResolvedValue(undefined);
+  return () => JSON.parse(contents);
+}
+
+test.each([undefined, "v35"])("upgrades a %s checkpoint with a narrow active-slate pass and no history replay", async version => {
+  const rows = [
+    game("last-pass", "BOS", "NYK", start + 25 * minute),
+    game("preview", "HOU", "UTA", start + 12 * 60 * minute),
+    game("current", "NOP", "DAL", start + 25 * minute),
+    game("started", "TOR", "CLE", start - 160 * minute),
+  ];
+  for (const row of rows) row.matchupAnalyses = [{ generatedAt: new Date(start - minute) }];
+  const saved = resumeCheckpoint(rows, version);
+  const f = fixture(rows);
+  (f.db.matchupAnalysis.findMany as jest.Mock).mockResolvedValue([{ gameId: "current" }]);
+  const job = f.launch();
+  await jest.advanceTimersByTimeAsync(minute);
+  job.cancel();
+  expect(f.analyze.mock.calls.map(c => c[1])).toEqual(["last-pass", "preview"]);
+  expect(f.afterRefresh).toHaveBeenCalledTimes(1);
+  expect(saved()).toMatchObject({
+    projectionVersion: PLAYER_PROJECTION_VERSION, lastBatch: start, lastImpact: start - minute,
+    games: [
+      { id: "last-pass", pregamePass: 2, outdated: false },
+      { id: "preview", pregamePass: 0, outdated: false },
+      { id: "current", pregamePass: 2, generatedAt: start - minute },
+      { id: "started", scorePass: 1, generatedAt: start - minute },
+    ],
+  });
+  const restarted = f.launch();
+  await jest.advanceTimersByTimeAsync(minute);
+  restarted.cancel();
+  expect(f.analyze).toHaveBeenCalledTimes(2);
+  expect(f.gameFind).toHaveBeenCalledTimes(1);
+  expect(f.schedule).not.toHaveBeenCalled();
+  expect(f.query).not.toHaveBeenCalled();
+  expect(ingestPlayerGameLogs).not.toHaveBeenCalled();
+  expect(runRefreshTick).not.toHaveBeenCalled();
+});
+
+test("an outdated preview outside the pregame window retries only on its bounded schedule", async () => {
+  const row = game("preview", "BOS", "NYK", start + 12 * 60 * minute);
+  row.matchupAnalyses = [{ generatedAt: new Date(start - minute) }];
+  const saved = resumeCheckpoint([row], "v35");
+  const f = fixture([row]);
+  (f.db.matchupAnalysis.findMany as jest.Mock).mockResolvedValue([]);
+  f.analyze.mockRejectedValue(new Error("provider unavailable"));
+  const job = f.launch();
+  await jest.advanceTimersByTimeAsync(4 * minute);
+  expect(f.analyze).toHaveBeenCalledTimes(1);
+  await jest.advanceTimersByTimeAsync(30 * minute);
+  job.cancel();
+  expect(f.analyze).toHaveBeenCalledTimes(3);
+  expect(f.schedule).not.toHaveBeenCalled();
+  expect(f.gameFind).toHaveBeenCalledTimes(1);
+  expect(saved().games[0]).toMatchObject({ outdated: true, pregamePass: 0 });
+});
+
+test("a malformed finals response leaves the pass eligible until a valid empty result", async () => {
+  const row = game("past", "BOS", "NYK", start - 215 * minute);
+  const saved = resumeCheckpoint([row], PLAYER_PROJECTION_VERSION);
+  const ingest = nba.ingestNbaSchedule;
+  const f = fixture([row]);
+  f.schedule.mockImplementationOnce(opts => ingest({
+    ...opts, fetchImpl: async () => Response.json({ error: "retry later" }),
+  }));
+  const job = f.launch();
+  await jest.advanceTimersByTimeAsync(4 * minute);
+  expect(f.schedule).toHaveBeenCalledTimes(1);
+  expect(saved().games[0].scorePass).toBe(1);
+  await jest.advanceTimersByTimeAsync(15 * minute);
+  job.cancel();
+  expect(f.schedule).toHaveBeenCalledTimes(2);
+  expect(saved().games[0].scorePass).toBe(2);
+  expect(f.gameFind).not.toHaveBeenCalled();
 });

@@ -4,20 +4,18 @@
 
 import { Prisma, PrismaClient } from "@prisma/client";
 import { PLAYER_PROJECTION_VERSION } from "./projectionVersion";
+import { identifiedBook, verifiedPropQuote } from "./marketPair";
 import { priorFinals } from "./scoreEligibility";
 import { isFreeThrow, pointsForShot } from "./shotAggregation";
 import { claudeMessage, hasClaudeApiKey } from "../ai/claude";
 import {
-  applyCorrections,
-  backToBackContrast,
   CapturedLine,
-  getCurrentCorrections,
+  fixedGamePrediction,
   PredictionContext,
   recordPrediction,
 } from "./calibration";
 import {
   FactorCorrections,
-  getFactorCorrections,
   PlayerPropPredictionInput,
   recordPlayerPropPredictions,
   resolveCorrection,
@@ -272,7 +270,7 @@ export function isMatchupPreview(tip: number, now = Date.now()) {
 export async function analyzeMatchup(
   prisma: PrismaClient,
   gameId: string,
-  options: { preview?: boolean; signal?: AbortSignal } = {},
+  options: { preview?: boolean; signal?: AbortSignal; stage?: (write: (tx: Prisma.TransactionClient) => Promise<void>) => void } = {},
 ): Promise<MatchupReport> {
   const game = await prisma.game.findUnique({
     where: { id: gameId },
@@ -307,7 +305,7 @@ export async function analyzeMatchup(
   const since = new Date(injuryAsOf.getTime() - 45 * 86_400_000);
   const rawInjuries = await prisma.injuryReport.findMany({
     where: {
-      reportedAt: { gte: since, lt: injuryAsOf },
+      reportedAt: { gte: since, lte: injuryAsOf, lt: game.date },
       player: { teamId: { in: [game.homeTeamId, game.awayTeamId] } },
     },
     orderBy: [{ reportedAt: "desc" }, { createdAt: "desc" }, { id: "desc" }],
@@ -316,12 +314,6 @@ export async function analyzeMatchup(
   const latestPerPlayer = new Map<string, (typeof rawInjuries)[number]>();
   for (const i of rawInjuries) {
     if (!latestPerPlayer.has(i.player.id)) latestPerPlayer.set(i.player.id, i);
-  }
-  // After dedup, drop players whose latest status is "active" (cleared by
-  // the ingest pass — they fell off the ESPN feed) or any non-injury status.
-  const ACTIVE_INJURY = new Set(["out", "doubtful", "questionable", "day_to_day"]);
-  for (const [pid, rec] of latestPerPlayer) {
-    if (!ACTIVE_INJURY.has(rec.status)) latestPerPlayer.delete(pid);
   }
   const rank = (s: string) =>
     s === "out" ? 0 : s === "doubtful" ? 1 : s === "questionable" ? 2 : 3;
@@ -380,21 +372,11 @@ export async function analyzeMatchup(
       position: i.player.position,
     };
   };
-  // If ESPN's published return date has passed (e.g. "return 2026-04-23"
-  // when the game is 4/26), the player has presumably been activated since
-  // ESPN often lags on clearance. Filter them out of the projection rather
-  // than continue weighting them in the impact drain. They'd also look
-  // confusing in the UI ("expected back Apr 23, 3 days ago").
   const homeInj: ReturnType<typeof toRow>[] = [];
   const awayInj: ReturnType<typeof toRow>[] = [];
   for (const i of latestPerPlayer.values()) {
     const row = toRow(i);
-    if (row.returnDate) {
-      const returnDays = expectedReturnDaysET(row.returnDate, game.date);
-      if (returnDays != null && returnDays < -1) {
-        continue; // return date already passed → assume active
-      }
-    }
+    if (!isCurrentMatchupInjury(row, game.date)) continue;
     if (i.player.teamId === game.homeTeamId) homeInj.push(row);
     else awayInj.push(row);
   }
@@ -463,14 +445,13 @@ export async function analyzeMatchup(
   // Gather rich team context (ELO, scoring averages, recent form, top
   // contributors, impact of injured stars) in parallel so the Claude payload
   // can support margin/total projections and player-watch callouts.
-  // Also load self-calibration corrections derived from past predictions.
   // Fix 3.3: pre-compute the playoff regime flag here so buildTeamContext
   // can apply regime-match weighting to per-player baselines. Same regex
   // as the projection-level isPlayoffGame at line ~487 (kept locally so
   // the two call paths can't drift). NBA externalIds prefix `004` for
   // playoffs.
   const isPlayoffTargetGame = /(?:^|_)004\d/.test(game.externalId ?? "");
-  const [homeContext, awayContext, headToHead, corrections] = await Promise.all([
+  const [homeContext, awayContext, headToHead] = await Promise.all([
     buildTeamContext(prisma, game.homeTeamId, game.date, {
       opponentTeamId: game.awayTeamId,
       isHome: true,
@@ -480,7 +461,6 @@ export async function analyzeMatchup(
       isHome: false,
     }, isPlayoffTargetGame),
     computeHeadToHead(prisma, game.homeTeamId, game.awayTeamId, game.date),
-    getCurrentCorrections(prisma, game.date),
   ]);
   // (League ranks + series context feed ONLY the blocking Claude
   // payload; they load inside that gate below so the template-summary
@@ -634,41 +614,14 @@ export async function analyzeMatchup(
     h2hTotalDelta: h2hTotalDeltaCtx,
     formDiff: formDiffCtx,
   };
-  // Diagnostics: track major overlap-prone context contributions so we can
-  // inspect whether injury/rest/H2H signals are being over-expressed.
-  // Each is the pre-cap shift applied to the total (subtract centered
-  // residual prediction), not the opposite-signed residual itself.
-  const calibrationInjuryTotalAdj =
-    typeof predictionContext.starOutImpact === "number" && Number.isFinite(predictionContext.starOutImpact)
-      ? -corrections.starOutTotalSlope * (predictionContext.starOutImpact - (corrections.contextMeans?.starOutImpact ?? 0))
-      : 0;
-  const calibrationRestTotalAdj =
-    typeof predictionContext.restDiff === "number" && Number.isFinite(predictionContext.restDiff)
-      ? -corrections.restDiffTotalSlope * (predictionContext.restDiff - (corrections.contextMeans?.restDiff ?? 0))
-      : 0;
-  const calibrationH2HTotalAdj =
-    typeof predictionContext.h2hTotalDelta === "number" && Number.isFinite(predictionContext.h2hTotalDelta)
-      ? -corrections.h2hTotalSlope * (predictionContext.h2hTotalDelta - (corrections.contextMeans?.h2hTotalDelta ?? 0))
-      : 0;
-  // Apply learned bias corrections to the raw outputs. Pure model behavior
-  // is preserved in `rawProjection`; the *effective* values used downstream
-  // are blended via calibration. Context-aware: the total-offset is now
-  // pace + B2B aware instead of a single scalar.
-  const calibrated = applyCorrections(
-    {
-      total: rawProjection.impliedTotal,
-      homeMargin: rawProjection.impliedMargin,
-      homeWinProb: rawProjection.homeWinProb,
-    },
-    corrections,
-    predictionContext,
-  );
-  const projection = {
-    ...rawProjection,
-    impliedTotal: calibrated.calibratedTotal,
-    impliedMargin: calibrated.calibratedHomeMargin,
-    homeWinProb: calibrated.calibratedHomeWinProb,
-  };
+  // Record the forecast and its context without feeding estimated residuals
+  // back into live totals, margins or player projections.
+  const fixed = fixedGamePrediction({
+    total: rawProjection.impliedTotal,
+    homeMargin: rawProjection.impliedMargin,
+    homeWinProb: rawProjection.homeWinProb,
+  });
+  const projection = { ...rawProjection };
 
   // Capture sportsbook line EARLY so we can blend it into the
   // projection as a Bayesian prior. Was previously only captured
@@ -686,8 +639,7 @@ export async function analyzeMatchup(
   const marketsObservedAt = new Date().toISOString();
 
   // ─── Series + H2H Monte-Carlo adjustments ─────────────────────────
-  // Two complementary corrections applied AFTER the standard calibrated
-  // prediction:
+  // Two explicit adjustments to the fixed forecast:
   //   1. Playoff series shrink (Game 7 / convergence / momentum) —
   //      heuristic class-level shrinkage, evidence-backed (NBA Game 7
   //      margins run ~30% tighter than series average).
@@ -707,11 +659,6 @@ export async function analyzeMatchup(
   let explicitWinProbShifts = 0;
   let h2hAnchorTotalAdj = 0;
   let h2hAnchorMarginAdj = 0;
-  // Closing-line blend: when book line is captured, blend the final
-  // logistic-of-margin-derived winProb with book's implied winProb.
-  // Captured here so the reconciliation step at end can apply it.
-  let closingLineBookWinProb: number | null = null;
-  let closingLineWinProbWeight = 0;
   let seriesState: PlayoffSeriesState | null = null;
   try {
     seriesState = await loadPlayoffSeriesState(prisma, gameId);
@@ -782,7 +729,7 @@ export async function analyzeMatchup(
   // they were absent from the team total/margin formula. Conservative
   // magnitudes — calibration loop will tune from reconciled data.
   //
-  // Adjustments stack additively on top of the calibrated projection:
+  // Adjustments stack additively on top of the fixed projection:
   //   total: ref crew totalPointsVsLeague (already shrunk in stats),
   //          altitude (-3 pts, visiting team disadvantaged at altitude),
   //          long road trip leg (-1.5 pts visitor, ~half on total),
@@ -899,19 +846,11 @@ export async function analyzeMatchup(
       seriesProjectionFactors.push(n);
     }
   }
-  const totalOverlapMagnitude =
-    Math.abs(calibrationInjuryTotalAdj) +
-    Math.abs(calibrationRestTotalAdj) +
-    Math.abs(calibrationH2HTotalAdj) +
-    Math.abs(h2hAnchorTotalAdj) +
-    Math.abs(scheduleTotalAdj);
+  const totalOverlapMagnitude = Math.abs(h2hAnchorTotalAdj) + Math.abs(scheduleTotalAdj);
   if (totalOverlapMagnitude >= 3) {
     projection.notes.push(
-      `Context stack audit (total): injury(cal) ${calibrationInjuryTotalAdj >= 0 ? "+" : ""}${calibrationInjuryTotalAdj.toFixed(1)}, ` +
-        `rest(cal) ${calibrationRestTotalAdj >= 0 ? "+" : ""}${calibrationRestTotalAdj.toFixed(1)}, ` +
-        `schedule(post) ${scheduleTotalAdj >= 0 ? "+" : ""}${scheduleTotalAdj.toFixed(1)}, ` +
-        `H2H(cal+anchor) ${(calibrationH2HTotalAdj + h2hAnchorTotalAdj) >= 0 ? "+" : ""}${(calibrationH2HTotalAdj + h2hAnchorTotalAdj).toFixed(1)} pts ` +
-        `(stack |sum| ${totalOverlapMagnitude.toFixed(1)}).`,
+      `Context stack audit (total): schedule ${scheduleTotalAdj >= 0 ? "+" : ""}${scheduleTotalAdj.toFixed(1)}, ` +
+        `H2H anchor ${h2hAnchorTotalAdj >= 0 ? "+" : ""}${h2hAnchorTotalAdj.toFixed(1)} pts.`,
     );
   }
   const marginOverlapMagnitude = Math.abs(h2hAnchorMarginAdj) + Math.abs(scheduleMarginAdj);
@@ -923,74 +862,26 @@ export async function analyzeMatchup(
     );
   }
 
-  // ─── Closing-line Bayesian blend ──────────────────────────────────
-  // The sportsbook closing line is the single best predictor of game
-  // outcomes — it integrates sharp money, injury news, weather, and
-  // every other signal we DON'T model. Across major published model
-  // comparisons (538 vs Vegas, BPI vs Vegas, OddsShark studies),
-  // blending 25-35% toward the closing line tightens Brier ~8-12%.
-  //
-  // We blend conservatively (30% toward book, 70% model) so:
-  //   - The model still leads when book hasn't caught up to fresh news
-  //     (we routinely see book lines stale by 30-60 min post-injury)
-  //   - We capture the book's superior aggregation when it IS current
-  //
-  // bookSpreadHome is from home-team perspective (negative = home is
-  // favored, "give X points"). Convert to home margin: bookHomeMargin
-  // = -bookSpreadHome.
+  // Use the observed pregame spread once, in home-margin units. The
+  // probability below is derived from that already blended margin.
   if (capturedLine) {
     const blend = blendCapturedGameMarkets(projection.impliedMargin, projection.impliedTotal, capturedLine);
     const marginShift = blend.margin - projection.impliedMargin;
     const totalShift = blend.total - projection.impliedTotal;
     projection.impliedMargin = blend.margin;
     projection.impliedTotal = blend.total;
-    if (blend.bookWinProb != null) {
-      closingLineBookWinProb = blend.bookWinProb;
-      closingLineWinProbWeight = 0.25;
-    }
     const spreadDetail = capturedLine.homeSpread != null
       ? `spread ${capturedLine.homeSpread.toFixed(1)} (${capturedLine.spreadBook ?? "unidentified book"})`
       : "spread unavailable";
     const totalDetail = capturedLine.total != null
       ? `total ${capturedLine.total.toFixed(1)} (${capturedLine.totalBook ?? "unidentified book"})`
       : "total unavailable";
-    seriesProjectionFactors.push({
-      label: "Closing-line blend",
-      delta: round(marginShift, 1),
-      detail: `Sportsbook lines: ${spreadDetail}; ${totalDetail}. Available markets blended 30% toward book → margin shift ${marginShift >= 0 ? "+" : ""}${marginShift.toFixed(1)}, total shift ${totalShift >= 0 ? "+" : ""}${totalShift.toFixed(1)}${blend.bookWinProb != null ? ", win-prob blended 25% toward book" : ""}.`,
-    });
-  }
-
-  if (corrections.basedOnGames > 0) {
-    const adj = calibrated.totalAdjustmentApplied;
-    const ctxParts: string[] = [];
-    if (
-      corrections.paceTotalSlope !== 0 &&
-      typeof predictionContext.paceVsLeague === "number"
-    ) {
-      const centeredPace = predictionContext.paceVsLeague - (corrections.contextMeans?.paceVsLeague ?? 0);
-      const pacePart = -corrections.paceTotalSlope * centeredPace;
-      ctxParts.push(
-        `pace ${pacePart >= 0 ? "+" : ""}${pacePart.toFixed(1)} (slope ${(-corrections.paceTotalSlope).toFixed(2)} × centered pace ${centeredPace.toFixed(1)})`,
-      );
-    }
-    const b2bPart = -corrections.b2bTotalEffect * backToBackContrast(corrections, predictionContext);
-    if (b2bPart !== 0) {
-      ctxParts.push(`B2B ${b2bPart > 0 ? "+" : ""}${b2bPart.toFixed(1)}`);
-    }
-    const breakdown = ctxParts.length > 0 ? ` [base ${corrections.totalOffset >= 0 ? "−" : "+"}${Math.abs(corrections.totalOffset).toFixed(1)}; ${ctxParts.join(", ")}]` : "";
     projection.notes.push(
-      `Calibration applied (${corrections.basedOnGames} past games): total ${adj >= 0 ? "−" : "+"}${Math.abs(adj).toFixed(1)} pts${breakdown}, margin ×${corrections.marginScale.toFixed(2)}.`,
+      `Pregame lines (${spreadDetail}, ${totalDetail}) receive 30% weight where available. ` +
+      `The home margin moved ${marginShift >= 0 ? "+" : ""}${marginShift.toFixed(1)} points ` +
+      `and the total moved ${totalShift >= 0 ? "+" : ""}${totalShift.toFixed(1)} points.`,
     );
   }
-  // [MOVED] recordPrediction was previously called here, but that's
-  // BEFORE several downstream mutations land on `projection`:
-  //   - Defender margin shift (~line 1956)
-  //   - Explicit winProb shifts + closing-line WP blend (~line 2017-2024)
-  // Persisting at this point captures stale margin/WP values. The
-  // call now lives just after the final WP reconciliation (~line 2024)
-  // so `calibratedHomeMargin/WinProb` reflect everything the user
-  // sees on the matchup page.
 
   // Per-player scoring projection uses the OPPOSITE team's defense-by-zone.
   const projectContributor = (
@@ -1309,20 +1200,14 @@ export async function analyzeMatchup(
   const [
     propLineIndex,
     previousBookLines,
-    factorCorrections,
     firstCapturedLines,
     expertAgreementMap,
     rawStatsProjections,
   ] = await Promise.all([
-    capturePlayerPropLines(markets),
-    loadPreviousBookLines(prisma, gameId),
-    // Per-factor calibration learned from reconciled past picks.
-    // Cached for 60s in playerPropCalibration so back-to-back
-    // analyses on the same slate share one DB query.
-    getFactorCorrections(prisma, game.date).catch(() => ({} as FactorCorrections)),
+    capturePlayerPropLines(markets, game.date),
+    loadPreviousBookLines(prisma, gameId, game.date),
     // Locked-at-first-prediction lines per (player, stat). Powers
-    // the line-movement signal: current line vs locked line tells
-    // us whether sharp money is moving in our direction.
+    // the line-movement signal by comparing with the current quote.
     loadFirstCapturedLines(prisma, gameId).catch(
       () => new Map() as Awaited<ReturnType<typeof loadFirstCapturedLines>>,
     ),
@@ -1753,7 +1638,7 @@ export async function analyzeMatchup(
       // playerRecentPace deferred — needs per-game opponent-pace lookup
       // across last-N. Use league-relative pace alone for now (the most
       // common case where mismatch matters is league-extreme paces).
-      factorCorrections,
+      factorCorrections: LIVE_FACTOR_CORRECTIONS,
       archetype: archetypeByPlayer.get(c.playerId) ?? null,
       teammateOutColdStart: homeColdStart,
     });
@@ -1856,8 +1741,7 @@ export async function analyzeMatchup(
     applyConsensusProjectionFactor(allStats, consensusByPlayerStat.get(c.playerId));
     // New context-aware factors: travel/altitude/day-game/refs/
     // returning-from-injury/opponent-streak/career-mastery. Each is
-    // emitted with an exposure-aware initial delta and gets
-    // calibrated by the global factor-correction loop over time.
+    // emitted with an exposure-aware delta for later evaluation.
     {
       const injuryReturn = bundle.injuryReturn;
       // careerVs already carries the dedup vs the shorter-window
@@ -1980,7 +1864,7 @@ export async function analyzeMatchup(
       projectedSignedMargin: -projection.impliedMargin,
       // (paceVsLeague flows via 4th-arg matchupPaceVsLeague.)
       // playerRecentPace deferred — see home call site comment.
-      factorCorrections,
+      factorCorrections: LIVE_FACTOR_CORRECTIONS,
       teammateOutColdStart: awayColdStart,
       archetype: archetypeByPlayer.get(c.playerId) ?? null,
     });
@@ -2163,87 +2047,16 @@ export async function analyzeMatchup(
     );
   }
 
-  // ─── Final winProb reconciliation against final margin ────────────
-  // All margin adjustments are now applied. Reconcile winProb to be
-  // INTERNALLY CONSISTENT with the final margin via the same logistic
-  // the prediction formula uses (divisor 5.8). Then layer:
-  //   - Calibration's blend-toward-0.5 (winProbBlend, captures
-  //     historical model under/over-confidence)
-  //   - Calibration's homeWinProbAdjust (home-court bias correction)
-  //   - explicitWinProbShifts (variance-regime adjustments from
-  //     series Game-7 shrink, TZ-shift fatigue, etc — small, not
-  //     describable by margin alone)
-  //   - Closing-line blend: weighted blend toward book's implied prob
-  //
-  // Why this matters: previously each margin-shifting step had its
-  // own (often missing or hardcoded) winProb update, leading to
-  // drift — e.g. BOS-PHI Game 7 ended up with margin +0.3 but
-  // winProb 78.9% because H2H MC's margin shift never propagated
-  // to winProb. Now winProb is always coupled to final margin.
-  let reconciledWP = calibratedMarginProbability(projection.impliedMargin, calibrated, corrections);
-  // Sign-consistency for explicit shifts. The explicit shifts (Game 7
-  // variance shrink, TZ-shift fatigue, etc) are mostly toward 0.5 in
-  // intent, but they're written as ADDITIVE (e.g. -0.05). When the
-  // margin-implied winProb is already near 0.5, an additive -0.05
-  // would flip the winProb past 0.5 to the opposite side of the
-  // margin sign — which is exactly the BOS-PHI Game 7 inconsistency
-  // the user flagged ("margin says BOS +0.3 but winProb 47%? if
-  // confident shouldn't margin be larger?"). Solution: clamp so the
-  // explicit shift can't push winProb past 0.5 to the wrong side of
-  // margin sign — use 80% of the distance-to-0.5 as the max absolute
-  // shift in the toward-0.5 direction.
-  const homeFavored = projection.impliedMargin > 0;
-  const explicitTowardOpponent =
-    (homeFavored && explicitWinProbShifts < 0) ||
-    (!homeFavored && explicitWinProbShifts > 0);
-  if (explicitTowardOpponent && Math.abs(projection.impliedMargin) < 5) {
-    // Tight game — cap the toward-50% shift so it stays on the same
-    // side of 0.5 as margin sign.
-    const distanceTo50 = Math.abs(reconciledWP - 0.5);
-    const capped =
-      Math.sign(explicitWinProbShifts) *
-      Math.min(Math.abs(explicitWinProbShifts), distanceTo50 * 0.8);
-    reconciledWP += capped;
-  } else {
-    // Either tight winProb shift or a comfortable margin lead — apply
-    // additively as designed.
-    reconciledWP += explicitWinProbShifts;
-  }
-  // Closing-line blend (only when book line was captured). Pulls
-  // toward book's independent estimate.
-  if (closingLineBookWinProb != null && closingLineWinProbWeight > 0) {
-    reconciledWP =
-      reconciledWP * (1 - closingLineWinProbWeight) +
-      closingLineBookWinProb * closingLineWinProbWeight;
-  }
-  projection.homeWinProb = reconcileWinProbabilityWithMargin(projection.impliedMargin, reconciledWP);
+  projection.homeWinProb = finalMarginProbability(projection.impliedMargin, explicitWinProbShifts);
 
-  // Persist the FULLY-RECONCILED projection — every mutation has now
-  // landed on `projection.*`. Best-bets reads `calibratedTotal/Margin/
-  // WinProb` from this row, so they must reflect the same numbers the
-  // matchup page shows. `predictedTotal` (raw pre-calibration) is
-  // preserved via the spread for the calibrator's residual fit.
-  // Lock-in semantics: recordPrediction itself dedupes — re-runs of
-  // analyze never overwrite a reconciled row, keeping the back-test
-  // sample leak-free even if projection math drifts later.
+  // Snapshot the published total and margin alongside the raw forecast.
   const calibratedFinal = {
-    ...calibrated,
+    ...fixed,
     calibratedTotal: projection.impliedTotal,
     calibratedHomeMargin: projection.impliedMargin,
     calibratedHomeWinProb: projection.homeWinProb,
   };
   options.signal?.throwIfAborted();
-  await recordPrediction(
-    prisma,
-    gameId,
-    calibratedFinal,
-    capturedLine,
-    predictionContext,
-  ).catch((err) => {
-    // eslint-disable-next-line no-console
-    console.warn("recordPrediction failed:", (err as Error).message);
-  });
-
   // Now that all team-level adjustments are final, build the model
   // projection summary the frontend renders.
   const modelProjection = buildModelProjectionSummary(
@@ -2284,12 +2097,7 @@ export async function analyzeMatchup(
     })),
   });
 
-  // so the reconciliation cron can grade them against actuals once
-  // the game finishes. Frozen at first write — re-running analyze
-  // never overwrites a row, which keeps the bias-correction sample
-  // leak-free even if the projection math drifts later. Best-effort:
-  // a write failure here doesn't fail the analysis (we still want
-  // the user to see today's projections even if the flywheel hiccups).
+  // Prepare the first-write player snapshot for the winning publication.
   const propSnapshots: PlayerPropPredictionInput[] = [];
   const playerPositionById = new Map<string, string | null>();
   for (const c of homeContext.topContributors) playerPositionById.set(c.playerId, c.position);
@@ -2324,13 +2132,10 @@ export async function analyzeMatchup(
   }
   // Player grading is first-write locked. Do not freeze an early preview
   // before markets and the previous night's box scores are available.
-  if (!preview) {
-    options.signal?.throwIfAborted();
-    await recordPlayerPropPredictions(prisma, gameId, propSnapshots).catch((err) => {
-      // eslint-disable-next-line no-console
-      console.warn("recordPlayerPropPredictions failed:", (err as Error).message);
-    });
-  }
+  options.stage?.(async tx => {
+    await recordPrediction(tx, gameId, calibratedFinal, capturedLine, predictionContext);
+    if (!preview) await recordPlayerPropPredictions(tx, gameId, propSnapshots);
+  });
 
   return {
     gameId,
@@ -2638,16 +2443,15 @@ export function richTemplateSummary(i: RichTemplateInput): string {
   ].filter(Boolean).join("\n\n");
 }
 
-// Final margin changes replace the initial probability, but the learned
-// context adjustment still applies exactly once to the new estimate.
-export function calibratedMarginProbability(
-  margin: number,
-  calibrated: { winProbBlendApplied?: number },
-  corrections: { winProbBlend: number; homeWinProbAdjust?: number },
-): number {
+// The final margin already includes market and home-court contributions.
+// Only explicit regime shifts can move its probability, with the original
+// near-even guard to keep small shifts from flipping the favorite.
+export function finalMarginProbability(margin: number, shift = 0): number {
   const implied = 1 / (1 + Math.exp(-margin / 5.8));
-  const blend = calibrated.winProbBlendApplied ?? corrections.winProbBlend;
-  return implied + (0.5 - implied) * blend + (corrections.homeWinProbAdjust ?? 0);
+  if (margin * shift < 0 && Math.abs(margin) < 5) {
+    shift = Math.sign(shift) * Math.min(Math.abs(shift), Math.abs(implied - 0.5) * 0.8);
+  }
+  return reconcileWinProbabilityWithMargin(margin, implied + shift);
 }
 
 // The UI chooses the favored team by margin, so the final probability
@@ -2769,6 +2573,17 @@ export function expectedReturnDaysET(iso: string, gameDate: Date): number | null
   return calendarDaysDiffET(gameDate, noon);
 }
 
+// Call after selecting the latest report per player. A newer clearance
+// supersedes OUT, but the estimated return date alone cannot do that.
+export function isCurrentMatchupInjury(
+  report: { status: string; returnDate: string | null }, tip: Date,
+): boolean {
+  if (report.status === "out") return true;
+  if (!["doubtful", "questionable", "day_to_day"].includes(report.status)) return false;
+  const days = report.returnDate ? expectedReturnDaysET(report.returnDate, tip) : null;
+  return days == null || days >= -1;
+}
+
 // Integrate the standard normal density using its positive-term series
 // Φ(z) = 1/2 + φ(z) (z + z³/3 + z⁵/15 + ...). Outside ±8 the omitted
 // tail is below the precision of the displayed stats.
@@ -2833,7 +2648,7 @@ export function selectCapturedGameMarkets(lines: GameLines, homeAbbr: string): C
 }
 
 export function blendCapturedGameMarkets(margin: number, total: number, captured: CapturedLine): {
-  margin: number; total: number; bookWinProb: number | null;
+  margin: number; total: number;
 } {
   const spread = captured.homeSpread;
   const bookTotal = captured.total;
@@ -2842,7 +2657,6 @@ export function blendCapturedGameMarkets(margin: number, total: number, captured
     margin: homeMargin != null ? round(margin * 0.7 + homeMargin * 0.3, 1) : margin,
     total: typeof bookTotal === "number" && Number.isFinite(bookTotal) && bookTotal > 0
       ? round(total * 0.7 + bookTotal * 0.3, 1) : total,
-    bookWinProb: homeMargin != null ? 1 / (1 + Math.exp(-homeMargin / 5.8)) : null,
   };
 }
 
@@ -2877,11 +2691,11 @@ async function captureSportsbookLine(
 // spread / agreement.
 type PropLineEntry = {
   best: { value: number; book: string; capturedAt: string };
-  all: Array<{ book: string; line: number; oddsAmerican?: number | null }>;
+  all: NonNullable<StatProjection["bookLines"]>;
 };
 type PropLineIndex = Map<string, Map<StatKind, PropLineEntry>>;
 
-async function capturePlayerPropLines(markets: Promise<GameLines | null>): Promise<PropLineIndex> {
+async function capturePlayerPropLines(markets: Promise<GameLines | null>, tip: Date): Promise<PropLineIndex> {
   const empty: PropLineIndex = new Map();
   let lines;
   try {
@@ -2898,13 +2712,18 @@ async function capturePlayerPropLines(markets: Promise<GameLines | null>): Promi
     player_pra: "pra",
   };
   const idx: PropLineIndex = new Map();
+  const asOf = Date.now();
   for (const [, propLines] of Object.entries(lines.playerProps)) {
     for (const l of propLines) {
       // Skip alt lines — we want the standard book number for grading.
       if (l.isAlternate) continue;
       const stat = MARKET_TO_STAT[l.market];
       if (!stat) continue;
-      if (typeof l.line !== "number" || !Number.isFinite(l.line) || l.line < 0) continue;
+      const quote = verifiedPropQuote({
+        value: l.line, book: l.book, capturedAt: l.fetchedAt,
+        isPregame: "isPregame" in l ? l.isPregame : undefined,
+      }, asOf, +tip);
+      if (!quote) continue;
       const name = l.playerName;
       if (!name) continue;
       const key = canonName(name);
@@ -2918,24 +2737,25 @@ async function capturePlayerPropLines(markets: Promise<GameLines | null>): Promi
         Underdog: 3,
         PrizePicks: 2,
       };
-      const newPriority = priority[l.book] ?? 1;
+      const newPriority = priority[quote.book] ?? 1;
       const oldPriority = existing ? (priority[existing.best.book] ?? 1) : 0;
       // Always append to `all` so every book's offering is retained
       // for the multi-book consensus signal. Dedupe within a book
       // (one Underdog line per stat, not multiple alt lines that
       // somehow slipped past the isAlternate filter).
       const all = existing?.all ?? [];
-      const dupe = all.find((b) => b.book === l.book);
+      const dupe = all.find((b) => b.book === quote.book);
       if (!dupe) {
         all.push({
-          book: l.book,
-          line: l.line,
+          book: quote.book,
+          line: quote.value,
+          capturedAt: quote.capturedAt,
           oddsAmerican: l.oddsAmerican ?? null,
         });
       }
       const best =
         !existing || newPriority > oldPriority
-          ? { value: l.line, book: l.book, capturedAt: l.fetchedAt }
+          ? quote
           : existing.best;
       inner.set(stat, { best, all });
       idx.set(key, inner);
@@ -3091,7 +2911,7 @@ export async function refreshSavedBookLines(
   const list = existing.playerProjections as unknown as PlayerScoringProjection[];
   // A read must never change the lines on a finished or live forecast.
   if (game.homeScore != null || game.awayScore != null || game.date.getTime() <= Date.now()) return list;
-  const fresh = await capturePlayerPropLines(getLinesForGame(gameId));
+  const fresh = await capturePlayerPropLines(getLinesForGame(gameId), game.date);
   if (game.date.getTime() <= Date.now()) return list;
   let changed = false;
   for (const p of list) {
@@ -3102,7 +2922,7 @@ export async function refreshSavedBookLines(
       if (!sp || !Number.isFinite(sp.mid)) continue;
       const entry = inner.get(sp.stat);
       if (!entry) continue;
-      const cur = sp.bookLine;
+      const cur = verifiedPropQuote(sp.bookLine, Date.now(), +game.date);
       if (cur && cur.value === entry.best.value && cur.book === entry.best.book &&
           JSON.stringify(sp.bookLines) === JSON.stringify(entry.all)) continue;
       const prior = sp.marketSignal;
@@ -3110,8 +2930,8 @@ export async function refreshSavedBookLines(
       sp.bookLine = { ...entry.best, isPregame: true };
       sp.bookLines = entry.all;
       // Refresh comparisons, never blend the same projection twice.
-      const first = sp.firstBookLine ?? cur;
-      if (first && !sp.firstBookLine) sp.firstBookLine = first;
+      const first = verifiedPropQuote(sp.firstBookLine, Date.now(), +game.date) ?? cur;
+      sp.firstBookLine = first ?? null;
       sp.marketSignal = computeMarketSignal(sp.bookLines, sp.bookLine, first ?? null);
       updateMarketDirection(sp);
       if (sp.stat === "points") p.leaning = sp.leaning;
@@ -3142,9 +2962,10 @@ export async function refreshSavedBookLines(
 // indexed read of the existing matchup_analyses row, then a walk of its
 // playerProjections JSON. Returns an empty index when no prior analysis
 // exists or the row has no captured lines (cold start).
-async function loadPreviousBookLines(
+export async function loadPreviousBookLines(
   prisma: PrismaClient,
   gameId: string,
+  tip: Date,
 ): Promise<PropLineIndex> {
   const idx: PropLineIndex = new Map();
   const existing = await prisma.matchupAnalysis.findUnique({
@@ -3152,6 +2973,7 @@ async function loadPreviousBookLines(
     select: { playerProjections: true },
   });
   if (!existing) return idx;
+  const asOf = Date.now();
   const list = Array.isArray(existing.playerProjections)
     ? (existing.playerProjections as Array<{
         name?: unknown;
@@ -3168,42 +2990,21 @@ async function loadPreviousBookLines(
     const inner = new Map<StatKind, PropLineEntry>();
     for (const sp of projs) {
       if (typeof sp.stat !== "string") continue;
-      const bl = sp.bookLine;
-      if (
-        !bl ||
-        typeof bl !== "object" ||
-        typeof (bl as { value?: unknown }).value !== "number" ||
-        !Number.isFinite((bl as { value: number }).value) ||
-        (bl as { value: number }).value < 0 ||
-        typeof (bl as { book?: unknown }).book !== "string"
-      ) {
-        continue;
+      const best = verifiedPropQuote(sp.bookLine, asOf, +tip);
+      if (!best) continue;
+      // A saved primary line verifies only its own book. Older secondary
+      // offers lack clocks and cannot be reused to move a new projection.
+      const all: PropLineEntry["all"] = [];
+      for (const b of Array.isArray(sp.bookLines) ? sp.bookLines : []) {
+        const q = verifiedPropQuote({ ...b, value: b?.line }, asOf, +tip);
+        if (q) all.push({
+          book: q.book, line: q.value, capturedAt: q.capturedAt,
+          oddsAmerican: typeof b.oddsAmerican === "number" ? b.oddsAmerican : null,
+        });
       }
-      const blo = bl as { value: number; book: string; capturedAt?: unknown };
-      const best = {
-        value: blo.value,
-        book: blo.book,
-        capturedAt:
-          typeof blo.capturedAt === "string" ? blo.capturedAt : new Date().toISOString(),
-      };
-      // Reconstruct the per-book array if it was saved on the prior
-      // analysis pass; otherwise fall back to a single-entry array
-      // built from `best` so older saved rows keep working.
-      const bls = sp.bookLines;
-      const all =
-        Array.isArray(bls)
-          ? (bls as Array<{ book?: unknown; line?: unknown; oddsAmerican?: unknown }>)
-              .filter(
-                (b): b is { book: string; line: number; oddsAmerican?: number | null } =>
-                  typeof b?.book === "string" && typeof b?.line === "number" &&
-                  Number.isFinite(b.line) && b.line >= 0,
-              )
-              .map((b) => ({
-                book: b.book,
-                line: b.line,
-                oddsAmerican: typeof b.oddsAmerican === "number" ? b.oddsAmerican : null,
-              }))
-          : [{ book: best.book, line: best.value, oddsAmerican: null }];
+      if (!all.some(b => b.book === best.book)) {
+        all.push({ book: best.book, line: best.value, capturedAt: best.capturedAt, oddsAmerican: null });
+      }
       inner.set(sp.stat as StatKind, { best, all });
     }
     if (inner.size > 0) idx.set(canonName(p.name), inner);
@@ -3250,13 +3051,14 @@ async function loadFirstCapturedLines(
     },
   });
   for (const r of rows) {
-    if (r.bookLine == null || !Number.isFinite(r.bookLine) || r.bookLine < 0) continue;
+    if (r.bookLine == null || !Number.isFinite(r.bookLine) || r.bookLine <= 0 ||
+        !identifiedBook(r.bookLineSource) || !(+r.predictedAt <= Date.now() && +r.predictedAt < +game.date)) continue;
     const inner =
       out.get(r.playerId) ??
       new Map<StatKind, { value: number; book: string; capturedAt: Date }>();
     inner.set(r.stat as StatKind, {
       value: r.bookLine,
-      book: r.bookLineSource ?? "unknown",
+      book: r.bookLineSource.trim(),
       capturedAt: r.predictedAt,
     });
     out.set(r.playerId, inner);
@@ -3372,16 +3174,29 @@ export function finalizePlayerMarkets(
     const median = market.medianLine;
     if (!Number.isFinite(median) || median <= 0) continue;
     const limit = Math.abs(sp.mid) * 0.12;
-    const shift = clamp((median - sp.mid) * anchorWeight, -limit, limit);
-    if (Math.abs(shift) < 0.05) continue;
+    const requested = clamp((median - sp.mid) * anchorWeight, -limit, limit);
+    const proposed = round(sp.mid + requested, 1);
+    if (Math.abs(requested) < 0.05 || proposed === sp.mid) continue;
+    // Count the proposed anchor when testing the 5- and 7-factor limits.
+    // Use only the remaining budget, leaving the model-only factors and
+    // range width intact. If a tighter cap would reverse or enlarge the
+    // anchor, omit it instead of moving the prediction away from consensus.
+    const { maxDelta } = cumulativeLimit(sp, round(proposed - sp.mid, 1));
+    const next = clamp(
+      proposed,
+      Math.ceil((sp.baseline - maxDelta) * 10 - 1e-8) / 10,
+      Math.floor((sp.baseline + maxDelta) * 10 + 1e-8) / 10,
+    );
+    if (next === sp.mid || next < Math.min(sp.mid, proposed) || next > Math.max(sp.mid, proposed)) continue;
+    const shift = round(next - sp.mid, 1);
     sp.rawMid = sp.mid;
-    sp.mid = round(sp.mid + shift, 1);
+    sp.mid = next;
     sp.low = Math.max(0, round(sp.low + shift, 1));
     sp.high = round(sp.high + shift, 1);
     sp.factors.push({
       label: "Market median anchor",
-      delta: round(shift, 2),
-      detail: `Median ${median.toFixed(1)} across ${market.bookCount} books, weighted at 15% with a 12% cap (${sp.rawMid.toFixed(1)} → ${sp.mid.toFixed(1)}).`,
+      delta: shift,
+      detail: `Median ${median.toFixed(1)} across ${market.bookCount} books, weighted at 15% with a 12% cap${next !== proposed ? " and limited by the cumulative cap" : ""} (${sp.rawMid.toFixed(1)} → ${sp.mid.toFixed(1)}).`,
     });
   }
   reconcilePraToComponents(projections);
@@ -4601,6 +4416,15 @@ export function applyContextFactorsToProjections(
   // SUPPRESSED when this layer fires.
   let minutesProjectionApplied = false;
   let minutesDeltaPct = 0;
+  // A minute restriction can replace a named stat factor. Keep the
+  // underlying risk even when it no longer has its own display label.
+  const returning = ctx.injuryReturn && ctx.injuryReturn.stintLengthGames >= 5 &&
+    ctx.injuryReturn.gamesBack <= 3;
+  for (const sp of projections) {
+    if (returning) (sp.risk ??= {}).injuryReturn = true;
+    const blowout = sp.factors.find(f => f.label === "Blowout risk (favored)");
+    if (blowout) (sp.risk ??= {}).blowoutReduction = Math.abs(blowout.delta);
+  }
   if (
     contributor.minutesPerGame != null &&
     contributor.seasonMinutesPerGame != null &&
@@ -4636,7 +4460,8 @@ export function applyContextFactorsToProjections(
       // coherent minutes model; "Blowout risk (favored)" only when the
       // projection actually contains a blowout-truncation component.
       reverseLegacyFactor(/·\s*Limited minutes$/, "Limited minutes");
-      if (minutesProj.components.some((c) => c.label === "Blowout truncation")) {
+      const blowout = minutesProj.components.find((c) => c.label === "Blowout truncation");
+      if (blowout) {
         reverseLegacyFactor(
           /·\s*Blowout risk \(favored\)$/,
           "Blowout risk (favored)",
@@ -4670,6 +4495,11 @@ export function applyContextFactorsToProjections(
         const scale = scalingFactor[sp.stat];
         if (scale == null) continue;
         const delta = sp.baseline * minutesDeltaPct * scale;
+        if (blowout) {
+          // Do not attribute minutes lost to fouls or injury to the blowout.
+          const lost = Math.min(-blowout.deltaMin, Math.max(0, -deltaMin));
+          (sp.risk ??= {}).blowoutReduction = sp.baseline * scale * lost / minutesProj.reference;
+        }
         if (Math.abs(delta) < 0.2) continue;
         sp.mid = round(sp.mid + delta, 1);
         sp.low = round(sp.low + delta, 1);
@@ -5128,6 +4958,14 @@ function reconcilePraToComponents(projections: StatProjection[]): void {
   pra.mid = round(pts.mid + reb.mid + ast.mid, 1);
   pra.low = round(pts.low + reb.low + ast.low, 1);
   pra.high = round(pts.high + reb.high + ast.high, 1);
+  const components = [pts, reb, ast];
+  if (components.some(p => p.risk)) {
+    pra.risk = {
+      injuryReturn: components.some(p => p.risk?.injuryReturn),
+      blowoutReduction: components.reduce((sum, p) => sum + (p.risk?.blowoutReduction ?? 0), 0),
+      variabilityWidening: components.reduce((sum, p) => sum + (p.risk?.variabilityWidening ?? 0), 0),
+    };
+  }
   // Use the same post-cap and post-market contributions as the displayed
   // components, including updated deltas and annotations.
   pra.factors = [
@@ -5184,21 +5022,19 @@ const CUMULATIVE_CAP_FRAC: Record<string, number> = {
   threes: 0.60,
   pra: 0.55,
 };
+function cumulativeLimit(sp: StatProjection, proposedDelta = 0) {
+  let cap = CUMULATIVE_CAP_FRAC[sp.stat] ?? 0.40;
+  // Tighten by 15% at 5–6 material terms, 25% at 7+. Exclude
+  // annotations and dust. Keep a 2-unit floor for low-volume stats.
+  const materialFactors = sp.factors.filter((f) => Math.abs(f.delta) >= 0.2).length +
+    Number(Math.abs(proposedDelta) >= 0.2);
+  if (materialFactors >= 7) cap *= 0.75;
+  else if (materialFactors >= 5) cap *= 0.85;
+  return { cap, maxDelta: Math.max(2, sp.baseline * cap) };
+}
 function clampCumulativeFactorDeltas(projections: StatProjection[]): void {
   for (const sp of projections) {
-    let cap = CUMULATIVE_CAP_FRAC[sp.stat] ?? 0.40;
-    // Factor-count tightening (July 2026). Reconciliation data shows
-    // predictions with 5+ stacked factors miss ~2.9× worse than
-    // 1-factor predictions (avg |miss| 6.47 vs 2.26) — big stacks are
-    // where correlated/overlapping signals compound, so the more
-    // factors that fired, the less headroom the sum deserves. Tighten
-    // the cap 15% at 5-6 factors and 25% at 7+. Counts only factors
-    // that actually moved the projection (annotation rows and dust
-    // deltas excluded).
-    const materialFactors = sp.factors.filter((f) => Math.abs(f.delta) >= 0.2).length;
-    if (materialFactors >= 7) cap *= 0.75;
-    else if (materialFactors >= 5) cap *= 0.85;
-    const maxDelta = Math.max(2.0, sp.baseline * cap); // floor at 2.0 to avoid trivial caps on low-baseline stats
+    const { cap, maxDelta } = cumulativeLimit(sp);
     const currentDelta = sp.mid - sp.baseline;
     if (Math.abs(currentDelta) <= maxDelta) continue;
     const cappedDelta = Math.sign(currentDelta) * maxDelta;
@@ -5650,6 +5486,7 @@ function canonName(s: string): string {
 // v33: correct per-shot scoring, defensive form, minutes, market direction and centered calibration.
 // v34: one recent-form prior, measured zeroes and residual-based factor calibration.
 // v35: sample player factor corrections by game and exclude partial results.
+// v36: retire live residual fits and use pregame spreads once.
 export { PLAYER_PROJECTION_VERSION } from "./projectionVersion";
 
 // ---------------------------------------------------------------------------
@@ -8442,6 +8279,9 @@ export type StatKind = "points" | "rebounds" | "assists" | "threes" | "pra";
 
 export interface StatProjection {
   stat: StatKind;
+  // Ranking inputs, in the projected stat's units before cumulative caps.
+  // Kept separate from midpoint deltas, since variability only widens bands.
+  risk?: { injuryReturn?: boolean; blowoutReduction?: number; variabilityWidening?: number };
   baseline: number;
   low: number;
   mid: number;
@@ -8474,10 +8314,8 @@ export interface StatProjection {
     value: number;
     book: string;
     capturedAt: string;
-    // True when this line is the FIRST CAPTURE (pregame snapshot,
-    // locked at first analyze). False/absent when it's a fresh
-    // post-tipoff value (live in-game line that may have drifted
-    // away from the pregame line as players have hot/cold starts).
+    // An explicit false marks a live line. Older captures may omit
+    // this flag; their own clock must still verify as pregame.
     // Frontend uses this to color pregame lines in default style and
     // live lines in a distinct (warning) color so the user always
     // knows which number they're looking at.
@@ -8489,7 +8327,7 @@ export interface StatProjection {
   // strong market consensus that 20.5 is the right number; if the books
   // are scattered between 18.5 and 22.5, the market is also unsure and
   // the edge is more contested.
-  bookLines?: Array<{ book: string; line: number; oddsAmerican?: number | null }>;
+  bookLines?: Array<{ book: string; line: number; capturedAt?: string; oddsAmerican?: number | null }>;
   // First-captured line for this prop (sticky from PlayerPropPrediction
   // snapshot, locked at first prediction time per the calibration
   // workflow). Compared against the same source’s latest line to detect
@@ -9277,6 +9115,10 @@ function baselineSigmaShareFor(stat: StatKind): number {
     : 0.3;
 }
 
+// A defined, empty map keeps the fixed hard exclusions in resolveCorrection.
+// Historical player multipliers are available only for offline comparisons.
+export const LIVE_FACTOR_CORRECTIONS: FactorCorrections = Object.freeze({});
+
 // Post-process a StatProjection by applying per-factor corrections
 // learned from past reconciled picks. Each factor's delta gets
 // multiplied by its empirical scale ("Heating up" overshoots →
@@ -9438,12 +9280,8 @@ export function projectAllStats(
     // scoring). Old symmetric blowout penalized both sides equally;
     // CTG data shows underdog stars actually +1-2 PPG in blowouts.
     projectedSignedMargin?: number;
-    // Per-factor calibration learned from reconciled past picks. When
-    // present, each emitted factor's delta is scaled by the
-    // corresponding empirical correction so factors that historically
-    // overshoot get shrunk and factors that consistently undershoot
-    // get amplified. Null/undefined for cold-start cases — projections
-    // run with raw factor weights, no calibration applied.
+    // The analyzer passes LIVE_FACTOR_CORRECTIONS for fixed exclusions.
+    // Offline replay alone supplies estimated multipliers here.
     factorCorrections?: FactorCorrections | null;
     // Player archetype tag for tier-2 calibration lookup. Computed
     // upstream by classifyArchetype() so we don't recompute per-stat.
@@ -9608,17 +9446,8 @@ export function projectAllStats(
     );
   }
 
-  // Apply per-factor calibration learned from past reconciled picks
-  // BEFORE composing PRA. Each component factor's delta gets multiplied
-  // by its empirical scale, then mid/low/high are rebuilt from the
-  // corrected deltas. Order matters: PRA must inherit
-  // calibrated component factors. If we composed PRA first and then
-  // calibrated, the per-factor lookup would miss because PRA labels
-  // are prefixed ("Points · Heating up" vs the corrections-dictionary
-  // key "Heating up"), so PRA would silently keep RAW factor deltas
-  // while the points stat used the calibrated ones — which is exactly
-  // what produced PRA mids that didn't match points + reb + ast (e.g.
-  // Dosunmu PRA showing 35.1 while components summed to 29.8).
+  // Apply fixed exclusions, or experimental scales in an offline replay,
+  // before composing PRA so its components stay consistent.
   if (ctx?.factorCorrections) {
     for (let i = 0; i < projections.length; i++) {
       projections[i] = applyFactorCorrectionsToProjection(
@@ -9716,6 +9545,7 @@ export function projectAllStats(
     const newHigh = sp.high + widenAmt;
     projections[i] = {
       ...sp,
+      risk: { ...sp.risk, variabilityWidening: widenAmt },
       low: round(newLow, 1),
       high: round(newHigh, 1),
       // Note: we do NOT push a factor entry for this. The factor list
@@ -9870,7 +9700,7 @@ function computeProjection(
   // Form clip widened ±2 → ±3.5. Audit found the prior clip squashed
   // legitimate 8-game hot/cold streaks (LAT mid-March, OKC mid-Feb)
   // that empirically moved margins by 5-7 pts. Coefficient stays 0.12;
-  // only the clip changes, so calibration loop catches over-emission.
+  // only the clip changes. Evaluate this rule against future outcomes.
   const formMarginAdj = clamp((home.form.avgMargin - away.form.avgMargin) * 0.12, -3.5, 3.5);
   // Net-rating clip widened ±2.5 → ±4. A top-vs-bottom matchup
   // (BOS @ WAS, current netRating gap ~18) now lands at ±3.2 instead

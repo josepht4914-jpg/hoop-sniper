@@ -195,7 +195,7 @@ test("an outage and 100 concurrent public reads trigger zero SQL and no addition
   } finally { await app.close(); }
 });
 
-test("empty best-bet slates and schedule hits reuse results until a scheduled write", async () => {
+test("empty picks expire after two minutes independently of the schedule and scheduled writes", async () => {
   const app = buildServer();
   const fetch = jest.spyOn(best, "getOrComputeSnapshot").mockResolvedValue({
     source: "route-fallback", slateDate: best.slateDateCT(), cached: false,
@@ -210,13 +210,16 @@ test("empty best-bet slates and schedule hits reuse results until a scheduled wr
     };
     await read();
     const clock = Date.now();
-    jest.spyOn(Date, "now").mockReturnValue(clock + 11 * 60_000);
+    const time = jest.spyOn(Date, "now").mockReturnValue(clock + 60_000);
     await read();
     expect(fetch).toHaveBeenCalledTimes(1);
+    time.mockReturnValue(clock + 2 * 60_000);
+    await read();
+    expect(fetch).toHaveBeenCalledTimes(2);
     expect(games).toHaveBeenCalledTimes(1);
     clearGameCaches();
     await read();
-    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenCalledTimes(3);
     expect(games).toHaveBeenCalledTimes(2);
   } finally { await app.close(); }
 });

@@ -146,7 +146,7 @@ describe("historical player split calculations", () => {
   });
 });
 
-import { selectCapturedGameMarkets, blendCapturedGameMarkets } from "../../src/services/analytics/matchupAnalyzer";
+import { selectCapturedGameMarkets, blendCapturedGameMarkets, finalMarginProbability } from "../../src/services/analytics/matchupAnalyzer";
 import type { GameLines } from "../../src/services/lines/sportsbookLines";
 describe("game market independence", () => {
   const base: GameLines = {gameId:"g",homeTeam:"H",awayTeam:"A",spread:[],total:[],h2h:[],playerProps:{},
@@ -157,7 +157,7 @@ describe("game market independence", () => {
       total:[{book:"B",market:"total",line:240,fetchedAt:base.fetchedAt}],
     },"H");
     expect(quote).toEqual({total:240,totalBook:"B"});
-    expect(blendCapturedGameMarkets(5,220,quote!)).toEqual({margin:5,total:226,bookWinProb:null});
+    expect(blendCapturedGameMarkets(5,220,quote!)).toEqual({margin:5,total:226});
   });
   it("rejects conflicting main quotes per book and market before grading", () => {
     const spread = (book: string, team: string, line: number, isAlternate = false) =>
@@ -184,6 +184,11 @@ describe("game market independence", () => {
     const blend=blendCapturedGameMarkets(5,220,quote!);
     expect(blend.margin).toBe(2.6);
     expect(blend.total).toBe(220);
-    expect(blend.bookWinProb).toBeCloseTo(1/(1+Math.exp(3/5.8)));
+    expect(finalMarginProbability(blend.margin)).toBeCloseTo(1/(1+Math.exp(-2.6/5.8)), 12);
+  });
+  it("enters a spread once through the home margin", () => {
+    const blend = blendCapturedGameMarkets(0, 222, { homeSpread: -10 });
+    expect(blend).toEqual({ margin: 3, total: 222 });
+    expect(finalMarginProbability(blend.margin)).toBeCloseTo(1/(1+Math.exp(-3/5.8)), 12);
   });
 });

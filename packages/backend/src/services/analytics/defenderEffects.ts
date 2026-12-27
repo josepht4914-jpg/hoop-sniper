@@ -245,9 +245,6 @@ export async function recomputeDefenderEffects(
     `[defenderEffects] garbage-time filtered ${garbageTimeFiltered} of ${rows.length} matchup rows`,
   );
 
-  // Wholesale-replace strategy. Mirrors teammateOutEffects.ts.
-  await prisma.defenderShooterEffect.deleteMany({});
-
   // Compute per-shooter baselines once.
   const baselines = new Map<
     string,
@@ -376,16 +373,15 @@ export async function recomputeDefenderEffects(
     });
   }
 
-  if (toWrite.length > 0) {
-    // Chunked createMany to stay under Postgres's parameter limit
-    // (~65k params; with ~22 columns per row, 2000 rows fits cleanly).
-    const CHUNK = 2000;
-    for (let i = 0; i < toWrite.length; i += CHUNK) {
-      await prisma.defenderShooterEffect.createMany({
-        data: toWrite.slice(i, i + CHUNK),
-        skipDuplicates: true,
-      });
+  // Prisma batches these lazy writes in one transaction. An empty
+  // source or failed insert must leave the last valid generation intact.
+  if (toWrite.length) {
+    const batches = [];
+    for (let i = 0; i < toWrite.length; i += 1000) {
+      batches.push(prisma.defenderShooterEffect.createMany({ data: toWrite.slice(i, i + 1000) }));
     }
+    await prisma.$transaction([prisma.defenderShooterEffect.deleteMany({}), ...batches],
+      { isolationLevel: "Serializable" });
     result.pairsWritten = toWrite.length;
   }
   return result;

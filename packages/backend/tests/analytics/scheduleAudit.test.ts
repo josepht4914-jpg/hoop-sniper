@@ -139,3 +139,25 @@ it("leaves first-time finals to the normal reconciler", async () => {
   await ingestNbaSchedule({fetchImpl});
   expect(write.mock.calls[0][0].update).not.toHaveProperty("predictions");
 });
+
+it.each([
+  null, {}, { leagueSchedule: {} },
+  { leagueSchedule: { seasonYear: "2025-26", gameDates: [] } },
+  { leagueSchedule: { seasonYear: "2025-26", gameDates: [{ games: [] }] } },
+  { leagueSchedule: { seasonYear: "2025-26", gameDates: [{ games: "missing" }] } },
+  { leagueSchedule: { seasonYear: "2025-26", gameDates: [{ games: [feed, {}] }] } },
+  { leagueSchedule: { seasonYear: "2025-26", gameDates: [{ games: [{ ...feed, awayTeam: null }] }] } },
+])("rejects a malformed whole-season response before ingesting a partial feed %#", async payload => {
+  const read = jest.spyOn(prisma.team, "findMany").mockResolvedValue([]);
+  await expect(ingestNbaSchedule({
+    includeUpcoming: false, fetchImpl: async () => Response.json(payload),
+  })).rejects.toThrow("Invalid NBA schedule");
+  expect(read).not.toHaveBeenCalled();
+});
+
+it("accepts a complete schedule with no finals in the requested window", async () => {
+  const {write, fetchImpl} = setupSchedule(current, [{...feed, gameStatus: 2}]);
+  expect(await ingestNbaSchedule({fetchImpl, includeUpcoming: false, since: tip, until: tip}))
+    .toMatchObject({gamesUpserted: 0, skipReasons: {notYetPlayed: 1}});
+  expect(write).not.toHaveBeenCalled();
+});

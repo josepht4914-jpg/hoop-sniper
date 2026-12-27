@@ -1,3 +1,4 @@
+import { PLAYER_PROJECTION_VERSION } from "../../src/services/analytics/projectionVersion";
 import type { PrismaClient } from "@prisma/client";
 import {
   applyCorrections, getCurrentCorrections, getCalibrationSummary,
@@ -92,7 +93,7 @@ describe("game-level forecast integrity", () => {
       matchupPrediction: {
         findMany: async (query: unknown) => {
           expect(query).toMatchObject({
-            where: { reconciledAt: { lt: past }, correctionVersion: { startsWith: "v7-pregame:" } },
+            where: { reconciledAt: { lt: past }, correctionVersion: { startsWith: `v7-pregame:${PLAYER_PROJECTION_VERSION}:` } },
           });
           return rows;
         },

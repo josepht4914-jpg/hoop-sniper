@@ -102,10 +102,8 @@ export async function recomputeTeammateOutEffects(
   const cutoff = new Date(asOfMs - LOOKBACK_DAYS * 86400000);
   const teams = await prisma.team.findMany({ select: { id: true } });
 
-  // We rebuild the entire table from scratch each run. Simpler than
-  // diff-and-update; the table is small (~14k rows max league-wide)
-  // so a wholesale replace is cheap.
-  await prisma.teammateOutEffect.deleteMany({});
+  // Collect every team before replacing the last successful generation.
+  const pending: NonNullable<Parameters<typeof prisma.teammateOutEffect.createMany>[0]>[] = [];
 
   for (const team of teams) {
     try {
@@ -414,16 +412,20 @@ export async function recomputeTeammateOutEffects(
       result.pairsSkipped += Math.max(0, gameRecords.length * P - rowsToWrite.length);
 
       if (rowsToWrite.length > 0) {
-        await prisma.teammateOutEffect.createMany({
-          data: rowsToWrite,
-          skipDuplicates: true,
-        });
-        result.pairsWritten += rowsToWrite.length;
+        pending.push({ data: rowsToWrite });
       }
       result.teamsProcessed++;
     } catch (e) {
       result.errors.push(`team ${team.id}: ${(e as Error).message}`);
     }
+  }
+  if (!result.errors.length && pending.length) {
+    await prisma.$transaction([
+      prisma.teammateOutEffect.deleteMany({}),
+      ...pending.map(batch => prisma.teammateOutEffect.createMany(batch)),
+    ], { isolationLevel: "Serializable" });
+    result.pairsWritten = pending.reduce((n, batch) =>
+      n + (Array.isArray(batch.data) ? batch.data.length : 1), 0);
   }
   return result;
 }
