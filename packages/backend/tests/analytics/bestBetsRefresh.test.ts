@@ -322,3 +322,34 @@ it("skips historical weights when no usable expert vote exists", async () => {
   await computeBestBets(db, now);
   expect(weights).toHaveBeenCalledTimes(1);
 });
+
+it.each(["fresh", "old price", "old model", "unstamped", "other tip"])(
+  "postponed same-ID picks require a replacement report and prices after the archived tip (%s)", async scenario => {
+    const prior = new Date(+now - 30 * 60_000).toISOString();
+    const locked = { gameId: "g", gameDate: prior, stat: "points" };
+    const payload = { ...empty, data: [locked] };
+    const quote = new Date(+now - (scenario === "old price" ? 30 : 5) * 60_000);
+    const { db, game, votes } = setup({ ...fallback, payload }, later, quote);
+    const generatedAt = scenario === "old model" ? earlier : now;
+    const issuedTip = scenario === "other tip" ? prior : later.toISOString();
+    Object.assign(game.matchupAnalyses[0], {
+      generatedAt, modelProjection: {
+        ...(scenario === "unstamped" ? {} : { issuedTip }),
+        impliedTotal: 240, impliedMargin: 8,
+        markets: { observedAt: quote.toISOString(), total: 218, totalBook: "A" },
+      },
+    });
+    db.matchupPrediction.findMany = jest.fn().mockResolvedValue([{ gameId: "g", predictedAt: now }]);
+    votes.mockResolvedValue([vote]);
+    const { result } = await getOrComputeSnapshot(db, { now });
+    expect(result.data[result.data.length - 1]).toEqual(locked);
+    if (scenario === "fresh") {
+      expect(result.data).toHaveLength(2);
+      expect(result.data[0]).toMatchObject({ gameDate: later.toISOString(), expertAgree: 0 });
+      expect(result.gameBets).toMatchObject([{ gameDate: later.toISOString(), market: "total" }]);
+    } else {
+      expect(result.data).toEqual([locked]);
+      expect(result.gameBets).toEqual([]);
+    }
+  },
+);

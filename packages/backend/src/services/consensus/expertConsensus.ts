@@ -29,6 +29,7 @@ import { mkdtempSync, writeFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import type { PrismaClient } from "@prisma/client";
+import { isDatabaseQuotaError } from "../observability/databaseAvailability";
 import { claudeMessage, hasClaudeApiKey } from "../ai/claude";
 import { geminiMessage, hasGeminiApiKey } from "../ai/gemini";
 
@@ -1796,6 +1797,7 @@ export async function fetchExpertConsensus(
       const stat = result.perSource[source];
       if (stat) stat.picksWritten++;
     } catch (e) {
+      if (isDatabaseQuotaError(e)) throw e;
       writeFailed = true;
       result.errors.push(
         `upsert ${pick.playerName} ${pick.stat}: ${(e as Error).message}`,

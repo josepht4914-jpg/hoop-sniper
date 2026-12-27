@@ -51,25 +51,20 @@ export async function recomputeRefereeFoulStats(
   prisma: PrismaClient,
 ): Promise<RecomputeRefereeStatsResult> {
   // Look back ~6 months for a meaningful season sample.
-  const since = new Date(Date.now() - 180 * 86_400_000);
+  const now = new Date();
+  const since = new Date(+now - 180 * 86_400_000);
 
-  // Per-game team FTA + total points, indexed by gameId. Used as
-  // both the league baseline and the per-ref aggregation source.
+  // Select the same finals for the league baseline and each official.
   const games = await prisma.game.findMany({
     where: {
-      ...priorFinals(new Date()),
-      date: { gte: since, lt: new Date() },
+      ...priorFinals(now),
+      date: { gte: since, lt: now },
     },
     select: {
       id: true,
       homeScore: true,
       awayScore: true,
       gameOfficials: { select: { officialId: true } },
-      // Per-game team FTA = sum of all box-score FT attempts ÷ 2
-      // (PlayerGameLog has no teamId, so we approximate per-team by
-      // halving the total — this is fine since we use it as a relative
-      // signal vs league average, not as an absolute team-FTA.)
-      playerGameLogs: { where: { minutes: { gt: 0 } }, select: { ftAttempted: true } },
     },
   });
   if (games.length === 0) {
@@ -81,50 +76,26 @@ export async function recomputeRefereeFoulStats(
     };
   }
 
-  // Per-game total FTA (sum across both teams, then ÷ 2 to get
-  // per-team avg). Per-game total points = home + away.
-  type GameSummary = {
-    totalFta: number;
-    teamFta: number;
-    totalPoints: number;
-    fouls: number; // proxy via FTA / 2
-  };
-  const gameSummaries = new Map<string, GameSummary>();
+  // Return at most one total per selected game, regardless of roster size.
+  const totals = await prisma.playerGameLog.groupBy({
+    by: ["gameId"],
+    where: { gameId: { in: games.map(g => g.id) }, minutes: { gt: 0 } },
+    _sum: { ftAttempted: true },
+  });
+  const attempts = new Map(totals.map(t => [t.gameId, t._sum.ftAttempted] as const));
+  const refAccum = new Map<string, { games: number; ftaSum: number; totalSum: number }>();
   let leagueFtaTotal = 0;
   let leaguePointsTotal = 0;
   let leagueGames = 0;
   for (const g of games) {
     // Missing box scores are unknown. A recorded zero remains a valid observation.
-    if (g.homeScore == null || g.awayScore == null || !g.playerGameLogs.length) continue;
-    const totalFta = g.playerGameLogs.reduce(
-      (s: number, l: { ftAttempted: number | null }) => s + (l.ftAttempted ?? 0),
-      0,
-    );
-    const teamFta = totalFta / 2; // approximate per-team average
+    const totalFta = attempts.get(g.id);
+    if (g.homeScore == null || g.awayScore == null || totalFta == null) continue;
+    const teamFta = totalFta / 2; // Both teams share the game total.
     const totalPoints = g.homeScore + g.awayScore;
-    gameSummaries.set(g.id, {
-      totalFta,
-      teamFta,
-      totalPoints,
-      fouls: 0, // placeholder — not all data sources provide team fouls
-    });
     leagueFtaTotal += teamFta;
     leaguePointsTotal += totalPoints;
     leagueGames++;
-  }
-  const leagueAvgFta = leagueGames > 0 ? leagueFtaTotal / leagueGames : 0;
-  const leagueAvgTotal = leagueGames > 0 ? leaguePointsTotal / leagueGames : 0;
-
-  // Per-ref aggregation.
-  type RefAccum = {
-    games: number;
-    ftaSum: number;
-    totalSum: number;
-  };
-  const refAccum = new Map<string, RefAccum>();
-  for (const g of games) {
-    const summary = gameSummaries.get(g.id);
-    if (!summary) continue;
     for (const ro of g.gameOfficials) {
       const cur = refAccum.get(ro.officialId) ?? {
         games: 0,
@@ -132,11 +103,13 @@ export async function recomputeRefereeFoulStats(
         totalSum: 0,
       };
       cur.games++;
-      cur.ftaSum += summary.teamFta;
-      cur.totalSum += summary.totalPoints;
+      cur.ftaSum += teamFta;
+      cur.totalSum += totalPoints;
       refAccum.set(ro.officialId, cur);
     }
   }
+  const leagueAvgFta = leagueGames > 0 ? leagueFtaTotal / leagueGames : 0;
+  const leagueAvgTotal = leagueGames > 0 ? leaguePointsTotal / leagueGames : 0;
 
   // Wholesale-replace strategy.
   const toWrite: Array<{

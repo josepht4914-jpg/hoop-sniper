@@ -170,7 +170,9 @@ function ctOffsetMinutes(at: Date): number {
   return Math.round((fauxUtcMs - at.getTime()) / 60_000);
 }
 
-export async function computeBestBets(prisma: PrismaClient, now = new Date()): Promise<BestBetsResult> {
+export async function computeBestBets(
+  prisma: PrismaClient, now = new Date(), archivedTips?: ReadonlyMap<string, number>,
+): Promise<BestBetsResult> {
   // Window: ALL of TONIGHT's calendar games — pre-tip, in-progress, AND
   // already-final — until midnight CT rolls over to tomorrow.
   //
@@ -224,7 +226,19 @@ export async function computeBestBets(prisma: PrismaClient, now = new Date()): P
   // (NYK won) would surface in tonight's best-bets list even though
   // the games will never be played.
   const upcoming = (await filterClosedPlayoffSeries(prisma, rawUpcoming, now))
-    .filter(g => g.date <= now || (g.homeScore == null && g.awayScore == null));
+    .filter(g => {
+      const priorTip = archivedTips?.get(g.id);
+      if (priorTip != null) {
+        // Keep the old evidence in the snapshot. A fresh report must
+        // explicitly identify the replacement tip, even on legacy data.
+        const report = g.matchupAnalyses[0];
+        const summary = report?.modelProjection;
+        if (g.date <= now || !report || +report.generatedAt <= priorTip ||
+            !summary || typeof summary !== "object" || !("issuedTip" in summary) ||
+            summary.issuedTip !== g.date.toISOString()) return false;
+      }
+      return g.date <= now || (g.homeScore == null && g.awayScore == null);
+    });
   if (!upcoming.length) {
     return { data: [], gameBets: [], totalQualifying: 0, totalQualifyingGames: 0 };
   }
@@ -251,6 +265,7 @@ export async function computeBestBets(prisma: PrismaClient, now = new Date()): P
         (ep.side !== "over" && ep.side !== "under")) continue;
     const game = gameById.get(ep.gameId);
     if (!game || ep.fetchedAt >= game.date || ep.fetchedAt > now ||
+        +ep.fetchedAt <= (archivedTips?.get(game.id) ?? 0) ||
         (game.date > now && game.updatedAt > ep.fetchedAt)) continue;
     const key = JSON.stringify([ep.gameId, ep.playerId, ep.stat, ep.line, ep.source]);
     if (seen.has(key)) continue;
@@ -336,7 +351,8 @@ export async function computeBestBets(prisma: PrismaClient, now = new Date()): P
         if (!stat || !STRONG_EDGE[stat]) continue;
         const mid = typeof sp.mid === "number" ? sp.mid : null;
         const bl = verifiedPropQuote(sp.bookLine, +now, +game.date);
-        if (!bl || mid == null || !Number.isFinite(mid)) continue;
+        if (!bl || mid == null || !Number.isFinite(mid) ||
+            Date.parse(bl.capturedAt) <= (archivedTips?.get(game.id) ?? 0)) continue;
         const lineValue = bl.value;
         const edgeRaw = mid - lineValue;
         const absEdge = Math.abs(edgeRaw);
@@ -523,6 +539,9 @@ export async function computeBestBets(prisma: PrismaClient, now = new Date()): P
     if (!game) continue;
     const pair = marketPair(mp, game.matchupAnalyses[0], game.date, now, game.updatedAt);
     if (!pair) continue;
+    const priorTip = archivedTips?.get(game.id);
+    if (priorTip != null && (Date.parse(pair.observedAt) <= priorTip ||
+        pair.generatedAt !== game.matchupAnalyses[0]?.generatedAt.toISOString())) continue;
     const label = `${game.awayTeam.abbreviation} @ ${game.homeTeam.abbreviation}`;
     if (pair.total != null && pair.total > 0 && identifiedBook(pair.totalBook)) {
       const edge = pair.projectedTotal - pair.total;

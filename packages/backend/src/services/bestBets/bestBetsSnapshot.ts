@@ -79,8 +79,8 @@ function freezeStarted<T extends { gameId: string; gameDate: string }>(
   previous: T[], fresh: T[], now: Date, limit: number,
 ): T[] {
   const locked = previous.filter(b => Date.parse(b.gameDate) <= +now);
-  const lockedIds = new Set(locked.map(b => b.gameId));
-  const open = fresh.filter(b => Date.parse(b.gameDate) > +now && !lockedIds.has(b.gameId));
+  // New rows have already passed the schedule and prior-tip checks.
+  const open = fresh.filter(b => Date.parse(b.gameDate) > +now);
   return [...open.slice(0, limit), ...locked];
 }
 
@@ -163,7 +163,14 @@ async function readBoard(
     throw err;
   }
 
-  const live = await computeBestBets(prisma, now);
+  // A postponement may keep its game ID. Require fresh evidence after
+  // the last archived tip across both markets before re-opening it.
+  const archivedTips = new Map<string, number>();
+  if (previous) for (const row of [...previous.data, ...previous.gameBets]) {
+    const tip = Date.parse(row.gameDate);
+    if (tip <= +now) archivedTips.set(row.gameId, Math.max(tip, archivedTips.get(row.gameId) ?? 0));
+  }
+  const live = await computeBestBets(prisma, now, archivedTips);
   if (previous) {
     live.data = freezeStarted(previous.data, live.data, now, 25);
     live.gameBets = freezeStarted(previous.gameBets, live.gameBets, now, 10);

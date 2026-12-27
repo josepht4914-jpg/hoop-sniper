@@ -1,5 +1,6 @@
 import { PLAYER_PROJECTION_VERSION } from "../../src/services/analytics/projectionVersion";
-import type { PrismaClient } from "@prisma/client";
+import { Prisma, type PrismaClient } from "@prisma/client";
+import { runRefreshTick } from "../../src/services/consensus/expertConsensusScheduler";
 import {
   reconcileExpertPicks,
   getSourceAccuracy,
@@ -99,17 +100,33 @@ afterEach(() => {
   global.fetch = nativeFetch;
 });
 
-function grade(opts: { score?: typeof final; vote?: Partial<typeof vote>; logs?: unknown[] } = {}) {
-  const update = jest.fn();
+const earlyVote = { ...vote, fetchedAt: new Date(+past - hour) };
+function gradeBatch(
+  picks: (typeof vote)[],
+  scores: (typeof final | typeof game)[],
+  logs: (typeof box & { gameId: string })[],
+) {
+  const readPicks = jest.fn(async () => picks);
+  const readGames = jest.fn(async ({ where }: { where: { id: { in: string[] } } }) =>
+    scores.filter((g) => where.id.in.includes(g.id)),
+  );
+  const readLogs = jest.fn(async ({ where }: { where: { gameId: { in: string[] } } }) =>
+    logs.filter((l) => where.gameId.in.includes(l.gameId)),
+  );
+  const update = jest.fn().mockResolvedValue({ count: 1 });
   const db = dbAs({
-    game: { findUnique: async () => opts.score ?? final },
-    playerGameLog: { findMany: async () => opts.logs ?? [box] },
-    expertPick: {
-      findMany: async () => [{ ...vote, fetchedAt: new Date(+past - hour), ...opts.vote }],
-      update,
-    },
+    game: { findMany: readGames },
+    playerGameLog: { findMany: readLogs },
+    expertPick: { findMany: readPicks, updateMany: update },
   });
-  return { db, update };
+  return { db, readPicks, readGames, readLogs, update };
+}
+function grade(opts: { score?: typeof final; vote?: Partial<typeof vote>; logs?: (typeof box)[] } = {}) {
+  return gradeBatch(
+    [{ ...earlyVote, ...opts.vote }],
+    [opts.score ?? final],
+    (opts.logs ?? [box]).map((log) => ({ ...log, gameId: final.id })),
+  );
 }
 it.each(["over", "under"])("keeps an exact %s push out of the expert win/loss denominator", async (side) => {
   const { db, update } = grade({ vote: { side } });
@@ -136,6 +153,88 @@ it("excludes expert calls at tip and games with tied scores", async () => {
   const tie = grade({ score: { ...final, awayScore: 110 } });
   await reconcileExpertPicks(tie.db);
   expect(tie.update).not.toHaveBeenCalled();
+});
+it("skips lookups for an empty queue and skips logs when no game is eligible", async () => {
+  const empty = gradeBatch([], [], []);
+  expect(await reconcileExpertPicks(empty.db)).toEqual({
+    reconciled: 0, pendingNoFinal: 0, ungradable: 0, errors: [],
+  });
+  expect(empty.readGames).not.toHaveBeenCalled();
+  expect(empty.readLogs).not.toHaveBeenCalled();
+  const scores = [
+    { ...game, id: "null", date: past },
+    { ...final, id: "zero", awayScore: 0 },
+    { ...final, id: "tie", homeScore: final.awayScore },
+    { ...final, id: "now", date: now },
+    { ...final, id: "future", date: tip },
+  ];
+  const picks = [...scores, { id: "missing" }].map(({ id }) => ({ ...earlyVote, id, gameId: id }));
+  const pending = gradeBatch(picks, scores, []);
+  expect((await reconcileExpertPicks(pending.db)).pendingNoFinal).toBe(picks.length);
+  expect(pending.readGames).toHaveBeenCalledTimes(1);
+  expect(pending.readLogs).not.toHaveBeenCalled();
+  expect(pending.update).not.toHaveBeenCalled();
+});
+it("keeps the same player separate across finals and requests logs only for those finals", async () => {
+  const { db, readGames, readLogs, update } = gradeBatch(
+    [
+      { ...earlyVote, id: "over" },
+      { ...earlyVote, id: "other", gameId: "b" },
+      { ...earlyVote, id: "under", side: "under" },
+      { ...earlyVote, id: "future", gameId: "f" },
+    ],
+    [{ ...final, id: "b" }, { ...final, id: "f", date: tip }, final],
+    [{ ...box, gameId: "b", points: 16 }, { ...box, gameId: "g", points: 28 }],
+  );
+  expect(await reconcileExpertPicks(db)).toEqual({
+    reconciled: 3, pendingNoFinal: 1, ungradable: 0, errors: [],
+  });
+  expect(readGames).toHaveBeenCalledTimes(1);
+  expect(readGames.mock.calls[0][0].where.id.in.slice().sort()).toEqual(["b", "f", "g"]);
+  expect(readLogs).toHaveBeenCalledTimes(1);
+  expect(readLogs.mock.calls[0][0].where.gameId.in.slice().sort()).toEqual(["b", "g"]);
+  expect(readLogs.mock.calls[0][0]).toMatchObject({ select: { gameId: true, playerId: true } });
+  const outcomes = Object.fromEntries(update.mock.calls.map(([{ where, data }]) => {
+    expect(where.reconciledAt).toBeNull();
+    return [where.id, [data.actualValue, data.hit]];
+  }));
+  expect(outcomes).toEqual({ over: [28, true], under: [28, false], other: [16, false] });
+});
+it("applies the missing-player grace period per game only when a box score exists", async () => {
+  const scores = [
+    { ...final, id: "absent" },
+    { ...final, id: "recent", date: new Date(+now - 4 * hour + 1) },
+    { ...final, id: "elapsed", date: new Date(+now - 4 * hour) },
+  ];
+  const { db, readLogs, update } = gradeBatch(
+    scores.map(({ id }) => ({ ...earlyVote, id, gameId: id })),
+    scores,
+    ["recent", "elapsed"].map((gameId) => ({ ...box, gameId, playerId: "teammate" })),
+  );
+  expect(await reconcileExpertPicks(db)).toEqual({
+    reconciled: 0, pendingNoFinal: 2, ungradable: 1, errors: [],
+  });
+  expect(readLogs.mock.calls[0][0].where).toEqual({ gameId: { in: ["absent", "recent", "elapsed"] } });
+  expect(update).toHaveBeenCalledTimes(1);
+  expect(update.mock.calls[0][0]).toMatchObject({
+    where: { id: "elapsed" }, data: { actualValue: null, hit: null },
+  });
+});
+it("bounds reads for a backlog and continues grading after an individual write fails", async () => {
+  const ids = Array.from({ length: 201 }, (_, i) => String(i));
+  const { db, readPicks, readGames, readLogs, update } = gradeBatch(
+    ids.map((id) => ({ ...earlyVote, id, gameId: id })),
+    ids.map((id) => ({ ...final, id })),
+    ids.map((gameId) => ({ ...box, gameId, points: 25 })),
+  );
+  update.mockRejectedValueOnce(Error("write failed"));
+  expect(await reconcileExpertPicks(db)).toEqual({
+    reconciled: 200, pendingNoFinal: 0, ungradable: 0, errors: ["0: write failed"],
+  });
+  expect(readPicks).toHaveBeenCalledTimes(1);
+  expect(readGames.mock.calls.map(([q]) => q.where.id.in.length)).toEqual([200, 1]);
+  expect(readLogs.mock.calls.map(([q]) => q.where.gameId.in.length)).toEqual([200, 1]);
+  expect(update.mock.calls.map(([q]) => q.where.id)).toEqual(ids);
 });
 it("shrinks source weights once and isolates databases", async () => {
   function db(hit: boolean) {
@@ -854,4 +953,50 @@ it("never combines an opening game line with a later locked prediction", async (
   expect(await getLinesForGame("g")).toMatchObject({ spread: [], total: [] });
   expect((await getLinesForGame("g"))?.spread).toHaveLength(2);
   expect(global.fetch).not.toHaveBeenCalled();
+});
+
+it("halts a grading backlog at the first quota denial", async () => {
+  const denied = new Prisma.PrismaClientInitializationError("quota exceeded", "6", "P1001");
+  const { db, update } = gradeBatch([earlyVote, { ...earlyVote, id: "second" }],
+    [final], [{ ...box, gameId: final.id }]);
+  update.mockRejectedValueOnce(denied);
+  await expect(reconcileExpertPicks(db)).rejects.toBe(denied);
+  expect(update).toHaveBeenCalledTimes(1);
+});
+
+it("propagates database quota denial before scanning another game and releases the tick lock", async () => {
+  const denied = new Prisma.PrismaClientInitializationError("quota exceeded", "6", "P1001");
+  const findUnique = jest.fn().mockRejectedValue(denied);
+  const findMany = jest.fn().mockResolvedValue([{ id: "g", date: tip }, { id: "b", date: tip }]);
+  const db = dbAs({ game: { findMany, findUnique }, expertPick: { findMany: async () => [] } });
+  await expect(runRefreshTick(db)).rejects.toBe(denied);
+  expect(findUnique).toHaveBeenCalledTimes(1);
+  await expect(runRefreshTick(db)).rejects.toBe(denied);
+  expect(findUnique).toHaveBeenCalledTimes(2);
+});
+
+it("does not grade a row whose price, result, or schedule changed after the batch read", async () => {
+  const { db, update } = grade({ vote: { line: 24 } });
+  update.mockResolvedValueOnce({ count: 0 });
+  expect(await reconcileExpertPicks(db)).toMatchObject({ reconciled: 0, ungradable: 0, errors: [] });
+  expect(update.mock.calls[0][0].where).toMatchObject({
+    gameId: "g", playerId: "P", fetchedAt: earlyVote.fetchedAt, line: 24, side: "over", stat: "points",
+    reconciledAt: null, game: { date: past, homeScore: 110, awayScore: 109,
+      playerGameLogs: { some: { playerId: "P", gameId: "g", fetchedAt: box.fetchedAt } } },
+  });
+});
+
+it("clears source weights after committed grades even if the next batch cannot be read", async () => {
+  const ids = Array.from({ length: 201 }, (_, i) => String(i));
+  const { db, readGames } = gradeBatch(
+    ids.map(id => ({ ...earlyVote, id, gameId: id })),
+    [], [{ ...box, gameId: "0", points: 26 }],
+  );
+  readGames.mockResolvedValueOnce([{ ...final, id: "0" }]).mockRejectedValueOnce(Error("second batch"));
+  const query = jest.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([{ source: "A", hit: true, _count: 30 }]);
+  db.$queryRaw = query;
+  expect(await getSourceWeights(db)).toEqual({});
+  await expect(reconcileExpertPicks(db)).rejects.toThrow("second batch");
+  expect((await getSourceWeights(db)).A).toBeCloseTo(1.5);
+  expect(query).toHaveBeenCalledTimes(2);
 });

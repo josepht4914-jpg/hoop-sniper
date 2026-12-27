@@ -1,4 +1,6 @@
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient, type Prisma } from "@prisma/client";
+import { reconcileExpertPicks } from "../../src/services/consensus/expertSourceAccuracy";
+import { reconcilePredictions } from "../../src/services/analytics/calibration";
 import { computeAllowedRatesAgainst, projectAllStats } from "../../src/services/analytics/matchupAnalyzer";
 
 const tip = new Date("2025-04-15T00:00:00.000Z");
@@ -99,6 +101,91 @@ integration("PostgreSQL rejects traded, missing and partial lineups before avera
       clock.mockReturnValue(+tip + 60_000);
       expect((await computeAllowedRatesAgainst(tx, "H", tip)).sample).toBe(6);
     });
+  } finally {
+    await db.$disconnect();
+  }
+});
+
+// Count actual Prisma statements, including its separate relation fetch,
+// rather than equating one ORM method with a single database request.
+integration("500 pending forecasts use at most two SELECTs and a second pass writes nothing", async () => {
+  const db = new PrismaClient({ datasourceUrl: url!, log: [{ level: "query", emit: "event" }] });
+  const statements: string[] = [];
+  db.$on("query", event => statements.push(event.query));
+  const rollback = new Error("End isolated grading fixture");
+  try {
+    await expect(db.$transaction(async tx => {
+      expect(await tx.matchupPrediction.count()).toBe(0);
+      await tx.team.createMany({ data: ["HQ", "AQ"].map(id => ({
+        id, externalId: id, name: id, abbreviation: id,
+      })) });
+      const games = Array.from({ length: 500 }, (_, i) => ({
+        id: "batch" + i, externalId: "batch" + i, date: tip, homeTeamId: "HQ", awayTeamId: "AQ",
+        homeScore: i === 0 ? 111 : null, awayScore: i === 0 ? 107 : null,
+      }));
+      await tx.game.createMany({ data: games });
+      await tx.matchupPrediction.createMany({ data: games.map(g => ({
+        gameId: g.id, predictedAt: now, predictedTotal: 219,
+        predictedHomeMargin: 5, predictedHomeWinProb: 0.6,
+      })) });
+      for (const reconciled of [1, 0]) {
+        statements.length = 0;
+        expect(await reconcilePredictions(tx)).toEqual({ reconciled, pending: 499, skipped: 0 });
+        const reads = statements.filter(q => /^SELECT /i.test(q)).length;
+        expect(reads).toBeGreaterThan(0);
+        expect(reads).toBeLessThanOrEqual(2);
+        expect(statements.filter(q => /^UPDATE /i.test(q))).toHaveLength(reconciled);
+        console.log("Grading read count", reads, "updates", reconciled);
+      }
+      expect(await tx.matchupPrediction.findUnique({ where: { gameId: "batch0" } })).toMatchObject({
+        actualTotal: 218, actualHomeMargin: 4, actualHomeWon: true,
+      });
+      throw rollback;
+    }, { timeout: 15_000 })).rejects.toBe(rollback);
+  } finally {
+    await db.$disconnect();
+  }
+}, 20_000);
+
+integration("expert grading honors a price edit between the box-score read and the conditional update", async () => {
+  const db = new PrismaClient({ datasourceUrl: url! });
+  const rollback = new Error("End isolated price fixture");
+  try {
+    await expect(db.$transaction(async tx => {
+      expect(await tx.expertPick.count()).toBe(0);
+      await tx.team.createMany({ data: ["EH", "EA"].map(id => ({
+        id, externalId: id, name: id, abbreviation: id,
+      })) });
+      const gameId = "price-game", playerId = "price-player";
+      await tx.game.create({ data: {
+        id: gameId, externalId: gameId, date: tip, homeTeamId: "EH", awayTeamId: "EA", homeScore: 111, awayScore: 107,
+      } });
+      await tx.player.create({ data: { id: playerId, externalId: playerId, firstName: "Test", lastName: "Player" } });
+      await tx.playerGameLog.create({ data: {
+        gameId, playerId, minutes: 30, points: 20, rebounds: 7, assists: 4, threesMade: 2,
+        fgMade: 8, fgAttempted: 14, ftMade: 2, ftAttempted: 2,
+      } });
+      const { id } = await tx.expertPick.create({ data: {
+        gameId, playerId, playerNameRaw: "Test Player", stat: "points", source: "test",
+        side: "over", line: 19.5, fetchedAt: now,
+      } });
+      // Inject a deterministic competing edit between two real SQL statements.
+      const changed = {
+        game: tx.game, playerGameLog: tx.playerGameLog,
+        expertPick: {
+          findMany: (args: Prisma.ExpertPickFindManyArgs) => tx.expertPick.findMany(args),
+          updateMany: async (args: Prisma.ExpertPickUpdateManyArgs) => {
+            await tx.expertPick.update({ where: { id }, data: { line: 21.5 } });
+            return tx.expertPick.updateMany(args);
+          },
+        },
+      } as unknown as PrismaClient;
+      expect((await reconcileExpertPicks(changed)).reconciled).toBe(0);
+      expect(await tx.expertPick.findUnique({ where: { id } })).toMatchObject({ line: 21.5, reconciledAt: null });
+      expect((await reconcileExpertPicks(tx as unknown as PrismaClient)).reconciled).toBe(1);
+      expect(await tx.expertPick.findUnique({ where: { id } })).toMatchObject({ actualValue: 20, hit: false });
+      throw rollback;
+    })).rejects.toBe(rollback);
   } finally {
     await db.$disconnect();
   }

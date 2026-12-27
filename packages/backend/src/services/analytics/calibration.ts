@@ -1117,19 +1117,21 @@ export interface ReconcileResult {
   skipped: number;
 }
 
-export async function reconcilePredictions(prisma: PrismaClient): Promise<ReconcileResult> {
+export async function reconcilePredictions(prisma: Pick<PrismaClient, "matchupPrediction">): Promise<ReconcileResult> {
   const pending = await prisma.matchupPrediction.findMany({
     where: { reconciledAt: null },
-    select: { id: true, gameId: true, predictedAt: true },
+    // Select all pending finals as a relation. Never re-fetch the game
+    // once for every pending forecast when most are still pre-tip.
+    select: {
+      id: true, predictedAt: true,
+      game: { select: { homeScore: true, awayScore: true, date: true } },
+    },
   });
   let reconciled = 0;
   let skipped = 0;
   let stillPending = 0;
   for (const p of pending) {
-    const game = await prisma.game.findUnique({
-      where: { id: p.gameId },
-      select: { homeScore: true, awayScore: true, date: true },
-    });
+    const game = p.game;
     if (!game || p.predictedAt >= game.date) {
       skipped++;
       continue;
@@ -1142,8 +1144,13 @@ export async function reconcilePredictions(prisma: PrismaClient): Promise<Reconc
     const actualTotal = game.homeScore + game.awayScore;
     const actualHomeMargin = game.homeScore - game.awayScore;
     const actualHomeWon = game.homeScore > game.awayScore;
-    await prisma.matchupPrediction.update({
-      where: { id: p.id },
+    // The batch read may precede a schedule edit, score correction or
+    // concurrent grade. Recheck the same inputs in the write itself.
+    const written = await prisma.matchupPrediction.updateMany({
+      where: {
+        id: p.id, predictedAt: p.predictedAt, reconciledAt: null,
+        game: { date: game.date, homeScore: game.homeScore, awayScore: game.awayScore },
+      },
       data: {
         actualTotal,
         actualHomeMargin,
@@ -1151,7 +1158,8 @@ export async function reconcilePredictions(prisma: PrismaClient): Promise<Reconc
         reconciledAt: new Date(),
       },
     });
-    reconciled++;
+    if (written.count) reconciled++;
+    else skipped++;
   }
   return { reconciled, pending: stillPending, skipped };
 }

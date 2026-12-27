@@ -155,6 +155,8 @@ try {
     assert.match(await main.innerText(), /1.25 pts too low/);
     assert.equal(await main.getByText("8 of 100 games").count(), 2);
     assert.equal(await main.getByText("1 of 14 dates").count(), 2);
+    assert.equal(await main.getByText("Needs 92 more games and 13 more dates").count(), 2);
+    await main.getByText("Live picks stay the same.").waitFor();
     await layout("collecting");
     await activate(page.getByRole("button", { name: /Switch to light mode/ }));
     await page.getByLabel("Filter calibration checks").selectOption("winner");
@@ -209,7 +211,29 @@ try {
     await main.getByText("Passed", { exact: true }).waitFor();
     await main.getByText("Rejected", { exact: true }).waitFor();
     assert.equal(await main.getByRole("alert").count(), 2);
+    await main.getByText("Review only +1.00 pts", { exact: true }).waitFor();
     await layout("decisions");
+
+    // Meeting just one threshold must not imply that a trial has started.
+    payload = { ...index, checks: [
+      { ...checks[0], games: 104, trainingGames: 104, trainingDays: 13 },
+      { ...checks[1], games: 99, trainingGames: 99, trainingDays: 15 },
+    ] };
+    await page.reload();
+    await main.getByText("Needs 1 more date", { exact: true }).waitFor();
+    await main.getByText("Needs 1 more game", { exact: true }).waitFor();
+    assert.equal(await main.getByRole("columnheader", { name: "Decision" }).count(), 0);
+    await layout("minimum dates");
+
+    payload = { ...index, checks: [{ ...checks[0], trainingDays: undefined }, results[1]] };
+    await page.reload();
+    await main.getByText("14 dates required").waitFor();
+    await main.getByText("Needs 92 more games", { exact: true }).waitFor();
+    await main.getByText("Passed", { exact: true }).waitFor();
+    await page.getByLabel("Filter calibration checks").selectOption("winner");
+    await main.getByText("Still collecting games").waitFor();
+    assert.equal(await main.getByText("Passed", { exact: true }).count(), 0);
+    await layout("mixed progress");
     await page.close();
     console.log("Review, filters, Back/Forward, recovery and calibration passed at " + width);
   }

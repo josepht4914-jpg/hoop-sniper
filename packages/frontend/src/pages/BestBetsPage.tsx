@@ -132,12 +132,12 @@ export function BestBetsPage(): JSX.Element {
       {locked > 0 && (
         <section aria-label="Archived picks">
           <h2>Archived picks ({locked})</h2>
-          <p className="lfg-page-lead">These games have started or the original quote time could not be verified.</p>
+          <p className="lfg-page-lead">The original tip time has passed or we couldn’t verify the quote.</p>
           <div style={{ display: "grid", gap: 12 }}>
             {lockedProps.map((bet, i) =>
               <BestBetCard key={cardKey(bet)} bet={bet} rank={i + 1} />)}
             {lockedGames.map((bet, i) =>
-              <GameBetCard key={bet.gameId + bet.market} bet={bet} rank={i + 1} />)}
+              <GameBetCard key={JSON.stringify([bet.gameId, bet.gameDate, bet.market])} bet={bet} rank={i + 1} />)}
           </div>
         </section>
       )}
