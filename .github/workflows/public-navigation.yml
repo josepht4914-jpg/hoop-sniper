@@ -83,34 +83,42 @@ jobs:
             }
             await visit('/matchups');
             const season = first('.tracking-controls select');
-            await first('.tracking-controls select, main [role="combobox"]').waitFor();
-            if (await season.isVisible()) {
-              await season.selectOption('prior');
-              const pickers = page.locator('.nba-comparison');
-              for (const i of [0,1]) await activate(pickers.nth(i).locator('button.nba-player').first());
-              await activate(page.getByRole('button', { name: 'Swap roles' }));
-              const links = page.locator('.nba-comparison a');
-              const choices = () => links.evaluateAll(items => items.map(a => a.pathname));
-              const expected = await choices();
-              assert.equal(new Set(expected).size, 2);
-              await activate(links.first());
-              await page.waitForURL(baseURL + expected[0]);
-              await activate(first('.nba-bar a[href="/matchups"]'));
-              await links.nth(1).waitFor();
-              assert.deepEqual(await choices(), expected);
-              assert.equal(await season.inputValue(), 'prior');
-              await page.goForward();
-              await page.waitForURL(baseURL + expected[0]);
-              await page.goBack();
-              await links.nth(1).waitFor();
-              assert.deepEqual(await choices(), expected);
-              assert.equal(await season.inputValue(), 'prior');
-              await fit();
-              console.log(width, 'Matchups kept both players and season after Back, Forward and return link');
-            } else {
+            // The primary controls render while the roster request is pending.
+            // An early combobox is not proof of a working primary directory.
+            const backup = await season.waitFor({timeout: 6000}).then(() => true, () => false);
+            if (!backup) {
               await page.getByRole('combobox').nth(1).waitFor();
-              console.log(width, 'Primary matchup picker available. Backup branch not active.');
+              await page.route('**/api/players?*', route => route.abort());
+              await page.evaluate(() => sessionStorage.clear());
+              await page.reload({waitUntil: 'domcontentloaded'});
+              await season.waitFor();
             }
+            console.log(width, backup ? 'Site selected the backup directory' : 'Simulated roster outage in test browser');
+            await season.selectOption('prior');
+            const pickers = page.locator('.nba-comparison');
+            for (const i of [0,1]) await activate(pickers.nth(i).locator('button.nba-player').first());
+            const links = page.locator('.nba-comparison a');
+            const choices = () => links.evaluateAll(items => items.map(a => a.pathname));
+            await links.nth(1).waitFor();
+            const expected = (await choices()).reverse();
+            assert.equal(expected.length, 2);
+            assert.equal(new Set(expected).size, 2);
+            await activate(page.getByRole('button', { name: 'Swap roles' }));
+            assert.deepEqual(await choices(), expected);
+            await activate(links.first());
+            await page.waitForURL(baseURL + expected[0]);
+            await activate(first('.nba-bar a[href="/matchups"]'));
+            await links.nth(1).waitFor();
+            assert.deepEqual(await choices(), expected);
+            assert.equal(await season.inputValue(), 'prior');
+            await page.goForward();
+            await page.waitForURL(baseURL + expected[0]);
+            await page.goBack();
+            await links.nth(1).waitFor();
+            assert.deepEqual(await choices(), expected);
+            assert.equal(await season.inputValue(), 'prior');
+            await fit();
+            console.log(width, 'Matchups kept both players and season after Back, Forward and return link');
             assert.deepEqual(errors, []);
             await page.close();
           }
