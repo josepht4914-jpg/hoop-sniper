@@ -93,7 +93,7 @@ try {
   await a.expand();
   await a.page.getByRole("alert").filter({hasText:/doesn’t match/}).waitFor();
   assert.equal(await a.label(0).count(),0);
-  a.reply(1);
+  a.reply(undefined); // Subsequent requests follow the current board revision.
   await a.expand();
   await a.expand();
   await a.label(1).waitFor();

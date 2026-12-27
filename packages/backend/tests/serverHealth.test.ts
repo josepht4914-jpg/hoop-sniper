@@ -6,17 +6,22 @@ import { connectionIncident } from "../src/services/observability/sentry";
 import { buildServer } from "../src/server";
 
 describe("public API failure responses", () => {
-  const app = buildServer();
+  let app: ReturnType<typeof buildServer>;
   const internal = "private host db.example.invalid";
-  beforeAll(() => {
+  beforeEach(() => {
+    app = buildServer();
     app.get("/test/outage", async () => {
       throw new Prisma.PrismaClientInitializationError(internal, "6", "P1001");
     });
     app.get("/test/fault", async () => { throw new Error(internal); });
   });
-  afterEach(() => jest.restoreAllMocks());
-  afterAll(async () => { await app.close(); });
-  test("health requires a successful database probe and recovers on next check", async () => {
+  afterEach(async () => {
+    await app.close();
+    jest.restoreAllMocks();
+  });
+  test("health requires a successful database probe and retries only after the cooldown", async () => {
+    const now = Date.now();
+    const clock = jest.spyOn(Date, "now").mockReturnValue(now);
     const query = jest.spyOn(prisma, "$queryRaw");
     query.mockRejectedValueOnce(new Error(internal)).mockResolvedValueOnce([1]);
     const fail = await app.inject({ url: "/api/health" });
@@ -24,8 +29,13 @@ describe("public API failure responses", () => {
     expect(fail.headers["cache-control"]).toBe("no-store");
     expect(fail.body).not.toContain(internal);
     expect(fail.json()).toMatchObject({ status: "degraded", db: "error" });
+    clock.mockReturnValue(now + 29_999);
+    expect((await app.inject("/api/health")).statusCode).toBe(503);
+    expect(query).toHaveBeenCalledTimes(1);
+    clock.mockReturnValue(now + 30_000);
     const ok = await app.inject({ url: "/api/health" });
     expect(ok.statusCode).toBe(200);
+    expect(query).toHaveBeenCalledTimes(2);
     expect(ok.json()).toMatchObject({ status: "ok", db: "ok" });
   });
   test.each([["outage", 503], ["fault", 500]] as const)("sanitizes %s", async (route, code) => {
@@ -125,6 +135,8 @@ describe("process liveness and outage isolation", () => {
 
   test("outage short-circuits public reads while keeping credential gates and recovery checks", async () => {
     service = buildServer();
+    const now = Date.now();
+    const clock = jest.spyOn(Date, "now").mockReturnValue(now);
     const sql = jest.spyOn(prisma, "$queryRaw").mockRejectedValueOnce(disconnected).mockResolvedValueOnce([1]);
     const find = jest.spyOn(prisma.player, "findMany").mockResolvedValue([]);
     const count = jest.spyOn(prisma.player, "count").mockResolvedValue(0);
@@ -141,7 +153,9 @@ describe("process liveness and outage isolation", () => {
       expect((await service.inject("/api/admin/players")).statusCode).toBe(401);
       expect(find).not.toHaveBeenCalled();
       expect(count).not.toHaveBeenCalled();
+      expect((await service.inject("/api/health")).statusCode).toBe(503);
       expect(sql).toHaveBeenCalledTimes(1);
+      clock.mockReturnValue(now + 30_000);
       expect((await service.inject("/api/health")).statusCode).toBe(200);
       expect((await service.inject("/api/players")).statusCode).toBe(200);
       expect(find).toHaveBeenCalledTimes(1);
