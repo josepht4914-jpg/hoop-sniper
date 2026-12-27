@@ -225,7 +225,7 @@ test("a saved legacy public slate stays visible until an upgraded explanation ca
     fresh.t.now += 5 * 60_000;
     const upgraded = players.map(p => ({
       ...p, basis: { prior: "NBA", priorPct: 18, games: 13, season: { ...p, min: 24 },
-        court: .5, backToBackPct: 0, base: p, min: 27 },
+        court: .5, backToBackPct: 0, base: p, min: 27, out: [] },
     }));
     fresh.deps.project.mockResolvedValueOnce(upgraded);
     await fresh.service.tick();

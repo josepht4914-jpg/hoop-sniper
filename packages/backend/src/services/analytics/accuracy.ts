@@ -15,6 +15,8 @@ const record = z.object({
   tip: date, home: team, away: team,
   captured: date,
   homeWin: z.number().min(0).max(1),
+  inputs: z.object({homeRating:z.number(),awayRating:z.number(),homeCourt:z.number(),
+    homeRest:z.number(),awayRest:z.number()}).optional(),
   experimental: z.object({
     captured: date, observed: date, homeLine: z.number().finite(), book: z.string().trim().min(1).max(100),
     margin: z.number().finite(), homeWin: z.number().gt(0).lt(1),

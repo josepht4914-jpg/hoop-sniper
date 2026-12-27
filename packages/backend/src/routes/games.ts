@@ -50,7 +50,10 @@ function hasTipped(game: GameClock): boolean {
 const noForecast = "No pregame projection was recorded for this matchup.";
 
 export async function gamesRoutes(
-  app: FastifyInstance, { accuracy }: { accuracy?: Pick<AccuracyLedger, "recordSpreads"> } = {},
+  app: FastifyInstance, { accuracy, reviews }: {
+    accuracy?: Pick<AccuracyLedger, "recordSpreads">;
+    reviews?: Pick<import("../services/analytics/modelReview").ModelReview, "matchup" | "best">;
+  } = {},
 ): Promise<void> {
   // GET /api/games/upcoming — today's slate: every game on the current US
   // Central calendar date, whether already played, live, or upcoming. Shows
@@ -307,6 +310,8 @@ export async function gamesRoutes(
       }
       if (cached && !needsRefresh) {
         const cachedModelProjection = cached.modelProjection ?? null;
+        reviews?.matchup(game.homeTeam.abbreviation, game.awayTeam.abbreviation, game.date.toISOString(),
+          cachedModelProjection, cached.playerProjections, cached.generatedAt.toISOString());
         const data = {
           ...cached,
           modelProjection: cachedModelProjection,
@@ -352,6 +357,8 @@ export async function gamesRoutes(
           update: { generatedAt: new Date(), ...fields },
         });
         clearGameCaches();
+        reviews?.matchup(game.homeTeam.abbreviation, game.awayTeam.abbreviation, game.date.toISOString(),
+          report.modelProjection, report.playerProjections, saved.generatedAt.toISOString());
         version = generation;
         remember({ data: { ...saved, modelProjection: report.modelProjection, game: gameMeta }, cached: true }, +game.date);
         return {
@@ -456,6 +463,7 @@ export async function gamesRoutes(
     const day = slateDateCT();
     if (bestBoard?.day === day && bestBoard.expiresAt > Date.now()) {
       reply.header("Cache-Control", "public, max-age=30");
+      reviews?.best(bestBoard.payload);
       void accuracy?.recordSpreads(bestBoard.payload.gameBets);
       return bestBoard.payload;
     }
@@ -483,6 +491,7 @@ export async function gamesRoutes(
       const expiresAt = Math.min(now + 30 * 60_000, ...tips);
       bestBoard = { day, expiresAt, payload: { ...payload, _cached: true } };
     }
+    reviews?.best(payload);
     void accuracy?.recordSpreads(payload.gameBets);
     return payload;
   });

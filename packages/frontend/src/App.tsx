@@ -27,6 +27,7 @@ const PlayerPage = lazy(() =>
 const MatchupExplorer = lazy(() =>
   import("./pages/MatchupExplorer").then((m) => ({ default: m.MatchupExplorer })),
 );
+const ModelReviewPage = lazy(() => import("./pages/ModelReviewPage"));
 const AccuracyPage = lazy(() =>
   import("./pages/AccuracyPage").then((m) => ({ default: m.AccuracyPage })),
 );
@@ -200,6 +201,7 @@ function AppShell() {
               <Route path="/nba/players/:id" element={<NbaPlayerPage />} />
               <Route path="/nba/rosters/:id" element={<NbaRosterPage />} />
               <Route path="/matchups" element={<MatchupExplorer />} />
+              <Route path="/intelligence" element={<ModelReviewPage />} />
               <Route path="/accuracy" element={<AccuracyPage />} />
               <Route path="/admin" element={<AdminPage />} />
               <Route path="/feedback" element={<FeedbackInboxPage />} />

@@ -39,7 +39,7 @@ export function AccuracyPage() {
       <DocumentHead title="Forecast accuracy" canonical="/accuracy" />
       <header>
         <h1 className="lfg-page-title">Forecast accuracy</h1>
-        <Link to="/admin">Private results</Link>
+        <div><Link to="/intelligence">Model Intelligence →</Link> · <Link to="/admin">Private results</Link></div>
       </header>
       <p>Pregame forecasts graded against ESPN finals. Only wins and losses count toward the hit rate.</p>
       {feed.status === "loading" && <p role="status">Checking saved forecasts…</p>}
@@ -104,6 +104,7 @@ function TrackRecord({ history, now, market, days, limit, choose }: Selection & 
             <span>
               <Link to={"/nba/games/" + g.id}>{g.away} at {g.home}</Link>
               <small>Tip {date(g.tip)}</small>
+              <small><Link to={"/intelligence?game=" + g.id}>Review forecast</Link></small>
             </span>
             <span><b>{pick ?? "—"}</b><small>{note}</small></span>
             <span><b data-result={result}>{result}</b>

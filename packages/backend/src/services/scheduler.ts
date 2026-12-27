@@ -90,6 +90,7 @@ export interface SchedulerState {
 }
 
 type Hooks = {
+  review?: import("./analytics/modelReview").ModelReview["matchup"];
   afterRefresh?: () => Promise<void>;
   clearGameCaches?: () => void;
 };
@@ -199,7 +200,7 @@ export function startScheduler(
       if (stopped) break;
       const pass = pregamePass(g, Date.now());
       if (analytics && await attempt("matchup", () =>
-        refreshMatchup(prisma, g, fullBatch, injuryKeys?.get(g.id), lineKeys?.get(g.id)))) {
+        refreshMatchup(prisma, g, fullBatch, injuryKeys?.get(g.id), lineKeys?.get(g.id), hooks.review))) {
         updated++;
       }
       g.pregamePass = Math.max(g.pregamePass, pass);

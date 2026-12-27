@@ -7,11 +7,15 @@ const id = z.string().regex(/^[1-9]\d{0,11}$/);
 const stat = z.number().finite().nonnegative();
 const line = z.object({ pts: stat, reb: stat, ast: stat });
 const averages = line.extend({ min: stat });
+const names = z.array(z.string().trim().min(1).max(100)).max(60);
 const basis = z.object({
   games: stat.int().positive(), season: averages, recent: averages.extend({ games: stat.int().min(1).max(3) }).optional(),
   priorPct: stat.max(100), prior: z.enum(["G", "F", "C", "NBA"]),
   venue: z.enum(["home", "away", "neutral"]).optional(), court: z.number().min(-1).max(1),
   backToBackPct: stat.max(10), base: line, min: stat.max(48),
+  out: names.optional(),
+  shots: z.object({ fga: stat, fgm: stat, fta: stat, tpa: stat, tpm: stat }).optional(),
+  rotation: z.object({ minutes: stat.max(42), games: stat.int().min(2).max(3), absences: names.min(1) }).optional(),
   matchup: z.object({ pace: stat, defense: line, games: stat.int().positive() }).optional(),
 });
 export type Basis = z.infer<typeof basis>;

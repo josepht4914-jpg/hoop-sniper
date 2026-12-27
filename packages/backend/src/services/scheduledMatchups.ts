@@ -133,6 +133,7 @@ export function analysisFields(report: MatchupReport) {
 export async function refreshMatchup(
   prisma: PrismaClient, game: ScheduledGame, fullBatch: boolean,
   injuryKey: string | undefined, lineKey: string | undefined,
+  review?: import("./analytics/modelReview").ModelReview["matchup"],
 ): Promise<boolean> {
   const now = Date.now();
   if (game.tip <= now) return false;
@@ -148,6 +149,7 @@ export async function refreshMatchup(
     let saved = false;
     const result = await refreshSavedBookLines(prisma, game.id, () => { saved = true; });
     if (!result || game.tip <= Date.now()) return false;
+    if (saved) review?.(...game.codes, new Date(game.tip).toISOString(), undefined, result, new Date().toISOString());
     game.lineKey = lineKey;
     return saved;
   }
@@ -183,6 +185,7 @@ export async function refreshMatchup(
         data: [{ gameId: game.id, ...data }], skipDuplicates: true,
       });
   if (!saved.count) return false;
+  review?.(...game.codes, new Date(game.tip).toISOString(), report.modelProjection, report.playerProjections, generatedAt.toISOString());
   game.outdated = false;
   game.generatedAt = +generatedAt;
   if (injuryKey != null) game.injuryKey = injuryKey;

@@ -64,7 +64,7 @@ export class SlateService {
           // A prior release saved public numbers without the inputs needed
           // to explain them. Keep them available until the first successful
           // refresh, even if the new feed is slow. Never rewrite a final.
-          const legacy = entry.forecast.source === "public" && entry.forecast.players.some(p => !p.basis);
+          const legacy = entry.forecast.source === "public" && entry.forecast.players.some(p => !p.basis?.out);
           if (legacy) entry.flags = undefined;
           this.entries.set(entry.forecast.id, entry);
         }

@@ -12,6 +12,7 @@ dotenv.config({ override: true });
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { clearGameCaches } from "./routes/games";
+import { ModelReview } from "./services/analytics/modelReview";
 import { AccuracyLedger } from "./services/analytics/accuracy";
 import { SeasonRatings } from "./services/analytics/seasonElo";
 import { SlateService } from "./services/slates/slateService";
@@ -68,8 +69,11 @@ async function main() {
     file: join(dataDir, "accuracy-v1.json"),
     warn: message => console.warn("[accuracy]", message),
   });
-  const server = buildServer(database, slates, ratings, accuracy);
-  await Promise.all([slates.restore(), ratings.restore(), accuracy.restore()]);
+  const reviews = new ModelReview({
+    folder: join(dataDir, "model-reviews-v1"), warn: message => console.warn("[reviews]", message),
+  });
+  const server = buildServer(database, slates, ratings, accuracy, reviews);
+  await Promise.all([slates.restore(), ratings.restore(), accuracy.restore(), reviews.restore()]);
 
   try {
     await server.listen({ port: PORT, host: HOST });
@@ -79,8 +83,8 @@ async function main() {
     // ingestion or Neon is offline. The minute timer normally does no I/O.
     const updating = process.env.PUBLIC_SLATE_ENABLED !== "false";
     const refreshPublicData = () => {
-      void slates.tick();
-      void ratings.tick().then(() => accuracy.observe(ratings))
+      void Promise.all([slates.tick(), ratings.tick().then(() => accuracy.observe(ratings))])
+        .then(() => reviews.tick(accuracy.read(), slates.read()?.games ?? [], ratings))
         .catch(() => server.log.warn("Could not update public forecast history"));
     };
     if (updating) refreshPublicData();
@@ -91,6 +95,7 @@ async function main() {
         error: (...args) => server.log.error(args),
       }, database, {
         clearGameCaches,
+        review: reviews.matchup.bind(reviews),
         afterRefresh: async () => {
           if (!updating) return;
           const games = await readModelBatch(prisma, new Date());
@@ -101,7 +106,7 @@ async function main() {
     const shutdown = () => {
       if (timer) clearInterval(timer);
       scheduler?.cancel();
-      server.close().then(() => process.exit(0));
+      server.close().then(() => reviews.close()).then(() => process.exit(0));
     };
     process.on("SIGINT", shutdown);
     process.on("SIGTERM", shutdown);

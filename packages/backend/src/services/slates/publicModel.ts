@@ -3,6 +3,7 @@
 // synthetic betting lines, prices, probabilities, or database reads here.
 import { dayKey, type Basis } from "./slateInputs";
 import { parseTeamTotals, teamContext } from "./teamContext";
+import { confirmedOut, rotationCandidates } from "./rotation";
 export interface PublicGame {
   id: string;
   tip: string;
@@ -75,6 +76,20 @@ function parseSpread(data: Row) {
   }
 }
 
+// The price must identify the same two clubs as the scheduled preview.
+function gamePrices(data: Row, home: string, away: string) {
+  for (const market of rows(data.pickcenter)) {
+    const h = row(market.homeTeamOdds), a = row(market.awayTeamOdds);
+    if (text(h.teamId) !== home || text(a.teamId) !== away) continue;
+    const book = text(row(market.provider).name);
+    const price = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && Math.abs(n) >= 100 && Math.abs(n) < 100000;
+    const odds = price(h.moneyLine) && price(a.moneyLine) ? {home:h.moneyLine,away:a.moneyLine} : undefined;
+    const t = market.overUnder;
+    const total = typeof t === "number" && t > 100 && t < 400 && Number.isInteger(2*t) ? t : undefined;
+    if (book && (odds || total)) return {book,odds,total,observed:new Date().toISOString()};
+  }
+}
+
 const preview = cached(60_000, async (id, read) => {
   const data = await read(summaryUrl(id));
   const header = row(data.header);
@@ -115,7 +130,7 @@ const preview = cached(60_000, async (id, read) => {
   try { sides = [side(home), side(away)]; } catch { /* retry next preview */ }
   const season = row(header.season);
   return { neutral: comp.neutralSite, tip: Date.parse(text(comp.date)), year: season.year,
-    type: season.type, home, away, sides, quote: parseSpread(data) };
+    type: season.type, home, away, sides, prices: gamePrices(data, home.teamId, away.teamId), quote: parseSpread(data) };
 }, data => !!data.sides);
 
 // A shared scheduled preview can supply both availability and a spread.
@@ -129,6 +144,13 @@ export async function publicSpread(
   if (match.tip !== tip || Date.now() >= tip || match.home.code !== game.home ||
       match.away.code !== game.away || ![2, 3].includes(Number(match.type))) return;
   return match.quote;
+}
+
+export async function publicPrices(game: Pick<PublicGame, "id"|"tip"|"home"|"away">) {
+  if (!isId(game.id) || Date.parse(game.tip) <= Date.now()) return;
+  const p = await preview(game.id, fetch);
+  if (p.tip === Date.parse(game.tip) && p.tip > Date.now() && p.home.code === game.home &&
+      p.away.code === game.away && [2,3].includes(Number(p.type))) return p.prices;
 }
 
 async function pregame(game: PublicGame, opts: Options) {
@@ -192,7 +214,15 @@ const seasonLines = cached(30 * 60_000, async (_, read) => {
     const group = byPosition.get(position) ?? zero();
     add(group, line);
     byPosition.set(position, group);
-    return [{ id, name, teamId, games, position, line }];
+    // Archive season shooting rates for postgame comparisons only. Reject
+    // partial or internally inconsistent rows without dropping the player.
+    const fga = field("offensive", "fieldGoalsAttempted"), fgm = field("offensive", "fieldGoalsMade");
+    const tpa = field("offensive", "threePointFieldGoalsAttempted"), tpm = field("offensive", "threePointFieldGoalsMade");
+    const fta = field("offensive", "freeThrowsAttempted"), ftm = field("offensive", "freeThrowsMade");
+    const shots = [fga, fgm, tpa, tpm, fta, ftm].every(n => Number.isSafeInteger(n) && n >= 0) &&
+      tpa <= fga && tpm <= tpa && tpm <= fgm && fgm - tpm <= fga - tpa && ftm <= fta &&
+      line.pts === 2 * fgm + tpm + ftm ? { fga, fgm, tpa, tpm, fta } : undefined;
+    return [{ id, name, teamId, games, position, line, shots }];
   });
   requireFeed(valid(total) && players.length > 1 && new Set(players.map(p => p.id)).size === players.length);
   return { year: season.year, type: row(season.type).type, total, published, byPosition, players };
@@ -206,14 +236,21 @@ const finalBox = cached(12 * 3600_000, async (id, read) => {
   const status = row(row(comp?.status).type);
   requireFeed(header.id === id && comp?.id === id && status.completed === true && status.name === "STATUS_FINAL");
   const teams = new Map<string, Map<string, Stats>>();
+  const completeTeams = new Set<string>();
   for (const t of rows(row(data.boxscore).players)) {
     const sheet = rows(t.statistics)[0];
     if (!sheet || !Array.isArray(sheet.labels)) continue;
     const labels = sheet.labels;
     const players = new Map<string, Stats>();
+    let complete = true;
     for (const entry of rows(sheet.athletes)) {
       const key = text(row(entry.athlete).id);
-      if (!isId(key) || entry.didNotPlay === true || !Array.isArray(entry.stats)) continue;
+      if (entry.didNotPlay === true) continue;
+      if (!isId(key) || !Array.isArray(entry.stats)) {
+        complete = false;
+        continue;
+      }
+      if (players.has(key)) complete = false;
       const values = entry.stats;
       const stat = (label: string) => {
         const s = text(values[labels.indexOf(label)]);
@@ -221,8 +258,10 @@ const finalBox = cached(12 * 3600_000, async (id, read) => {
       };
       const line = { min: stat("MIN"), pts: stat("PTS"), reb: stat("REB"), ast: stat("AST") };
       if (valid(line)) players.set(key, line);
+      else complete = false;
     }
     if (players.size) teams.set(text(row(t.team).id), players);
+    if (complete && players.size >= 5) completeTeams.add(text(row(t.team).id));
   }
   requireFeed(teams.size === 2);
   const gameCounts = new Map<string, number>();
@@ -235,7 +274,7 @@ const finalBox = cached(12 * 3600_000, async (id, read) => {
   }
   const home = rows(comp.competitors).find(c => c.homeAway === "home");
   const homeId = comp.neutralSite === false ? text(row(home?.team).id) : "";
-  return { date: Date.parse(text(comp.date)), year: season.year, type: season.type, teams, gameCounts,
+  return { date: Date.parse(text(comp.date)), year: season.year, type: season.type, teams, gameCounts, completeTeams,
     homeId: teams.has(homeId) ? homeId : undefined };
 });
 
@@ -340,7 +379,8 @@ export async function projectPublicGame(game: PublicGame, opts: Options = {}): P
     const boxes = results.flatMap(box => {
       const team = box?.teams.get(side.teamId);
       return box && box.date < now && box.year === match.year && box.type === match.type && team
-        ? [{ team, date: box.date, count: box.gameCounts.get(side.teamId), home: box.homeId ? box.homeId === side.teamId : undefined }] : [];
+        ? [{ team, date: box.date, count: box.gameCounts.get(side.teamId), complete: box.completeTeams.has(side.teamId),
+          home: box.homeId ? box.homeId === side.teamId : undefined }] : [];
     });
     const beyond = cutoff ? boxes.filter(b => b.count && b.count > cutoff)
       .sort((a, b) => a.count! - b.count!) : [];
@@ -384,7 +424,26 @@ export async function projectPublicGame(game: PublicGame, opts: Options = {}): P
       players.push({ id: p.id, name: p.name, team: side.code, games, ...result.values, basis,
         ...(status && { status }) });
     }
-    return balanceMinutes(players).sort((a, b) => b.pts - a.pts || b.min - a.min);
+    const balanced = balanceMinutes(players);
+    const missing = confirmedOut(side.flags);
+    const roster = season.players.filter(p => p.teamId === side.teamId);
+    const candidates = rotationCandidates(balanced, missing, roster, boxes, now);
+    const names = missing.map(p => p.name);
+    const byId = new Map(roster.map(p => [p.id, p]));
+    for (const p of balanced) {
+      p.basis.out = names;
+      p.basis.rotation = candidates.get(p.id);
+      const seasonPlayer = byId.get(p.id);
+      if (seasonPlayer?.shots) {
+        // Numerator and exposure come from the same published season, even
+        // when the points model has bridged a recently finished game.
+        const scale = p.min / seasonPlayer.line.min;
+        const { fga, fgm, tpa, tpm, fta } = seasonPlayer.shots;
+        p.basis.shots = { fga: four(fga * scale), fgm: four(fgm * scale), tpa: four(tpa * scale),
+          tpm: four(tpm * scale), fta: four(fta * scale) };
+      }
+    }
+    return balanced.sort((a, b) => b.pts - a.pts || b.min - a.min);
   }));
   if (sides.some(side => side.length === 0) || match.tip <= +(opts.now ?? new Date())) return [];
   return sides.flat();

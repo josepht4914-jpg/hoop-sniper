@@ -1,0 +1,243 @@
+.mr {
+  max-width: 66rem;
+  margin: 0 auto;
+  color: var(--app-text);
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.mr a,
+.mr summary:hover b {
+  color: var(--app-accent);
+  text-underline-offset: 3px;
+}
+.mr h1,
+.mr h2 {
+  line-height: 1.16;
+  margin: 0.6rem 0;
+}
+.mr h1 {
+  font: 700 clamp(2rem, 5vw, 3.4rem)/1.1 var(--headline, Georgia, serif);
+  letter-spacing: -0.025em;
+}
+.mr p,
+.mr small {
+  color: var(--app-text-3);
+  margin: 0.45rem 0 1rem;
+}
+.mr b,
+.mr strong {
+  color: var(--app-text);
+}
+.mr small {
+  font-size: 0.82rem;
+}
+.mr button,
+.mr select,
+.mr input:not([type="checkbox"]) {
+  max-width: 100%;
+  min-height: 44px;
+  border: 1px solid var(--app-border);
+  background: var(--app-surface);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0.45rem 0.65rem;
+  font: inherit;
+}
+.mr :is(summary, input, button, select):focus-visible {
+  outline: 2px solid var(--app-accent);
+  outline-offset: 2px;
+}
+.mr-pick,
+.mr-score,
+.mr-filters,
+.mr-period {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+.mr-pick {
+  border-block: 1px solid var(--app-border);
+  padding: 0.8rem 0;
+  margin-top: 1.4rem;
+}
+.mr-pick small {
+  margin: 0 0 0 auto;
+}
+.mr-score h2,
+.mr-filters h2 {
+  margin-right: auto;
+}
+.mr-score h2 {
+  font-size: clamp(1.4rem, 3.6vw, 2.15rem);
+  margin-block: 1.25rem;
+}
+.mr-score h2 span {
+  color: var(--app-text-3);
+  font-size: 0.65em;
+}
+.mr-team {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2rem;
+  padding: 1.25rem;
+  background: var(--app-surface);
+  border-top: 2px solid var(--app-border);
+}
+.mr-team h2 {
+  font-size: 1.22rem;
+  margin: 0.2rem 0 0.9rem;
+}
+.mr-team p {
+  margin: 0.35rem 0;
+}
+.mr-team small {
+  display: block;
+  margin-top: 1rem;
+}
+.mr-team table {
+  border-collapse: collapse;
+  text-align: right;
+}
+.mr-team th:first-child {
+  text-align: left;
+}
+.mr-team tbody th {
+  font-weight: 400;
+  color: var(--app-text-3);
+}
+.mr-team td,
+.mr-team th {
+  border-bottom: 1px solid var(--app-border);
+  padding: 0.3rem 0.15rem;
+}
+.mr-period {
+  gap: 1rem;
+  margin-top: 1rem;
+  font-size: 0.85rem;
+  color: var(--app-text-3);
+}
+.mr-period strong {
+  display: block;
+  font-size: 1rem;
+}
+.mr-filters {
+  margin: 1.6rem 0 0.6rem;
+}
+.mr-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 17% 14% 14%;
+  align-items: center;
+  gap: 0.5rem;
+  text-align: right;
+  padding: 0.85rem 0.65rem;
+  border-bottom: 1px solid var(--app-border);
+}
+.mr-labels {
+  font: 600 0.78rem monospace;
+  text-transform: uppercase;
+  color: var(--app-text-3);
+  border-top: 1px solid var(--app-border);
+}
+.mr-grid > span:first-child {
+  text-align: left;
+}
+.mr-grid small {
+  display: block;
+  margin: 0;
+}
+.mr summary {
+  cursor: pointer;
+}
+.mr-grid b:before {
+  content: "＋ ";
+  color: var(--app-accent);
+}
+.mr details[open] > .mr-grid b:before {
+  content: "− ";
+}
+.mr details[open] > .mr-grid,
+.mr summary:hover,
+.mr-note {
+  background: var(--app-surface);
+}
+.mr-note {
+  padding: 1rem 1.25rem;
+  border-left: 2px solid var(--app-accent);
+}
+.mr-note p {
+  margin: 0.65rem 0;
+}
+.mr-players {
+  margin: 1rem 0 2rem;
+}
+.mr-players summary {
+  padding: 0.8rem 0;
+  font-weight: 600;
+}
+@media (max-width: 760px) {
+  .mr-team {
+    grid-template-columns: 1fr;
+    gap: 1rem;
+    padding: 1rem;
+  }
+  .mr-pick small {
+    margin: 0;
+  }
+  .mr-filters h2 {
+    width: 100%;
+  }
+  .mr-filters input,
+  .mr-filters select {
+    min-width: 0;
+    flex: 1;
+  }
+  .mr .mr-grid {
+    padding: 0.8rem 0.15rem;
+    font-size: 0.85rem;
+    grid-template-columns: minmax(0, 1fr) 18% 15% 15%;
+    gap: 0.25rem;
+  }
+  .mr .mr-labels,
+  .mr-grid small {
+    font-size: 0.72rem;
+  }
+  .mr-note {
+    padding: 0.75rem;
+  }
+}
+.mr-patterns {
+  margin: 2rem 0;
+}
+.mr-patterns summary {
+  color: var(--app-accent);
+  padding: 0.7rem 0;
+}
+.mr-slice {
+  display: grid;
+  grid-template-columns: 1fr 22% 26%;
+  padding: 0.7rem 0;
+  border-top: 1px solid var(--app-border);
+  align-items: center;
+  gap: 0.3rem;
+}
+.mr-slice span + span {
+  text-align: right;
+}
+.mr-slice small,
+.mr .model-validation small {
+  display: block;
+  margin: 0;
+}
+@media (max-width: 540px) {
+  .mr-slice {
+    grid-template-columns: 1fr 1fr;
+  }
+  .mr-slice span:first-child {
+    grid-column: 1/-1;
+  }
+  .mr-slice span:nth-child(2) {
+    text-align: left;
+  }
+}

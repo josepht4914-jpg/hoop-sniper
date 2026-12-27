@@ -57,6 +57,7 @@ export function buildServer(
   slates?: Pick<SlateService, "read">,
   ratings?: Pick<SeasonRatings, "read">,
   accuracy?: Pick<AccuracyLedger, "read" | "recordSpreads">,
+  reviews?: Pick<import("./services/analytics/modelReview").ModelReview, "read" | "best" | "matchup">,
 ): FastifyInstance {
   // Initialize Sentry before constructing Fastify so any boot-time
   // errors get reported. No-op when SENTRY_DSN isn't set.
@@ -250,6 +251,16 @@ export function buildServer(
     return payload;
   });
 
+  app.get("/api/reviews", async (req, reply) => {
+    const { game } = req.query as { game?: string };
+    if (game !== undefined && (typeof game !== "string" || !/^[1-9]\d{0,11}$/.test(game))) {
+      return reply.code(400).send({error: "Invalid game"});
+    }
+    const data = reviews?.read(game);
+    if (!data) return reply.code(game ? 404 : 503).header("Cache-Control", "no-store").send({error: "Review unavailable"});
+    return reply.header("Cache-Control", "public, max-age=30, s-maxage=60").send(data);
+  });
+
   app.get("/api/accuracy", async (_req, reply) => {
     const payload = accuracy?.read();
     if (!payload) return reply.code(503).header("Cache-Control", "no-store").header("Retry-After", "30")
@@ -300,7 +311,7 @@ export function buildServer(
   app.register(matchupRoutes, { prefix: "/api/matchups" });
   app.register(eloRoutes, { prefix: "/api/elo" });
   app.register(formRoutes, { prefix: "/api/form" });
-  app.register(gamesRoutes, { prefix: "/api/games", accuracy });
+  app.register(gamesRoutes, { prefix: "/api/games", accuracy, reviews });
   app.register(picksRoutes, { prefix: "/api/picks" });
   app.register(subscriberRoutes, { prefix: "/api/subscribers" });
   // Feedback — public submit + admin-token-gated list/resolve.
