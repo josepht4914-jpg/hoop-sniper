@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { Snapshot } from "../slates/slateInputs";
 import type { BestBetsResult } from "../bestBets/computeBestBets";
 import type { PlayerBox, PostgameBox } from "./postgameBox";
+import { reportVersion, savedVersion } from "./marketPair";
 
 const number = z.number().finite();
 const name = z.string().trim().min(1).max(100);
@@ -70,12 +71,21 @@ const clean = (s: string) =>
 export function target(r: Forecast) {
   return [r.team, r.playerId || clean(r.name ?? "")].join("/");
 }
+export function slateModel(s: Snapshot) {
+  // v34 was the last board writer before versioned snapshot metadata.
+  return s.source === "public" ? "Public v2" : "Board " + (s.projectionVersion ?? "v34");
+}
+export function eligibleForecast(r: Forecast) {
+  // Older archived Best Bets were stamped with the reader's model and
+  // clock, so their actual issue time is unknown. Keep them in detail.
+  return !r.model.endsWith(" legacy") && (!r.model.startsWith("Best Bets ") || !!r.generated);
+}
 export function publicRows(s: Snapshot, captured: string): Forecast[] {
   const results: Forecast[] = [];
   for (const p of s.players) {
     const b = p.basis;
     const info = {
-      model: s.source === "public" ? "Public v2" : "Board v34",
+      model: slateModel(s),
       captured,
       generated: s.generatedAt,
       name: p.name,
@@ -119,6 +129,7 @@ export function publicRows(s: Snapshot, captured: string): Forecast[] {
   return results;
 }
 const model = z.object({
+  projectionVersion: z.unknown().optional(),
   homeWinProb: number,
   impliedMargin: number,
   impliedTotal: number,
@@ -161,7 +172,8 @@ export function matchupRows(
   if (m.success) {
     const v = m.data,
       q = v.markets;
-    const common = { model: "Matchup v34", captured, generated };
+    const version = reportVersion(v.projectionVersion, players);
+    const common = { model: "Matchup " + (version ?? "legacy"), captured, generated };
     const valid = q && Date.parse(q.observedAt) <= Date.parse(captured);
     rows.push(
       { ...common, market: "winner", predicted: v.homeWinProb },
@@ -188,7 +200,7 @@ export function matchupRows(
       const v = s.data,
         q = v.bookLine;
       rows.push({
-        model: "Matchup " + p.data.projectionVersion,
+        model: "Matchup " + (savedVersion(p.data.projectionVersion) ?? "legacy"),
         market: v.stat,
         captured,
         generated,
@@ -219,13 +231,26 @@ export function bestRows(
   captured: string,
   save: (label: string, tip: string, r: Forecast) => void,
 ) {
+  // A cache read does not issue a forecast. Legacy snapshots without
+  // a source clock remain visible on Best Bets but cannot be reissued.
+  function source(p: BestBetsResult["data"][number] | BestBetsResult["gameBets"][number]) {
+    if (typeof p.gameLabel !== "string" || !p.generatedAt ||
+        !(Date.parse(p.generatedAt) <= Date.parse(captured) && Date.parse(captured) < Date.parse(p.gameDate)) ||
+        (p.observedAt != null && !(Date.parse(p.observedAt) <= Date.parse(captured)))) return;
+    return {
+      model: "Best Bets " + (savedVersion(p.projectionVersion) ?? "legacy"),
+      generated: p.generatedAt,
+      observed: p.observedAt,
+      captured,
+    };
+  }
   for (const p of b.data) {
     const m = prop.safeParse(p.stat);
-    if (m.success)
+    const origin = source(p);
+    if (m.success && origin)
       save(p.gameLabel, p.gameDate, {
-        model: "Best Bets v34",
+        ...origin,
         market: m.data,
-        captured,
         name: p.playerName,
         team: alias(p.teamAbbr),
         predicted: p.modelMid,
@@ -235,15 +260,14 @@ export function bestRows(
       });
   }
   for (const p of b.gameBets) {
-    if (!p.observedAt || p.observedAt > captured || p.market === "moneyline") continue;
+    const origin = source(p);
+    if (!origin || !p.observedAt || (p.market !== "spread" && p.market !== "total")) continue;
     save(p.gameLabel, p.gameDate, {
-      model: "Best Bets v34",
+      ...origin,
       market: p.market === "spread" ? "margin" : "total",
-      captured,
       predicted: p.modelValue,
       book: p.bookSource,
       line: p.bookLine,
-      observed: p.observedAt,
       side: p.side,
     });
   }

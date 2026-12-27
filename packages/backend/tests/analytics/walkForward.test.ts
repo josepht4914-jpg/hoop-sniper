@@ -25,14 +25,16 @@ describe("frozen walk-forward guardrails", () => {
     });
     const many = samples(120).map((g, i) => ({ ...g, gameId: String(i), tip: rows[0].tip,
       captured: rows[0].captured, settled: rows[0].settled }));
-    expect(assessCalibration(many, now)[0].status).toBe("collecting");
+    expect(assessCalibration(many, now)[0]).toMatchObject({
+      status: "collecting", trainingGames: 120, trainingDays: 1,
+    });
   });
 
   test("future results, post-tip snapshots, ambiguous forecasts and invalid targets are excluded", () => {
     const [row] = samples(1);
     for (const bad of [{ settled: iso(now + 1) }, { captured: row.tip }, { settled: row.tip },
       { predicted: NaN }, { market: "winner", actual: 2, predicted: 0.5 }, { market: "toString" },
-      { actual: -1 }, { targetId: "" }, { tip: "unknown" }]) {
+      { actual: -1 }, { targetId: "" }, { tip: "unknown" }, { generated: row.tip }, { generated: "unknown" }]) {
       expect(assessCalibration([{ ...row, ...bad }], now)).toEqual([]);
     }
     expect(assessCalibration([row, { ...row, actual: 12 }], now)).toEqual([]);
@@ -54,7 +56,7 @@ describe("frozen walk-forward guardrails", () => {
       status: "testing", trainingGames: 100, windows: 2, adjustment: 0,
     });
     expect(assessCalibration(rows, now)[0]).toMatchObject({
-      status: "validated", windows: 3, trainingGames: 100, testGames: 150, metric: "MAE",
+      status: "validated", windows: 3, trainingGames: 100, trainingDays: 20, testGames: 150, metric: "MAE",
       adjustment: 1, baseline: 2, challenger: 1,
     });
     rows[100].captured = rows[99].settled;
@@ -69,6 +71,16 @@ describe("frozen walk-forward guardrails", () => {
     expect(b).toMatchObject({ candidate: a.candidate, status: "rejected", adjustment: 0 });
     const neutral = assessCalibration(samples().map(g => ({ ...g, actual: 15 })), now)[0];
     expect(neutral).toMatchObject({ candidate: 0, status: "rejected" });
+  });
+
+  test("late ingestion cannot move a cached forecast into the holdout", () => {
+    const rows = samples();
+    const cached = { ...rows[100], targetId: "another player", generated: rows[99].settled };
+    expect(assessCalibration([...rows, cached], now)[0]).toMatchObject({
+      status: "testing", trainingGames: 100, windows: 2, adjustment: 0,
+    });
+    cached.generated = iso(Date.parse(cached.generated) + 1);
+    expect(assessCalibration([...rows, cached], now)[0].status).toBe("validated");
   });
 
   test("one bad window vetoes a positive average and cannot be rescued with more test data", () => {
@@ -107,6 +119,8 @@ describe("frozen walk-forward guardrails", () => {
     expect(assessCalibration(rows, now)[0]).toMatchObject({
       paired: true, status: "validated", adjustment: 0, candidate: 0, baseline: 2, challenger: 0.5,
     });
-    expect(assessCalibration([...rows.slice(0, -1), ...samples().slice(-1)], now)[0].status).toBe("rejected");
+    expect(assessCalibration([...rows.slice(0, -1), ...samples().slice(-1)], now)[0]).toMatchObject({
+      status: "rejected", trainingGames: 0, trainingDays: 0,
+    });
   });
 });

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { BackLink, useViewState } from "./NavigationHistory";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { filterNbaPlayers, NbaPlayer, useNbaFeed } from "../hooks/useNbaFeed";
 import { DocumentHead } from "./DocumentHead";
@@ -22,7 +22,7 @@ function TeamPicker({ current = "" }: { current?: string }) {
 }
 
 function PlayerList({ players, query = "" }: { players: NbaPlayer[]; query?: string }) {
-  const [limit, setLimit] = useState(48);
+  const [limit, setLimit] = useViewState("playerLimit", 48);
   const matches = filterNbaPlayers(players, query);
   return (
     <>
@@ -70,7 +70,7 @@ export function NbaRosterPage() {
   return (
     <section className="nba">
       <DocumentHead title={roster ? roster.team.name + " roster" : "NBA roster"} />
-      <Link to="/players">← Players</Link>
+      <BackLink to="/players">← Players</BackLink>
       <div className="nba-bar">
         <div>
           <h1>{roster?.team.name || "NBA roster"}</h1>

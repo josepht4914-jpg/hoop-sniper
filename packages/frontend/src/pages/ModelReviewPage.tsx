@@ -1,9 +1,11 @@
-import { useCallback, useState } from "react";
+import { useCallback } from "react";
+import { BackLink, useViewState } from "../components/NavigationHistory";
 import { Link, useSearchParams } from "react-router-dom";
 import { DocumentHead } from "../components/DocumentHead";
 import { ModelValidation, type CalibrationResult } from "../components/ModelValidation";
 import { useBoardFeed } from "../hooks/useBoardFeed";
 import { useMinuteClock } from "../hooks/useMinuteClock";
+import { isRow } from "../lib/boardPayload";
 import { publicFeed } from "../lib/publicFeed";
 import "./modelReview.css";
 
@@ -108,7 +110,7 @@ const date = (iso: string) =>
     timeZoneName: "short",
   });
 const fmt = (x?: number, signed = false, n = 1) =>
-  x == null ? "—" : (signed && x > 0 ? "+" : "") + Number(x.toFixed(n)).toString();
+  x == null || !Number.isFinite(x) ? "—" : (signed && x > 0 ? "+" : "") + Number(x.toFixed(n)).toString();
 const pair = (a?: number, b?: number) => (a == null || b == null ? "—" : fmt(a) + "/" + fmt(b));
 const winner = (g: Game) => (g.final ? (g.final.home > g.final.away ? g.home : g.away) : "—");
 function forecast(r: Row, g: Game, value = r.predicted) {
@@ -150,8 +152,7 @@ function TeamReview({ box: b }: { box: Box }) {
   const rows = boxRows(b);
   const qa = a.quarters,
     qh = h.quarters;
-  const swings =
-    qa && qh ? qa.map((x, i) => ({ diff: x - qh[i], label: i < 4 ? "Q" + (i + 1) : "OT" + (i - 3) })) : [];
+  const swings = qa && qh ? qa.map((x, i) => ({ diff: x - qh[i], label: i < 4 ? "Q" + (i + 1) : "OT" + (i - 3) })) : [];
   const swing = [...swings].sort((x, y) => Math.abs(y.diff) - Math.abs(x.diff))[0];
   const delta = a.tpm != null && h.tpm != null ? (a.tpm - h.tpm) * 3 : 0;
   return (
@@ -160,8 +161,8 @@ function TeamReview({ box: b }: { box: Box }) {
         <h2>Where the score separated</h2>
         {swing?.diff !== 0 && swing && (
           <p>
-            {swing.diff > 0 ? a.team : h.team} won {swing.label} by <b>{Math.abs(swing.diff)}</b>, the largest
-            period gap.
+            {swing.diff > 0 ? a.team : h.team} won {swing.label} by <b>{Math.abs(swing.diff)}</b>, the largest period
+            gap.
           </p>
         )}
         {delta !== 0 && (
@@ -247,14 +248,16 @@ function Breakdown({ r, g }: { r: Row; g: Detail }) {
     <div className="mr-note">
       <small>
         {r.model} · Saved {date(r.captured)}
-        {r.previous ? " · Earlier forecast, excluded from calibration" : ""}
+        {r.previous
+          ? " · Earlier forecast, excluded from calibration"
+          : r.model.endsWith(" legacy") || (r.model.startsWith("Best Bets ") && !r.generated)
+            ? " · Missing original time or version, excluded from calibration"
+            : ""}
       </small>
       {r.book && (
         <p>
           {r.book}{" "}
-          {r.odds
-            ? g.away + " " + fmt(r.odds.away, true) + " · " + g.home + " " + fmt(r.odds.home, true)
-            : line(r, g)}{" "}
+          {r.odds ? g.away + " " + fmt(r.odds.away, true) + " · " + g.home + " " + fmt(r.odds.home, true) : line(r, g)}{" "}
           · Line saved {date(r.odds?.observed ?? r.observed ?? r.captured)}
         </p>
       )}
@@ -272,9 +275,9 @@ function Breakdown({ r, g }: { r: Row; g: Detail }) {
         <p>
           {i && (
             <>
-              Elo ratings were {fmt(i.awayRating)} for {g.away} and {fmt(i.homeRating)} for {g.home}. Home
-              court contributed {fmt(i.homeCourt, true)} Elo points. Rest contributed{" "}
-              {fmt(i.homeRest - i.awayRest, true)} to the home advantage.{" "}
+              Elo ratings were {fmt(i.awayRating)} for {g.away} and {fmt(i.homeRating)} for {g.home}. Home court
+              contributed {fmt(i.homeCourt, true)} Elo points. Rest contributed {fmt(i.homeRest - i.awayRest, true)} to
+              the home advantage.{" "}
             </>
           )}
           This model uses team results, venue and rest. It has no direct injury input.
@@ -297,9 +300,7 @@ function Breakdown({ r, g }: { r: Row; g: Detail }) {
         </p>
       )}
       {r.market === "total" && r.model.startsWith("Season") && (
-        <p>
-          This benchmark averages both teams’ past game totals, pulling small samples toward the league mean.
-        </p>
+        <p>This benchmark averages both teams’ past game totals, pulling small samples toward the league mean.</p>
       )}
       {r.baseline != null && (
         <p>
@@ -309,15 +310,14 @@ function Breakdown({ r, g }: { r: Row; g: Detail }) {
       )}
       {r.min != null && (
         <p>
-          Minutes · Season {fmt(r.seasonMin)} · Recent {fmt(r.recentMin)} · Expected {fmt(r.min)} · Actual{" "}
-          {fmt(p?.min)}
+          Minutes · Season {fmt(r.seasonMin)} · Recent {fmt(r.recentMin)} · Expected {fmt(r.min)} · Actual {fmt(p?.min)}
         </p>
       )}
       {r.minutesDelta != null && (
         <p>
           <strong>{fmt(r.error, true)} overall</strong> = {fmt(r.minutesDelta, true)} from playing time +{" "}
-          {fmt(r.rateDelta, true)} from production per minute. This holds the projected rate fixed for the
-          first step. Values are rounded.
+          {fmt(r.rateDelta, true)} from production per minute. This holds the projected rate fixed for the first step.
+          Values are rounded.
         </p>
       )}
       {r.shots && (
@@ -335,11 +335,11 @@ function Breakdown({ r, g }: { r: Row; g: Detail }) {
         <p>
           Compared with season rates at the expected minutes, the difference in made threes breaks down to{" "}
           {fmt(((p.tpa - r.shots.tpa) * r.shots.tpm) / r.shots.tpa, true)} from shot volume and{" "}
-          {fmt(p.threes - (p.tpa * r.shots.tpm) / r.shots.tpa, true)} from shooting percentage. This is a
-          separate comparison from the minutes breakdown.
+          {fmt(p.threes - (p.tpa * r.shots.tpm) / r.shots.tpa, true)} from shooting percentage. This is a separate
+          comparison from the minutes breakdown.
         </p>
       ) : null}
-      {r.name && !p && g.final && <p>No verified player match. This row is excluded from grading.</p>}
+      {r.name && !p && g.box && <p>No verified player match. This row is excluded from grading.</p>}
       {r.status && <p>Pregame status · {r.status}</p>}
       {r.out && (
         <p>
@@ -355,13 +355,12 @@ function Breakdown({ r, g }: { r: Row; g: Detail }) {
       {r.min != null && (
         <p>
           Pregame factors · {r.pace != null && <>Tempo {fmt(r.pace, false, 3)}× · </>}
-          {r.defense != null && <>Opponent {fmt(r.defense, false, 3)}× · </>}Back-to-back reduction{" "}
-          {fmt(r.rest)}%
+          {r.defense != null && <>Opponent {fmt(r.defense, false, 3)}× · </>}Back-to-back reduction {fmt(r.rest)}%
         </p>
       )}
       {r.adjusted != null && (
         <p>
-          {r.rule} adjustment · Separate forecast {forecast(r, g, r.adjusted)}
+          {r.rule} trial · Review only {forecast(r, g, r.adjusted)}
           {r.actual != null ? " · Adjusted error " + fmt(r.actual - r.adjusted, true, 3) : ""}
         </p>
       )}
@@ -369,9 +368,9 @@ function Breakdown({ r, g }: { r: Row; g: Detail }) {
   );
 }
 function GamePanel({ g }: { g: Detail }) {
-  const [market, setMarket] = useState(""),
-    [search, setSearch] = useState(""),
-    [earlier, setEarlier] = useState(false);
+  const [market, setMarket] = useViewState("market:" + g.id, ""),
+    [search, setSearch] = useViewState("search:" + g.id, ""),
+    [earlier, setEarlier] = useViewState("earlier:" + g.id, false);
   const rows = g.rows
     .filter(
       (r) =>
@@ -391,7 +390,7 @@ function GamePanel({ g }: { g: Detail }) {
         <h2>
           {g.away} {g.final?.away} <span>at</span> {g.home} {g.final?.home}
         </h2>
-        <Link to={"/nba/games/" + g.id}>Game details ↗</Link>
+        <Link to={"/nba/games/" + g.id}>Game details →</Link>
       </div>
       {g.box ? (
         <TeamReview box={g.box} />
@@ -421,13 +420,13 @@ function GamePanel({ g }: { g: Detail }) {
       </div>
       {g.rows.some((r) => r.previous) && (
         <label>
-          <input type="checkbox" checked={earlier} onChange={(e) => setEarlier(e.target.checked)} /> Include
-          earlier versions
+          <input type="checkbox" checked={earlier} onChange={(e) => setEarlier(e.target.checked)} /> Include earlier
+          versions
         </label>
       )}
       <p>
-        Open a row to see its inputs. Error is actual minus forecast. A projection without a saved line gets a
-        numeric error only.
+        Open a row to see its inputs. Error is actual minus forecast. A projection without a saved line gets a numeric
+        error only.
       </p>
       {!g.rows.some((r) => r.name) && <p>No pregame player forecasts were archived for this game.</p>}
       <div className="mr-grid mr-labels">
@@ -471,16 +470,95 @@ function GamePanel({ g }: { g: Detail }) {
     </>
   );
 }
+// A malformed response must leave the page navigable with a working retry.
+const time = (x: unknown) => typeof x === "string" && Number.isFinite(Date.parse(x));
+const count = (x: unknown) => typeof x === "number" && Number.isSafeInteger(x) && x >= 0;
+const text = (x: unknown) => typeof x === "string" && !!x.trim();
+const list = (xs: unknown, valid: (item: Record<string, unknown>) => boolean) =>
+  Array.isArray(xs) && xs.every((x) => isRow(x) && valid(x));
+function validGame(g: Record<string, unknown>) {
+  return (
+    typeof g.id === "string" &&
+    /^[1-9]\d{0,11}$/.test(g.id) &&
+    time(g.tip) &&
+    text(g.home) &&
+    text(g.away) &&
+    g.home !== g.away &&
+    (g.final == null || (isRow(g.final) && count(g.final.home) && count(g.final.away) && g.final.home !== g.final.away))
+  );
+}
+const experiment = (r: Record<string, unknown>) =>
+  text(r.model) &&
+  text(r.market) &&
+  typeof r.status === "string" &&
+  ["collecting", "testing", "validated", "rejected"].includes(r.status) &&
+  Number.isFinite(r.adjustment);
+function validIndex(data: Record<string, unknown>) {
+  return (
+    list(data.games, validGame) &&
+    (data.checked == null || time(data.checked)) &&
+    list(
+      data.checks,
+      (c) =>
+        experiment(c) &&
+        [c.games, c.trainingGames, c.testGames, c.windows].every(count) &&
+        (c.trainingDays == null || count(c.trainingDays)) &&
+        [c.bias, c.candidate].every(Number.isFinite) &&
+        (c.metric === "Brier" || c.metric === "MAE") &&
+        ((c.baseline === null && c.challenger === null) || [c.baseline, c.challenger].every(Number.isFinite)),
+    ) &&
+    (data.history == null || list(data.history, (d) => experiment(d) && time(d.at))) &&
+    (data.patterns == null ||
+      list(
+        data.patterns,
+        (p) =>
+          text(p.model) &&
+          text(p.market) &&
+          text(p.label) &&
+          count(p.games) &&
+          [p.bias, p.error].every(Number.isFinite),
+      ))
+  );
+}
+function validDetail(g: Record<string, unknown>, id: string) {
+  const box = g.box;
+  return (
+    validGame(g) &&
+    g.id === id &&
+    (box == null ||
+      (isRow(box) &&
+        isRow(box.home) &&
+        isRow(box.away) &&
+        box.home.team === g.home &&
+        box.away.team === g.away &&
+        isRow(g.final) &&
+        box.home.pts === g.final.home &&
+        box.away.pts === g.final.away &&
+        [box.home, box.away].every(
+          (t) => t.quarters == null || (Array.isArray(t.quarters) && t.quarters.every(count)),
+        ) &&
+        list(box.players, (p) => text(p.name) && text(p.team)))) &&
+    list(
+      g.rows,
+      (r) =>
+        text(r.model) &&
+        text(r.market) &&
+        text(r.result) &&
+        time(r.captured) &&
+        Number.isFinite(r.predicted) &&
+        (r.name == null || text(r.name)) &&
+        [r.error, r.actual, r.adjusted, r.line, r.loss].every((n) => n == null || Number.isFinite(n)) &&
+        (r.out == null || Array.isArray(r.out)) &&
+        (r.rotation == null || (isRow(r.rotation) && Array.isArray(r.rotation.absences))) &&
+        (r.factors == null || list(r.factors, (f) => typeof f.label === "string" && Number.isFinite(f.delta))),
+    )
+  );
+}
 async function get<T>(key = "") {
   const res = await publicFeed("/api/reviews" + (key ? "?game=" + key : ""));
   if (!res.ok) throw Error("No review");
-  const data = await res.json();
-  if (
-    key
-      ? data?.id !== key || !Array.isArray(data?.rows)
-      : !Array.isArray(data?.games) || !Array.isArray(data?.checks)
-  )
-    throw Error("Invalid review");
+  const data: unknown = await res.json();
+  if (!isRow(data) || !(key ? validDetail(data, key) : validIndex(data))) throw Error("Invalid review");
   return data as T;
 }
 export default function ModelReviewPage() {
@@ -490,18 +568,29 @@ export default function ModelReviewPage() {
   const data = feed.value;
   const games = data?.games ?? [];
   const selected = params.get("game");
-  const chosen =
-    games.find((g) => g.id === selected) ?? games.find((g) => g.final) ?? games[games.length - 1];
-  const id = chosen?.id;
-  const game = useBoardFeed(
-    useCallback(() => (id ? get<Detail>(id) : Promise.resolve(undefined)), [id, refresh]),
-  );
+  const calibration = params.get("view") === "calibration";
+  const chosen = selected
+    ? games.find((g) => g.id === selected)
+    : (games.find((g) => g.final) ?? games[games.length - 1]);
+  const id = calibration ? undefined : chosen?.id;
+  const gamePath = "/intelligence" + (selected ? "?game=" + encodeURIComponent(selected) : "");
+  const game = useBoardFeed(useCallback(() => (id ? get<Detail>(id) : Promise.resolve(undefined)), [id, refresh]));
   return (
     <div className="mr">
-      <DocumentHead title="Model Intelligence" canonical="/intelligence" />
-      <Link to="/accuracy">← Forecast accuracy</Link>
-      <h1>Model Intelligence</h1>
-      <p>Compare pregame forecasts with final box scores and see which adjustments passed testing.</p>
+      <DocumentHead title={calibration ? "Calibration" : "Game reviews"} canonical="/intelligence" />
+      <BackLink to="/accuracy">← Forecast accuracy</BackLink>
+      <h1>Forecast review</h1>
+      <nav className="mr-tabs" aria-label="Review sections">
+        <Link aria-current={!calibration ? "page" : undefined} to={gamePath}>
+          Game review
+        </Link>
+        <Link
+          aria-current={calibration ? "page" : undefined}
+          to={gamePath + (selected ? "&" : "?") + "view=calibration"}
+        >
+          Calibration
+        </Link>
+      </nav>
       {feed.status === "loading" && <p role="status">Loading forecast history…</p>}
       {feed.status === "unavailable" && (
         <p role="alert">
@@ -512,12 +601,23 @@ export default function ModelReviewPage() {
         <>
           {data.stale && <p role="alert">The score feed is delayed. Adjustments are paused.</p>}
           {data.volatile && <p role="alert">Storage is incomplete. Adjustments are paused.</p>}
-          {!games.length ? (
+          {calibration ? (
+            <>
+              <ModelValidation checks={data.checks} history={data.history ?? []} />
+              {data.checked && <small>Checked {date(data.checked)}</small>}
+              <Patterns patterns={data.patterns} />
+            </>
+          ) : !games.length ? (
             <p>Waiting for the first verified pregame records.</p>
           ) : (
             <>
               <div className="mr-pick">
-                <select value={id} aria-label="Choose game" onChange={(e) => set({ game: e.target.value })}>
+                <select value={id ?? ""} aria-label="Choose game" onChange={(e) => set({ game: e.target.value })}>
+                  {!id && (
+                    <option disabled value="">
+                      Choose a saved game
+                    </option>
+                  )}
                   {games.map((x) => (
                     <option value={x.id} key={x.id}>
                       {x.away} at {x.home} · {date(x.tip)} · {x.final ? "Final" : "Pending"}
@@ -526,9 +626,7 @@ export default function ModelReviewPage() {
                 </select>
                 <small>{data.checked ? "Checked " + date(data.checked) : "Waiting for refresh"}</small>
               </div>
-              {selected && selected !== id && (
-                <p>That game has no saved record. Showing the latest available game.</p>
-              )}
+              {selected && selected !== id && <p>This game has no saved review. Choose another game above.</p>}
               {game.status === "loading" && <p role="status">Loading game…</p>}
               {game.status === "unavailable" && (
                 <p role="alert">
@@ -538,43 +636,47 @@ export default function ModelReviewPage() {
               {game.value && <GamePanel key={id} g={game.value} />}
             </>
           )}
-          <section className="mr-patterns">
-            <h2>Recurring errors</h2>
-            <p>
-              These comparisons appear after 10 games in a group. They don’t change the model. Positive bias
-              means the forecast ran low. Each game counts once per group.
-            </p>
-            {!data.patterns?.length ? (
-              <small>Collecting game results.</small>
-            ) : (
-              <details>
-                <summary>Compare {data.patterns.length} groups</summary>
-                {data.patterns.map((x) => {
-                  const amount = (n: number, signed = false) =>
-                    x.market === "winner" ? fmt(n * 100, signed) + " pp" : fmt(n, signed, 2);
-                  return (
-                    <div className="mr-slice" key={x.model + x.market + x.label}>
-                      <span>
-                        <b>{x.label}</b>
-                        <small>
-                          {labels[x.market]} · {x.model} · {x.games} games
-                        </small>
-                      </span>
-                      <span>Bias {amount(x.bias, true)}</span>
-                      <span>Avg. miss {amount(x.error)}</span>
-                    </div>
-                  );
-                })}
-                <p>
-                  Win probabilities compare the predicted favorite’s win chance with results in percentage
-                  points (pp). Spreads use home margin. Average miss uses absolute differences.
-                </p>
-              </details>
-            )}
-          </section>
-          <ModelValidation checks={data.checks} history={data.history} />
         </>
       )}
     </div>
+  );
+}
+
+function Patterns({ patterns }: { patterns?: Pattern[] }) {
+  return (
+    <section className="mr-patterns">
+      <h2>Recurring errors</h2>
+      <p>
+        These comparisons appear after 10 games in a group. They don’t change the model. Positive bias means the
+        forecast ran low. Each game counts once per group.
+      </p>
+      {!patterns?.length ? (
+        <small>Collecting game results.</small>
+      ) : (
+        <details>
+          <summary>Compare {patterns.length} groups</summary>
+          {patterns.map((x) => {
+            const amount = (n: number, signed = false) =>
+              x.market === "winner" ? fmt(n * 100, signed) + " pp" : fmt(n, signed, 2);
+            return (
+              <div className="mr-slice" key={x.model + x.market + x.label}>
+                <span>
+                  <b>{x.label}</b>
+                  <small>
+                    {labels[x.market]} · {x.model} · {x.games} games
+                  </small>
+                </span>
+                <span>Bias {amount(x.bias, true)}</span>
+                <span>Avg. miss {amount(x.error)}</span>
+              </div>
+            );
+          })}
+          <p>
+            Win probabilities compare the predicted favorite’s win chance with results in percentage points (pp).
+            Spreads use home margin. Average miss uses absolute differences.
+          </p>
+        </details>
+      )}
+    </section>
   );
 }

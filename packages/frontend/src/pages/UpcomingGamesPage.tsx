@@ -1,3 +1,4 @@
+import { BackLink } from "../components/NavigationHistory";
 import { GameForecasts } from "../components/SeasonRatings";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
@@ -543,7 +544,7 @@ function GameDetail({ id }: { id: string }) {
           marginBottom: 16,
         }}
       >
-        <Link
+        <BackLink
           to="/upcoming"
           style={{
             display: "inline-flex",
@@ -555,7 +556,7 @@ function GameDetail({ id }: { id: string }) {
           }}
         >
           ← All games
-        </Link>
+        </BackLink>
         {data?.game && (
           <ShareButton
             text={seoDescription ?? `${data.game.awayTeam.name} at ${data.game.homeTeam.name} — Hoop Sniper`}

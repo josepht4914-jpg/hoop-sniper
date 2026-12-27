@@ -1,4 +1,5 @@
-import { Fragment, useState, type ReactNode } from "react";
+import { useViewState } from "./NavigationHistory";
+import { Fragment, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { type Forecast, type ForecastPlayer, useSlate } from "../hooks/useSlate";
 import { ForecastPicker, GameOdds } from "./SeasonRatings";
@@ -72,8 +73,8 @@ function Explanation({ player: p, opponent }: { player: ForecastPlayer; opponent
 }
 
 function StatTable({ game, limit }: { game: Forecast; limit?: number }) {
-  const [expanded, setExpanded] = useState("");
-  const [sort, setSort] = useState<{ key: Stat; desc: boolean }>({ key: "pts", desc: true });
+  const [expanded, setExpanded] = useViewState("expanded:" + game.id, "");
+  const [sort, setSort] = useViewState<{ key: Stat; desc: boolean }>("sort:" + game.id, { key: "pts", desc: true });
   // The bars compare only the displayed players within this game's active sort.
   const rows = [...game.players].sort((a, b) => (b[sort.key] - a[sort.key]) * (sort.desc ? 1 : -1));
   const visible = rows.slice(0, limit);
@@ -165,7 +166,7 @@ export function Projections({ game, failed, view = "full" }: Props) {
         {preview && <Link className="forecast-link" to={"/projections?game=" + game.id}>
           Full matchup
         </Link>}
-        <Link className="forecast-link" to={preview ? "/projections" : "/projections?game=" + game.id}>
+        <Link className="forecast-link" to="/projections">
           All player projections
         </Link>
       </div>}
@@ -175,7 +176,7 @@ export function Projections({ game, failed, view = "full" }: Props) {
 
 export function ProjectionPreview({ fallback }: { fallback: ReactNode }) {
   const { games, failed, loading } = useSlate();
-  const [gameId, setGameId] = useState("");
+  const [gameId, setGameId] = useViewState("previewGame", "");
   if (loading) return <div className="forecast-pending" role="status">Loading player projections…</div>;
   if (!games.length) return <>{fallback}</>;
   const game = games.find(g => g.id === gameId) ?? games[0];

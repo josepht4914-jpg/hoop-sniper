@@ -45,22 +45,31 @@ test("24 unchanged hourly ticks only load and rewrite the 1,230 games once", asy
     expect(await replay()).toEqual({ skipped: "unchanged" });
   }
   expect(db.game.findMany).toHaveBeenCalledTimes(1);
-  expect(db.injuryReport.findMany).toHaveBeenCalledTimes(1);
-  expect(db.injuryReport.aggregate).toHaveBeenCalledWith(expect.objectContaining({
-    where: { reportedAt: { lte: tip } },
-  }));
+  expect(db.player.findMany).not.toHaveBeenCalled();
+  expect(db.injuryReport.findMany).not.toHaveBeenCalled();
   expect(db.$transaction).toHaveBeenCalledTimes(1);
   expect(db.eloHistory.createMany.mock.calls[0][0].data).toHaveLength(2460);
   jest.advanceTimersByTime(hour);
   expect(await replay()).toMatchObject({ gamesProcessed: 1230 });
 });
 
-test.each(["game", "player", "team", "injuryReport"] as const)(
+test.each(["game", "team"] as const)(
   "a changed %s triggers a fresh chronological replay", async table => {
     const { db, replay } = fixture();
     await replay();
     db[table].aggregate.mockResolvedValue({ _count: 1, _max: { date: tip, updatedAt: new Date(+tip + 1) } });
     expect(await replay()).toMatchObject({ gamesProcessed: 1 });
+  },
+);
+
+test.each(["player", "injuryReport"] as const)(
+  "a changed %s cannot invalidate a historical replay", async table => {
+    const { db, replay } = fixture();
+    await replay();
+    db[table].aggregate.mockResolvedValue({ _count: 1, _max: { updatedAt: new Date(+tip + 1) } });
+    expect(await replay()).toEqual({ skipped: "unchanged" });
+    expect(db[table].aggregate).not.toHaveBeenCalled();
+    expect(db.$transaction).toHaveBeenCalledTimes(1);
   },
 );
 

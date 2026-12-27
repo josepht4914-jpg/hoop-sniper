@@ -150,64 +150,9 @@ export async function runEloBackfill(
     }
   }
 
-  // Preload injury reports so we can apply lineup adjustments per game
-  // without hitting the DB in the inner loop. Games with no recent reports
-  // get adjustment = 0, i.e. unchanged behavior.
-  const impactPlayers = await prisma.player.findMany({
-    where: { impactValue: { gt: 0 }, teamId: { not: null } },
-    select: { id: true, teamId: true, impactValue: true },
-  });
-  const playersByTeam = new Map<string, Array<{ id: string; impact: number }>>();
-  for (const p of impactPlayers) {
-    if (!p.teamId) continue;
-    const list = playersByTeam.get(p.teamId) ?? [];
-    list.push({ id: p.id, impact: p.impactValue });
-    playersByTeam.set(p.teamId, list);
-  }
-  // The incremental poll only consumes reports within 36h before each
-  // tip. Avoid downloading every historical report to replay one final.
-  const reports = !games.length ? [] : await prisma.injuryReport.findMany({
-    where: {
-      playerId: { in: impactPlayers.map((p) => p.id) },
-      reportedAt: {
-        gte: new Date(games[0].date.getTime() - REPORT_WINDOW_MS),
-        lte: games[games.length - 1].date,
-      },
-    },
-    orderBy: [{ reportedAt: "asc" }, { createdAt: "asc" }, { id: "asc" }],
-    select: { playerId: true, status: true, reportedAt: true },
-  });
-  const reportsByPlayer = new Map<string, Array<{ status: string; ts: number }>>();
-  for (const r of reports) {
-    const list = reportsByPlayer.get(r.playerId) ?? [];
-    list.push({ status: r.status, ts: r.reportedAt.getTime() });
-    reportsByPlayer.set(r.playerId, list);
-  }
-
-  function teamMissingAt(teamId: string, gameDate: Date): number {
-    const roster = playersByTeam.get(teamId);
-    if (!roster) return 0;
-    const gameMs = gameDate.getTime();
-    const windowStart = gameMs - REPORT_WINDOW_MS;
-    let total = 0;
-    for (const p of roster) {
-      const rs = reportsByPlayer.get(p.id);
-      if (!rs) continue;
-      let latest: { status: string; ts: number } | undefined;
-      for (let i = rs.length - 1; i >= 0; i--) {
-        if (rs[i].ts <= gameMs) {
-          latest = rs[i];
-          break;
-        }
-      }
-      if (!latest) continue;
-      if (latest.ts < windowStart) continue;
-      const weight = STATUS_IMPACT_WEIGHT[latest.status] ?? 0;
-      if (weight === 0) continue;
-      total += p.impact * weight;
-    }
-    return total;
-  }
+  // The roster and player impact tables hold today's values only. Even
+  // a dated injury report cannot recover the player's team or impact at
+  // tip. Keep both full and incremental history independent of those rows.
 
   // Preload team abbreviations for HCA override lookup and track each team's
   // previous game date so we can compute rest days.
@@ -275,14 +220,10 @@ export async function runEloBackfill(
       homeScore: g.homeScore,
       awayScore: g.awayScore,
     };
-    const homeMissing = teamMissingAt(g.homeTeamId, g.date);
-    const awayMissing = teamMissingAt(g.awayTeamId, g.date);
     const homeRestDelta = restDaysAdjustment(restDaysFor(g.homeTeamId, g.date));
     const awayRestDelta = restDaysAdjustment(restDaysFor(g.awayTeamId, g.date));
     const homeCourtOverride = homeCourtFor(teamAbbrev.get(g.homeTeamId), config);
     const update = updateGame(result, homePre, awayPre, config, {
-      homeMissing,
-      awayMissing,
       homeRestDelta,
       awayRestDelta,
       homeCourtOverride,
@@ -370,11 +311,14 @@ export async function eloFairProbability(
   opponentTeamId: string,
   homeTeamId: string,
   config: EloConfig = DEFAULT_ELO_CONFIG,
-  asOfDate: Date = new Date(),
+  asOfDate?: Date,
 ): Promise<number | null> {
   // Use the latest rating strictly before the quote. Reusing a live
   // EloRating whose lastGameDate reaches the target leaks its outcome.
-  const cutoff = new Date(Math.min(+asOfDate, Date.now()));
+  const now = new Date();
+  const target = asOfDate ?? now;
+  const historical = target < now;
+  const cutoff = historical ? target : now;
   const ratingAt = async (id: string) => {
     const current = await prisma.eloRating.findUnique({
       where: { teamId: id }, select: { rating: true, lastGameDate: true },
@@ -390,8 +334,8 @@ export async function eloFairProbability(
   const [self, opp] = await Promise.all([ratingAt(teamId), ratingAt(opponentTeamId)]);
   if (!self || !opp) return null;
   const [selfMissing, oppMissing, selfTeam, oppTeam] = await Promise.all([
-    liveTeamMissing(prisma, teamId, cutoff),
-    liveTeamMissing(prisma, opponentTeamId, cutoff),
+    historical ? { total: 0 } : liveTeamMissing(prisma, teamId, cutoff),
+    historical ? { total: 0 } : liveTeamMissing(prisma, opponentTeamId, cutoff),
     prisma.team.findUnique({ where: { id: teamId }, select: { abbreviation: true } }),
     prisma.team.findUnique({ where: { id: opponentTeamId }, select: { abbreviation: true } }),
   ]);
@@ -399,8 +343,8 @@ export async function eloFairProbability(
     homeTeamId === teamId ? selfTeam?.abbreviation : oppTeam?.abbreviation;
   const hca = homeCourtFor(homeAbbrev, config);
   const homeAdj = homeTeamId === teamId ? hca : -hca;
-  const selfRest = restDaysAdjustment(daysFromLast(self.lastGameDate, asOfDate));
-  const oppRest = restDaysAdjustment(daysFromLast(opp.lastGameDate, asOfDate));
+  const selfRest = restDaysAdjustment(daysFromLast(self.lastGameDate, target));
+  const oppRest = restDaysAdjustment(daysFromLast(opp.lastGameDate, target));
   return impliedWinProb(
     self.rating - selfMissing.total + selfRest,
     opp.rating - oppMissing.total + oppRest,

@@ -40,6 +40,8 @@ The landing page always uses white paper with navy ink, a #b5370a action color a
 - Keep the game board link in the dateline, above the loading area. The scoreboard row opens game details. In `pages/LandingPage.tsx`, show win chances, records and their graphic only for a fresh matching pregame forecast. Require matching game ID, both teams and tip time. Retain the ESPN timestamp, date and time zone, stale notice and retry actions.
 - `components/Projections.tsx` sorts by the selected stat. The small bar beneath each selected value runs from zero to the highest displayed value for that matchup and column. Omit bars for an all-zero column. Preserve exact numbers and the directional arrow. Keep explanations, sample sizes and update times accessible.
 - Use native links and buttons, a visible focus outline and 44px primary touch targets. Preserve `aria-sort`, `aria-pressed` and `aria-expanded`. Decorative bars are hidden from assistive technology. A failed logo should leave a readable team code.
+- Accuracy links directly to single-game reviews and a separate Calibration view. Keep individual forecast errors separate from the results of testing adjustments across games.
+- On detail pages, use `BackLink` from `components/NavigationHistory.tsx` with a direct-visit fallback. Keep search and filter choices in `useViewState` so Back and Forward restore the same view without exposing search text in the URL. Skip links should move focus without adding a history entry.
 - Keep loading, empty, delayed, offline and stale states distinct. Never place simulated results in the live board. Label examples explicitly. A visual change must leave the forecast math, model inputs and request count intact.
 
 ## Review a change

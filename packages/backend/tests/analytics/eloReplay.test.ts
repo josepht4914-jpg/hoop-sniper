@@ -1,5 +1,5 @@
 import type { PrismaClient, Prisma } from "@prisma/client";
-import { runEloBackfill, type RunEloOptions } from "../../src/services/analytics/eloEngine";
+import { eloFairProbability, runEloBackfill, type RunEloOptions } from "../../src/services/analytics/eloEngine";
 import { regressToMean } from "../../src/services/analytics/elo";
 
 const game = (id: string, date: string, homeTeamId: string, awayTeamId: string, season: string) => ({
@@ -18,14 +18,17 @@ type Seed = { history: History[]; ratings: Rating[] };
 
 async function replay(
   input: typeof games, opts: RunEloOptions, seed: Seed = { history: [], ratings: [] },
+  currentRoster: Array<{ id: string; teamId: string; impactValue: number }> = [],
 ) {
   const history: History[] = [];
   const ratings: Rating[] = [];
   const client = {
     game: { findMany: async (query: { where: { id?: unknown } }) => query.where.id ? games : input },
     team: { findMany: async () => [] },
-    player: { findMany: async () => [] },
-    injuryReport: { findMany: async () => [] },
+    player: { findMany: async () => currentRoster },
+    injuryReport: { findMany: async () => games.map(g => ({
+      playerId: "p", status: "out", reportedAt: new Date(+g.date - 3_600_000),
+    })) },
     eloHistory: {
       findMany: async () => seed.history.map((h) => ({
         ...h, game: games.find((g) => g.id === h.gameId),
@@ -55,6 +58,46 @@ describe("chronological Elo replay", () => {
     expect(incremental.history[1].preRating).toBe(regressToMean(seed.history[1].postRating));
     const bounded = await replay(games.slice(2), { reset: false, sinceDate: games[2].date }, seed);
     expect(bounded.history).toEqual(incremental.history);
+  });
+
+  it("a later trade or impact revision cannot rewrite historical ratings in any replay mode", async () => {
+    const original = [{ id: "p", teamId: "A", impactValue: 30 }];
+    const traded = [{ id: "p", teamId: "B", impactValue: 95 }];
+    const baseline = await replay(games, {});
+    const seed = await replay(games.slice(0, 2), {});
+    for (const roster of [original, traded]) {
+      expect(await replay(games, {}, undefined, roster)).toEqual(baseline);
+      const incremental = await replay(games, { reset: false }, seed, roster);
+      expect(incremental.history).toEqual(baseline.history.slice(-2));
+      const bounded = await replay(games.slice(2), { sinceDate: games[2].date }, seed, roster);
+      expect(bounded.ratings).toEqual(baseline.ratings);
+    }
+  });
+
+  it("applies current player absences to live forecasts only", async () => {
+    const now = new Date("2026-01-15T21:00:00Z");
+    jest.useFakeTimers({ now });
+    try {
+      const roster = jest.fn(async ({ where }) => where.teamId === "A" ? [{
+        firstName: "Absent", lastName: "Star", impactValue: 100, injuryReports: [{ status: "out" }],
+      }] : []);
+      const db = {
+        eloRating: { findUnique: async () => ({ rating: 1500, lastGameDate: games[2].date }) },
+        team: { findUnique: async () => ({ abbreviation: "BOS" }) },
+        player: { findMany: roster },
+      } as unknown as PrismaClient;
+      const prior = await eloFairProbability(db, "A", "B", "A", undefined, new Date(+now - 86_400_000));
+      expect(prior).toBeGreaterThan(.5);
+      expect(roster).not.toHaveBeenCalled();
+      expect(await eloFairProbability(db, "A", "B", "A")).toBeCloseTo(.5);
+      expect(await eloFairProbability(db, "A", "B", "A", undefined, new Date(+now + 3_600_000))).toBeCloseTo(.5);
+      expect(roster).toHaveBeenCalledTimes(4);
+      for (const [query] of roster.mock.calls) {
+        expect(query.select.injuryReports.where.reportedAt.lte).toEqual(now);
+      }
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it("bounded reset restores pre-window counts and teams with no new games", async () => {

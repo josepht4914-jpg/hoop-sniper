@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildServer } from "../../src/server";
 import { ModelReview } from "../../src/services/analytics/modelReview";
+import { PLAYER_PROJECTION_VERSION } from "../../src/services/analytics/projectionVersion";
 import type { PostgameBox } from "../../src/services/analytics/postgameBox";
 import type { DatabaseAvailability } from "../../src/services/observability/databaseAvailability";
 import type { Snapshot } from "../../src/services/slates/slateInputs";
@@ -246,6 +247,8 @@ describe("forward-only review archive", () => {
     await worker.tick(feed(now), []);
     const shared = {
       gameId: "db-1",
+      generatedAt: captured,
+      projectionVersion: "v34",
       gameLabel: "DET @ CHI",
       gameDate: fixture.tip,
       bookSource: "Book",
@@ -323,12 +326,13 @@ describe("forward-only review archive", () => {
     await worker.tick(feed(now, score), []);
     const rows = detail(worker).rows;
     expect(rows.filter((r) => r.model.startsWith("Best Bets"))).toHaveLength(3);
+    expect(rows.filter((r) => r.model === "Best Bets v34").map(r => r.generated)).toEqual(Array(3).fill(captured));
     expect(rows).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ market: "total", line: 221, result: "Push" }),
         expect.objectContaining({ market: "margin", line: 4.5, cover: 4.5, result: "Won" }),
         expect.objectContaining({ market: "points", line: 20.5, result: "Won" }),
-        expect.objectContaining({ market: "winner", predicted: 0.25, result: "Won" }),
+        expect.objectContaining({ model: "Matchup v34", market: "winner", predicted: 0.25, result: "Won" }),
         expect.objectContaining({
           market: "assists",
           actual: 3,
@@ -338,6 +342,92 @@ describe("forward-only review archive", () => {
       ]),
     );
     expect(JSON.stringify(rows)).not.toContain("private note");
+  });
+
+  test("repricing a Matchup prop keeps its issue time and grades only the latest verified quote", async () => {
+    const opts = { folder, now: () => now, box: async () => box() };
+    let worker = new ModelReview(opts);
+    await worker.tick(feed(now), []);
+    const quote = (line?: number, observed = now, mid = 18, isPregame = true) =>
+      worker.matchup("CHI", "DET", fixture.tip, undefined, [{
+        name: "Visiting guard", team: "away", projectionVersion: "v35",
+        projections: [{
+          stat: "points", mid, leaning: line && line > mid ? "under" : "over",
+          bookLine: line == null ? null : { value: line, book: "Book", capturedAt: iso(observed), isPregame },
+        }],
+      }], captured);
+    const props = () => detail(worker).rows.filter(r => r.model === "Matchup v35");
+    quote();
+    now += 60_000;
+    const firstPrice = now;
+    quote(15);
+    expect(props()).toHaveLength(2);
+    expect(props()[0]).toMatchObject({ predicted: 18, previous: true, generated: captured });
+    expect(props()[0].line).toBeUndefined();
+    expect(props()[1]).toMatchObject({
+      predicted: 18, generated: captured, captured: iso(now), observed: iso(now), line: 15, pick: "over",
+    });
+    expect(props()[1].adjusted).toBeUndefined();
+    now += 60_000;
+    quote(15); // Same quote with a newer download time.
+    quote(16, firstPrice);
+    quote(16, firstPrice - 1);
+    quote(16, now + 1);
+    quote(16, now, 19);
+    quote(16, now, 18, false);
+    expect(props()).toHaveLength(2);
+    await worker.close();
+    // Simulate a previous decision that has since expired. Repricing
+    // must not remove or recalculate it.
+    const path = join(folder, "123.json");
+    const saved = JSON.parse(await readFile(path, "utf8"));
+    Object.assign(saved.rows.at(-1), { adjusted: 18.5, rule: "Bias" });
+    await writeFile(path, JSON.stringify(saved));
+    worker = new ModelReview(opts);
+    await worker.restore();
+    quote(21);
+    now = tip + 4 * hour;
+    await worker.tick(feed(now, score), []);
+    expect(props()).toHaveLength(3);
+    expect(props()[1].previous).toBe(true);
+    expect(props()[2]).toMatchObject({
+      generated: captured, predicted: 18, adjusted: 18.5, rule: "Bias", line: 21, pick: "under", result: "Lost",
+    });
+    expect(overview(worker).checks.find(c => c.model === "Matchup v35")).toMatchObject({ observations: 1 });
+  });
+
+  test("legacy Best Bets remain reviewable but never join calibration after restart", async () => {
+    await writeFile(join(folder, "123.json"), JSON.stringify({
+      ...fixture,
+      rows: [
+        { model: "Best Bets v34", market: "margin", predicted: -8, line: 2, captured },
+        { model: "Best Bets legacy", market: "total", predicted: 214, line: 211, captured, generated: captured },
+      ],
+    }));
+    const worker = new ModelReview({ folder, now: () => now, box: async () => null });
+    await worker.restore();
+    now = tip + 4 * hour;
+    await worker.tick(feed(now, score), []);
+    expect(detail(worker).rows.filter(r => r.model.startsWith("Best Bets")).map(r => r.result))
+      .toEqual(["Won", "Won"]);
+    expect(overview(worker).checks.map(c => c.model)).toEqual(["Season Elo v1", "Season Elo v1"]);
+  });
+
+  test("preserves Board, Matchup and Public versions without relabeling old snapshots", async () => {
+    const worker = new ModelReview({ now: () => now, box: async () => box() });
+    const oldBoard: Snapshot = { ...slate(captured, 16), source: "model" };
+    const current = { ...oldBoard, projectionVersion: PLAYER_PROJECTION_VERSION };
+    await worker.tick(feed(now), [oldBoard, current, slate(captured, 17)]);
+    worker.matchup("CHI", "DET", fixture.tip, {
+      projectionVersion: PLAYER_PROJECTION_VERSION, homeWinProb: 0.4, impliedTotal: 202, impliedMargin: -6,
+    }, [], captured);
+    now = tip + 4 * hour;
+    await worker.tick(feed(now, score), []);
+    const models = overview(worker).checks.map(c => c.model);
+    expect(models).toEqual(expect.arrayContaining([
+      "Board v34", "Board " + PLAYER_PROJECTION_VERSION, "Matchup " + PLAYER_PROJECTION_VERSION,
+      "Public v2", "Season Elo v1",
+    ]));
   });
 
   test("future snapshots and requests finishing at tip cannot introduce a postgame price or prediction", async () => {
@@ -395,6 +485,11 @@ describe("forward-only review archive", () => {
     ).toEqual(["validated", "testing", "collecting"]);
     const past = detail(worker, "1249");
     expect(past.rows.every((r) => r.adjusted === undefined)).toBe(true);
+    // The capture clock must be strictly later than the validation decision.
+    const simultaneous = feed(now);
+    simultaneous.games[0] = { ...simultaneous.games[0], id: "125", captured: iso(now) };
+    await worker.tick(simultaneous, []);
+    expect(detail(worker, "125").rows[0].adjusted).toBeUndefined();
     now += 60_000;
     const next = feed(now);
     next.games[0].captured = iso(now);
@@ -409,6 +504,72 @@ describe("forward-only review archive", () => {
     now = Date.parse("2027-09-10T12:00:00Z");
     await worker.tick({ ...next, season: "2027-28", checked: iso(now), games: [] }, []);
     expect(overview(worker)).toMatchObject({ checks: [], games: [], history: [] });
+  });
+
+  test("a revised result cannot turn a rejected trial into a pass after restart", async () => {
+    const opts = { folder, now: () => now, box: async () => null };
+    const worker = new ModelReview(opts);
+    const firstTip = tip - 50 * 24 * hour;
+    let correction: History | undefined;
+    for (let day = 0; day < 50; day++) {
+      const gameTip = firstTip + day * 24 * hour;
+      now = gameTip + 4 * hour;
+      const daily = feed(now, score);
+      // An evenly split first test window fails when the original is 50%.
+      // The other two windows overwhelmingly favor the correction.
+      daily.games = Array.from({ length: 5 }, (_, i) => ({
+        ...daily.games[0],
+        id: String(1000 + 5 * day + i),
+        tip: iso(gameTip),
+        captured: iso(gameTip - hour),
+        experimental: undefined,
+        homeWin: day >= 20 ? 0.5 : 0.53,
+        final: day >= 20 && day < 30 && i < 2 + day % 2 ? { home: 116, away: 115 } : score,
+      }));
+      if (day === 29) correction = { ...daily, games: [{ ...daily.games[0], final: score }] };
+      await worker.tick(daily, []);
+    }
+    expect(overview(worker).checks[0]).toMatchObject({ status: "rejected", testGames: 150 });
+    // Even when the public history display has moved past the rejection,
+    // the full seasonal decision log must remain authoritative.
+    const path = join(folder, "history.json");
+    const history = JSON.parse(await readFile(path, "utf8"));
+    const otherDecisions = Array.from({ length: 100 }, (_, i) => ({
+      at: iso(now), market: "total", model: "Other " + i, status: "testing", adjustment: 0,
+    }));
+    await writeFile(path, JSON.stringify([...otherDecisions, ...history]));
+    now += 60_000;
+    const restored = new ModelReview(opts);
+    await restored.restore();
+    await restored.tick({ ...correction!, checked: iso(now) }, []);
+    expect(detail(restored, "1145").final).toEqual(score);
+    expect(overview(restored).checks[0]).toMatchObject({ status: "rejected", adjustment: 0 });
+    expect(overview(restored).history).toEqual(otherDecisions);
+  });
+
+  test("changing the original training cohort cannot silently refit a trial after restart", async () => {
+    const opts = { folder, now: () => now, box: async () => null };
+    const worker = new ModelReview(opts);
+    let correction: History | undefined;
+    for (let day = 0; day < 21; day++) {
+      const gameTip = tip - (22 - day) * 24 * hour;
+      now = gameTip + 4 * hour;
+      const daily = feed(now, score);
+      // 51 home wins in training, then five away wins in the first test slate.
+      daily.games = Array.from({ length: 5 }, (_, i) => ({
+        ...daily.games[0], id: String(1000 + 5 * day + i),
+        tip: iso(gameTip), captured: iso(gameTip - hour), experimental: undefined,
+        homeWin: 0.5, final: 5 * day + i < 51 ? { home: 116, away: 115 } : score,
+      }));
+      if (day === 0) correction = { ...daily, games: [{ ...daily.games[0], final: score }] };
+      await worker.tick(daily, []);
+    }
+    expect(overview(worker).checks[0]).toMatchObject({ status: "testing", candidate: 0.005 });
+    now += 60_000;
+    const restored = new ModelReview(opts);
+    await restored.restore();
+    await restored.tick({ ...correction!, checked: iso(now) }, []);
+    expect(overview(restored).checks[0]).toMatchObject({ status: "rejected", adjustment: 0 });
   });
 
   test("a corrupt event file is preserved and marked unavailable for durable updates", async () => {

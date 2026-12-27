@@ -264,7 +264,9 @@ async function checkFeatures(width, height, touch) {
   await text("Fixture analysis from the cached pregame report.");
   assert.equal(analysisCalls,1);
   await checkLayout("analysis");
-  await activate(prop.getByTitle(/last X games/));
+  if (touch) await activate(prop.getByTitle(/last X games/));
+  else await prop.getByTitle(/last X games/).press("Enter");
+  assert.equal(await prop.getAttribute("aria-expanded"), "true", "chart activation must not collapse analysis");
   const dialog = page.getByRole("dialog");
   await dialog.getByText(/2 of 3 decided games/).waitFor();
   assert.match(await dialog.innerText(), /2 pushes/);
@@ -293,6 +295,12 @@ async function checkFeatures(width, height, touch) {
   await page.locator('a[href="/players/sam"]').waitFor();
   await checkLayout("players");
   assert.ok(calls.some(c => c.includes("search=West")));
+  const skip = page.locator('a[href="#main"]');
+  await skip.focus();
+  await skip.press("Enter");
+  assert.equal(await page.evaluate(() => document.activeElement.id), "main");
+  assert.equal(new URL(page.url()).hash, "");
+  assert.equal(await page.getByPlaceholder(/Search players/).inputValue(), "West");
   await activate(page.locator('a[href="/players/sam"]'));
   await page.getByRole("heading", {name:"Sam West",exact:true}).waitFor();
   await page.locator(".lfg-shooting-split").last().waitFor();
@@ -303,6 +311,12 @@ async function checkFeatures(width, height, touch) {
   const windows = page.getByRole("group", {name:"Recent-games averaging window"});
   assert.ok(await windows.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth));
   await checkLayout("profile");
+  await activate(page.locator("main").getByRole("link", {name:/^←/}));
+  await page.locator('a[href="/players/sam"]').waitFor();
+  assert.equal(await page.getByPlaceholder(/Search players/).inputValue(), "West");
+  assert.equal(await page.locator('a[href="/players/alex"]').count(), 0);
+  await page.goForward();
+  await page.getByRole("heading", {name:"Sam West",exact:true}).waitFor();
   for (const n of [100,5]) {
     const option = windows.getByRole("button",{name:"Last "+n+" games",exact:true});
     await activate(option);

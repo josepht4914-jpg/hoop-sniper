@@ -1,8 +1,9 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { buildServer } from "../src/server";
 import { DatabaseAvailability } from "../src/services/observability/databaseAvailability";
+import { PLAYER_PROJECTION_VERSION } from "../src/services/analytics/projectionVersion";
 import { SlateService, checkpoint } from "../src/services/slates/slateService";
 import { dayKey, Fixture, schedule, readModelBatch } from "../src/services/slates/slateInputs";
 import { clearGameCaches } from "../src/routes/games";
@@ -97,6 +98,33 @@ test("matching model forecasts take priority, exclude out players, and expire be
   expect(service.read()?.games[0].players).toEqual(players);
 });
 
+test("a small tip change cannot relabel a model captured for the previous start time", async () => {
+  const { service, t, deps } = fixture();
+  t.now = tip - 3 * h;
+  const old = model(t.now);
+  await service.acceptModels([old]);
+  expect(service.read()?.games[0].source).toBe("model");
+  t.game.tip = iso(tip + 5 * 60_000);
+  await service.acceptModels([old]);
+  expect(service.read()?.games[0]).toMatchObject({ source: "public", tip: t.game.tip, players });
+  expect(deps.project).toHaveBeenCalledTimes(1);
+});
+
+test("a delayed older model batch cannot roll back the next lineup check", async () => {
+  const { service, t, deps } = fixture();
+  t.now = tip - 3 * h;
+  const current = model(t.now);
+  await service.acceptModels([current]);
+  t.now = tip - h / 2;
+  const older = model(tip - 4 * h);
+  older.players = older.players.map(p => ({ ...p, pts: 0 }));
+  await service.acceptModels([older]);
+  expect(service.read()?.games[0]).toMatchObject({
+    source: "model", phase: "lineup", generatedAt: current.generatedAt, checkedAt: iso(t.now), players: current.players,
+  });
+  expect(deps.project).not.toHaveBeenCalled();
+});
+
 test("mid-computation tip, missing team, postponed game and changed tip cannot publish invalid predictions", async () => {
   const { service, deps, t } = fixture();
   deps.project.mockResolvedValueOnce([players[0]]);
@@ -124,12 +152,18 @@ test("a restart recovers the model without SQL and a corrupt cache is ignored", 
     const a = fixture(file);
     a.t.now = tip - 6 * h;
     await a.service.acceptModels([model(a.t.now)]);
+    const saved = JSON.parse(await readFile(file, "utf8"));
+    expect(saved.entries[0].forecast.projectionVersion).toBe(PLAYER_PROJECTION_VERSION);
+    // A pre-upgrade forecast must never inherit today's model label on restart.
+    delete saved.entries[0].forecast.projectionVersion;
+    await writeFile(file, JSON.stringify(saved));
     const b = fixture(file);
     b.t.now = tip - 3 * h;
     await b.service.restore();
     expect(b.service.read()?.games).toHaveLength(1);
     await b.service.tick();
     expect(b.deps.project).not.toHaveBeenCalled();
+    expect(b.service.read()?.games[0].projectionVersion).toBeUndefined();
     expect(b.service.read()?.games[0]).toMatchObject({ phase: "pregame", source: "model" });
     await writeFile(file, '{"entries":[{"forecast":{"secret":"bad"}}]}');
     const c = fixture(file);

@@ -73,7 +73,7 @@ function fixture(rows: ReturnType<typeof game>[]) {
   const books = jest.spyOn(lines, "fetchUnderdogNba").mockResolvedValue({ lines: [], errors: [] });
   const analyze = jest.spyOn(model, "analyzeMatchup").mockResolvedValue(report);
   const reprice = jest.spyOn(model, "refreshSavedBookLines").mockImplementation(async (_db, _id, onSaved) => {
-    onSaved?.();
+    onSaved?.(new Date(start));
     return [];
   });
   const gameFind = jest.fn().mockResolvedValue(rows);
@@ -162,6 +162,20 @@ test("pregame checkpoints group tips, skip unchanged teams and never rebuild on 
   expect(f.clearGameCaches).toHaveBeenCalledTimes(5);
   expect(f.afterRefresh).toHaveBeenCalledTimes(3);
   job.cancel();
+});
+
+test("a quote refresh keeps the DB forecast clock even when the scheduling metadata is older", async () => {
+  const f = fixture([]);
+  const g: ScheduledGame = {
+    id: "1", teams: ["bos", "nyk"], codes: ["BOS", "NYK"], tip,
+    generatedAt: start - 30 * minute, pregamePass: 0, scorePass: 0,
+  };
+  jest.setSystemTime(tip - 30 * minute);
+  const review = jest.fn();
+  expect(await refreshMatchup(f.db, g, false, undefined, "changed", review)).toBe(true);
+  expect(f.analyze).not.toHaveBeenCalled();
+  expect(review).toHaveBeenCalledWith("BOS", "NYK", new Date(tip).toISOString(),
+    undefined, [], new Date(start).toISOString());
 });
 
 test("a late model result or a schedule change cannot create a retroactive forecast", async () => {

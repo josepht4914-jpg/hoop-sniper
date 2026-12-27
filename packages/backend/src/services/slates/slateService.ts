@@ -2,6 +2,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { z } from "zod";
 import { getGameAvailability, projectPublicGame } from "./publicModel";
+import { PLAYER_PROJECTION_VERSION } from "../analytics/projectionVersion";
 import { dayKey, Fixture, ModelGame, modelKey, Player, schedule, Snapshot, snapshot } from "./slateInputs";
 
 const minute = 60_000, hour = 60 * minute;
@@ -199,9 +200,12 @@ export class SlateService {
     if (!m) return;
     const now = this.now(), timestamp = Date.parse(m.generatedAt);
     const ageLimit = Date.parse(game.tip) - now <= 3 * hour ? 8 * hour : 24 * hour;
-    // Never substitute the other game of a back-to-back or a stale reschedule.
-    if (Math.abs(Date.parse(m.tip) - Date.parse(game.tip)) > 15 * minute ||
+    // Team and day are just the lookup key. A shifted start must not
+    // re-label the old pregame model with a new tip or extend its lock.
+    if (Date.parse(m.tip) !== Date.parse(game.tip) ||
         timestamp > now || timestamp >= Date.parse(game.tip) || now - timestamp > ageLimit) return;
+    const saved = this.entries.get(game.id)?.forecast;
+    if (saved?.source === "model" && timestamp < Date.parse(saved.generatedAt)) return;
     return m;
   }
 
@@ -216,6 +220,7 @@ export class SlateService {
     const model = this.modelFor(game);
     let source: Snapshot["source"] = "public";
     let generatedAt: string | undefined;
+    let projectionVersion: string | undefined;
     let players: Player[] | undefined;
     if (model) {
       const candidates = applyFlags(model.players, flags);
@@ -223,6 +228,7 @@ export class SlateService {
         players = candidates;
         generatedAt = model.generatedAt;
         source = "model";
+        projectionVersion = PLAYER_PROJECTION_VERSION;
       }
     }
     if (!players && previous && key === previous.flags) {
@@ -233,7 +239,7 @@ export class SlateService {
         age < (tip - this.now() <= 3 * hour ? 8 * hour : 24 * hour);
       const unchanged = previous.forecast.source === "public" && stage === "lineup" &&
         previous.forecast.phase === "pregame" && age <= 3 * hour;
-      if (recentModel || unchanged) ({ players, generatedAt, source } = previous.forecast);
+      if (recentModel || unchanged) ({ players, generatedAt, source, projectionVersion } = previous.forecast);
     }
     if (!players) players = await (this.deps.project ?? projectPublicGame)(game);
     const ended = this.now();
@@ -242,7 +248,7 @@ export class SlateService {
     const checkedAt = new Date(ended).toISOString();
     const forecast = snapshot.parse({
       id: game.id, tip: game.tip, home: game.home, away: game.away, players,
-      phase: stage === "early" ? "preview" : stage, generatedAt: generatedAt ?? checkedAt, source,
+      phase: stage === "early" ? "preview" : stage, generatedAt: generatedAt ?? checkedAt, source, projectionVersion,
     });
     return { forecast, checkedAt, flags: key };
   }

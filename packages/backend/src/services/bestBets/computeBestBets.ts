@@ -11,12 +11,20 @@
 // dedupe so a single star doesn't crowd out the slate.
 
 import type { PrismaClient } from "@prisma/client";
-import { marketPair } from "../analytics/marketPair";
+import { marketPair, savedVersion } from "../analytics/marketPair";
 import { SOURCE_TIER, type SourceTier } from "../consensus/expertConsensus";
 import { getSourceWeights } from "../consensus/expertSourceAccuracy";
 import { filterClosedPlayoffSeries } from "../playoffSeries";
 
-export interface BestBet {
+// Persist the source forecast's clock and version on each pick. An old
+// daily snapshot may lack these fields or contain a mix of versions.
+interface ForecastSource {
+  generatedAt?: string;
+  projectionVersion?: string;
+  observedAt?: string;
+}
+
+export interface BestBet extends ForecastSource {
   gameId: string;
   gameLabel: string; // e.g. "BOS @ PHI"
   gameDate: string; // ISO
@@ -41,7 +49,7 @@ export interface BestBet {
   strengthTier: "strong" | "moderate" | "lean";
 }
 
-export interface BestGameBet {
+export interface BestGameBet extends ForecastSource {
   gameId: string;
   gameLabel: string;
   gameDate: string;
@@ -50,7 +58,6 @@ export interface BestGameBet {
   bookLine: number;
   bookSource: string;
   modelValue: number;
-  observedAt?: string;
   edge: number;
   score: number;
   rationale: string;
@@ -448,6 +455,9 @@ export async function computeBestBets(prisma: PrismaClient, now = new Date()): P
             : "lean";
         bets.push({
           gameId: game.id,
+          generatedAt: analysis.generatedAt.toISOString(),
+          projectionVersion: savedVersion(p.projectionVersion),
+          observedAt: bl.capturedAt,
           gameLabel: `${game.awayTeam.abbreviation} @ ${game.homeTeam.abbreviation}`,
           gameDate: game.date.toISOString(),
           playerId,
@@ -523,11 +533,13 @@ export async function computeBestBets(prisma: PrismaClient, now = new Date()): P
           gameLabel: label,
           gameDate: game.date.toISOString(),
           market: "total",
+          generatedAt: pair.generatedAt,
+          projectionVersion: pair.projectionVersion,
           side,
           bookLine: pair.total,
           bookSource: pair.totalBook ?? "book",
-          modelValue:
-            pair.projectedTotal,
+          observedAt: pair.observedAt,
+          modelValue: pair.projectedTotal,
           edge,
           score: Math.abs(edge) / TOTAL_EDGE,
           rationale: `Model expects ${pair.projectedTotal.toFixed(1)}, book line ${pair.total.toFixed(1)} — ${Math.abs(edge).toFixed(1)} pts ${side === "over" ? "above" : "below"} the line`,
@@ -545,6 +557,8 @@ export async function computeBestBets(prisma: PrismaClient, now = new Date()): P
           gameLabel: label,
           gameDate: game.date.toISOString(),
           market: "spread",
+          generatedAt: pair.generatedAt,
+          projectionVersion: pair.projectionVersion,
           side,
           bookLine: pair.homeSpread,
           bookSource: pair.spreadBook,

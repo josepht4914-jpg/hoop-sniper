@@ -76,6 +76,34 @@ it("serves only pregame analysis after tip even on explicit refresh", async () =
   expect(prisma.matchupAnalysis.upsert).not.toHaveBeenCalled();
 });
 
+it("a timed-out refresh cannot overwrite the next successful pregame forecast", async () => {
+  jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+  try {
+    const id = "delayed";
+    (prisma.game.findUnique as jest.Mock).mockResolvedValue({ ...game, id, date: future });
+    const saved = prisma.matchupAnalysis.upsert as jest.Mock;
+    saved.mockResolvedValue({ generatedAt: new Date() });
+    const report = {
+      gameId: id, homeTendencies: {}, awayTendencies: {}, playerProjections: [{}],
+      modelProjection: {}, summary: "New",
+    } as unknown as analyzer.MatchupReport;
+    let finish!: (result: analyzer.MatchupReport) => void;
+    generate.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce(report);
+    const refresh = () => app.inject({ url: "/" + id + "/matchup?refresh=1" });
+    const first = refresh();
+    await jest.advanceTimersByTimeAsync(120_000);
+    expect((await first).statusCode).toBe(503);
+    expect((await refresh()).statusCode).toBe(200);
+    finish({ ...report, summary: "Old" });
+    await jest.advanceTimersByTimeAsync(1);
+    expect(saved).toHaveBeenCalledTimes(1);
+    expect(saved.mock.calls[0][0].create.summary).toBe("New");
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
 it("refreshes cached directional calls without re-anchoring or retaining opposite expert votes", async () => {
   const points = {
     stat: "points", mid: 20, leaning: "over", bookLine: { value: 18, book: "A", capturedAt: earlier.toISOString() },

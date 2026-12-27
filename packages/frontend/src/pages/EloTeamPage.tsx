@@ -1,3 +1,4 @@
+import { BackLink, useViewState } from "../components/NavigationHistory";
 import { seasonHistory } from "../components/SeasonRatings";
 import { useBoardFeed } from "../hooks/useBoardFeed";
 import { FeedFailure } from "../components/FeedFailure";
@@ -12,7 +13,7 @@ import { track } from "../lib/analytics";
 
 export function EloTeamPage() {
   const { teamId } = useParams<{ teamId: string }>();
-  const [seasonFilter, setSeasonFilter] = useState<string>("");
+  const [seasonFilter, setSeasonFilter] = useViewState("season:" + teamId, "");
   const [highlightGameId, setHighlightGameId] = useState<string | null>(null);
   const rowRefs = useRef<Record<string, HTMLTableRowElement | null>>({});
   const { theme } = useTheme();
@@ -76,7 +77,7 @@ export function EloTeamPage() {
         canonical={`/elo/${team.id}`}
       />
       <div>
-        <Link
+        <BackLink
           to="/elo"
           style={{
             fontSize: 13,
@@ -85,7 +86,7 @@ export function EloTeamPage() {
           }}
         >
           ← All ELO ratings
-        </Link>
+        </BackLink>
       </div>
       <header style={{ display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap" }}>
         <TeamLogo abbr={team.abbreviation} size={48} title={team.name} />
@@ -172,6 +173,7 @@ export function EloTeamPage() {
                     className="is-hoverable"
                     onClick={openGame}
                     onKeyDown={(e) => {
+                      if (e.target !== e.currentTarget) return;
                       if (e.key === "Enter" || e.key === " ") {
                         e.preventDefault();
                         openGame();

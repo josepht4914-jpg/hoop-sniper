@@ -1,3 +1,4 @@
+import { BackLink } from "../components/NavigationHistory";
 import { useCallback, useState } from "react";
 import { useBoardFeed } from "../hooks/useBoardFeed";
 import { fetchLog } from "../lib/playerWindows";
@@ -20,7 +21,7 @@ export function NbaPlayerPage() {
     <section className="nba">
       <DocumentHead title={player ? player.name + " | NBA stats" : "NBA player stats"} />
       <div className="nba-bar">
-        <Link to="/players">← Players</Link>
+        <BackLink to="/players">← Players</BackLink>
         {validNbaId(id) && (
           <a href={"https://www.espn.com/nba/player/_/id/" + id} target="_blank" rel="noopener noreferrer">Open on ESPN ↗</a>
         )}

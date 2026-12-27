@@ -3,6 +3,7 @@
 // Uses existing shot data from the Shot table + Claude for the written summary.
 
 import { Prisma, PrismaClient } from "@prisma/client";
+import { PLAYER_PROJECTION_VERSION } from "./projectionVersion";
 import { priorFinals } from "./scoreEligibility";
 import { isFreeThrow, pointsForShot } from "./shotAggregation";
 import { claudeMessage, hasClaudeApiKey } from "../ai/claude";
@@ -141,6 +142,7 @@ export interface PlayerScoringProjection {
 }
 
 export interface ModelProjectionSummary {
+  projectionVersion?: string;
   // This quote belongs to this exact published projection. Never pair a
   // refreshed margin with the first price from an older prediction.
   markets?: CapturedLine & { observedAt: string };
@@ -270,7 +272,7 @@ export function isMatchupPreview(tip: number, now = Date.now()) {
 export async function analyzeMatchup(
   prisma: PrismaClient,
   gameId: string,
-  options: { preview?: boolean } = {},
+  options: { preview?: boolean; signal?: AbortSignal } = {},
 ): Promise<MatchupReport> {
   const game = await prisma.game.findUnique({
     where: { id: gameId },
@@ -1495,23 +1497,19 @@ export async function analyzeMatchup(
   // 7-day window, count overlap with windows. Skips persistence —
   // pure read-side overlay. Falls back to nothing on query error.
   try {
-    const sevenDaysAgo = new Date(game.date.getTime() - 7 * 86_400_000);
+    const densityWindow = completedGameWindow(game.date, 7);
     const [homeRecent, awayRecent] = await Promise.all([
       prisma.game.findMany({
         where: {
           OR: [{ homeTeamId: homeContext.teamId }, { awayTeamId: homeContext.teamId }],
-          date: { gte: sevenDaysAgo, lt: game.date },
-          homeScore: { not: null },
-          awayScore: { not: null },
+          ...densityWindow,
         },
         select: { date: true },
       }),
       prisma.game.findMany({
         where: {
           OR: [{ homeTeamId: awayContext.teamId }, { awayTeamId: awayContext.teamId }],
-          date: { gte: sevenDaysAgo, lt: game.date },
-          homeScore: { not: null },
-          awayScore: { not: null },
+          ...densityWindow,
         },
         select: { date: true },
       }),
@@ -2234,6 +2232,7 @@ export async function analyzeMatchup(
     calibratedHomeMargin: projection.impliedMargin,
     calibratedHomeWinProb: projection.homeWinProb,
   };
+  options.signal?.throwIfAborted();
   await recordPrediction(
     prisma,
     gameId,
@@ -2326,6 +2325,7 @@ export async function analyzeMatchup(
   // Player grading is first-write locked. Do not freeze an early preview
   // before markets and the previous night's box scores are available.
   if (!preview) {
+    options.signal?.throwIfAborted();
     await recordPlayerPropPredictions(prisma, gameId, propSnapshots).catch((err) => {
       // eslint-disable-next-line no-console
       console.warn("recordPlayerPropPredictions failed:", (err as Error).message);
@@ -2365,13 +2365,7 @@ async function computeTendencies(
   // (and, for regenerated past games, from games played AFTER the
   // analyzed one) leaked into the zone tendencies — matching every
   // other loader's asOf discipline in this file.
-  const since = new Date(asOf);
-  since.setDate(since.getDate() - sinceDays);
-  const gameWindow = {
-    date: { gte: since, lt: asOf },
-    homeScore: { not: null },
-    awayScore: { not: null },
-  };
+  const gameWindow = completedGameWindow(asOf, sinceDays);
 
   // Six zone queries per matchup used to transfer every individual
   // attempt. Preserve the identical zone, make and shot-type buckets in
@@ -2679,6 +2673,7 @@ function buildModelProjectionSummary(
     favorite === "home" ? projection.homeWinProb : 1 - projection.homeWinProb;
   const marginAbs = Math.abs(projection.impliedMargin);
   return {
+    projectionVersion: PLAYER_PROJECTION_VERSION,
     favoredTeam: favorite,
     favoriteName,
     homeWinProb: round(projection.homeWinProb, 3),
@@ -3081,7 +3076,7 @@ function attachBookLines(
 export async function refreshSavedBookLines(
   prisma: PrismaClient,
   gameId: string,
-  onSaved?: () => void,
+  onSaved?: (generatedAt: Date) => void,
 ): Promise<unknown[] | null> {
   const existing = await prisma.matchupAnalysis.findUnique({
     where: { gameId },
@@ -3137,7 +3132,7 @@ export async function refreshSavedBookLines(
       where: { gameId, generatedAt, game: { date: { gt: new Date() }, homeScore: null, awayScore: null } },
       data: { playerProjections: list as unknown as Prisma.InputJsonValue },
     });
-    if (saved?.count) onSaved?.();
+    if (saved?.count) onSaved?.(generatedAt);
   }
   return list;
 }
@@ -4147,7 +4142,7 @@ export async function loadInjuryReturnContext(
 //     (we don't currently emit when the opponent is below-average for
 //     drawing fouls, but the factor still fires off the player's own
 //     baseline pattern — opponent gating is a v2 refinement)
-async function loadFoulTroubleHistory(
+export async function loadFoulTroubleHistory(
   prisma: PrismaClient,
   playerId: string,
   asOf: Date,
@@ -4159,7 +4154,7 @@ async function loadFoulTroubleHistory(
   const logs = await prisma.playerGameLog.findMany({
     where: {
       playerId,
-      game: { date: { lt: asOf }, homeScore: { not: null } },
+      game: priorFinals(snapshotCutoff(asOf)),
       personalFouls: { not: null },
       minutes: { gte: 10 }, // skip cameo / blowout-pull rows
     },
@@ -5654,7 +5649,8 @@ function canonName(s: string): string {
 // v32: calibrate components only and finalize PRA after market adjustments.
 // v33: correct per-shot scoring, defensive form, minutes, market direction and centered calibration.
 // v34: one recent-form prior, measured zeroes and residual-based factor calibration.
-export const PLAYER_PROJECTION_VERSION = "v34";
+// v35: sample player factor corrections by game and exclude partial results.
+export { PLAYER_PROJECTION_VERSION } from "./projectionVersion";
 
 // ---------------------------------------------------------------------------
 // Team context + projection helpers
@@ -9320,7 +9316,7 @@ function applyFactorCorrectionsToProjection(
     const note =
       c.scale === 1
         ? ""
-        : ` · ×${c.scale.toFixed(2)} from ${c.samples} pick${c.samples === 1 ? "" : "s"}`;
+        : ` · ×${c.scale.toFixed(2)} from ${c.samples} game${c.samples === 1 ? "" : "s"}`;
     return {
       ...f,
       delta: newDelta,

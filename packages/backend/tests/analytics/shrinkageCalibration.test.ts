@@ -169,3 +169,20 @@ it("penalizes only the feature in a manually weighted intercept fit", () => {
   expect(fit.coefs[1]).toBeCloseTo(20 / 9, 10);
   expect(fit.rss).toBeCloseTo(500 / 81, 10);
 });
+
+it("counts a fixture once per calibration tier even with many teammates or stats", () => {
+  const stack = Array.from({ length: 30 }, (_, i) => ({
+    ...prop, gameId: "one-game", playerId: String(i), actualValue: 20,
+  }));
+  const pooled = deriveFactorCorrections([...stack, ...stack.map(r => ({ ...r, stat: "assists" }))], asOf);
+  for (const key of ["*::Pace", "points::Pace", "a:role::points::Pace", "p:0::points::Pace"]) {
+    expect(pooled[key]).toMatchObject({ samples: 1, scale: 1, rawScale: null });
+  }
+  const other = Array.from({ length: 14 }, (_, i) => ({ ...prop, gameId: String(i) }));
+  const simple = deriveFactorCorrections([stack[0], ...other], asOf);
+  const crowded = deriveFactorCorrections([...other, ...stack], asOf);
+  expect(crowded["points::Pace"].samples).toBe(15);
+  expect(crowded["points::Pace"].scale).toBeCloseTo(simple["points::Pace"].scale, 10);
+  expect(crowded["points::Pace"].rawScale).toBeCloseTo((10 + 14) / (15 * 2), 10);
+  expect(crowded["*::Pace"]).toEqual(simple["*::Pace"]);
+});

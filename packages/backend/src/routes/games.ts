@@ -334,21 +334,21 @@ export async function gamesRoutes(
       // Watchdog timer racing the regen body. Resolves to a rejection
       // after MATCHUP_REGEN_TIMEOUT_MS so a hung upstream call can't
       // permanently lock the in-flight slot.
+      const controller = new AbortController();
       let timeoutHandle: NodeJS.Timeout | null = null;
       const timeoutPromise = new Promise<never>((_, reject) => {
-        timeoutHandle = setTimeout(
-          () =>
-            reject(
-              new Error(
-                `matchup regen for ${id} exceeded ${MATCHUP_REGEN_TIMEOUT_MS}ms — aborting in-flight slot`,
-              ),
-            ),
-          MATCHUP_REGEN_TIMEOUT_MS,
-        );
+        timeoutHandle = setTimeout(() => {
+          // Promise.race alone leaves the abandoned worker running. Prevent
+          // it from saving old projections after a retry has already won.
+          const error = Object.assign(new Error("Matchup refresh timed out. Please try again."), { statusCode: 503 });
+          controller.abort(error);
+          reject(error);
+        }, MATCHUP_REGEN_TIMEOUT_MS);
       });
       const work = (async () => {
         if (hasTipped(game)) throw Object.assign(new Error(noForecast), { statusCode: 404 });
-        const report = await analyzeMatchup(prisma, id);
+        const report = await analyzeMatchup(prisma, id, { signal: controller.signal });
+        controller.signal.throwIfAborted();
         if (hasTipped(game)) throw Object.assign(new Error(noForecast), { statusCode: 404 });
         const fields = analysisFields(report);
         const saved = await prisma.matchupAnalysis.upsert({
@@ -357,6 +357,7 @@ export async function gamesRoutes(
           update: { generatedAt: new Date(), ...fields },
         });
         clearGameCaches();
+        controller.signal.throwIfAborted();
         reviews?.matchup(game.homeTeam.abbreviation, game.awayTeam.abbreviation, game.date.toISOString(),
           report.modelProjection, report.playerProjections, saved.generatedAt.toISOString());
         version = generation;

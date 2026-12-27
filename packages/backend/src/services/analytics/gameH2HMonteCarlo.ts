@@ -21,6 +21,7 @@
 
 import type { PrismaClient } from "@prisma/client";
 import { isEloFinal } from "./eloEngine";
+import { priorFinals } from "./scoreEligibility";
 
 // Bayesian shrinkage — at K matched games, the bootstrap mean has
 // 50% weight. With 6 series games we want about 50% weight; with 12
@@ -333,9 +334,10 @@ export async function computeH2HMonteCarloAnchor(
   const rosterWindowLogs = await prisma.playerGameLog.findMany({
     where: {
       playerId: { in: Array.from(topRosterIds) },
+      minutes: { gt: 0 },
       game: {
+        ...priorFinals(cutoff),
         date: { gte: rosterWindowStart, lte: rosterWindowEnd, lt: cutoff },
-        homeScore: { not: null }, awayScore: { not: null },
       },
       // A recent appearance for a previous employer cannot establish
       // that a traded player was missing from tonight's team.

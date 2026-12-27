@@ -603,6 +603,8 @@ export interface PlayerPropAccuracySummary {
 // calibration tiers; nullable for cold-start rows that pre-date those
 // columns.
 export interface ReconciledPropRow {
+  // Live training always selects this. Older ungrouped callers supply one row per observation.
+  gameId?: string;
   stat: string;
   predictedMid: number;
   // Optional for callers with older snapshots that lack a stored lean.
@@ -862,7 +864,7 @@ function round(n: number, decimals: number): number {
 
 export interface FactorCorrection {
   scale: number; // multiplicative — apply to the factor's delta
-  samples: number; // number of reconciled fires the scale is fit against
+  samples: number; // number of distinct games contributing to the scale
   rawScale: number | null; // pre-shrinkage ratio (for diagnostics)
   // Directional accuracy — fraction of fires where the factor's
   // predicted-delta sign matched the actual-outcome sign. < 0.5 means
@@ -1017,12 +1019,17 @@ export function deriveFactorCorrections(
     actSum: number;           // weighted sum of sign-aligned targets
     correctSigns: number;     // weighted sum of same-sign indicators
   };
-  const playerScoped = new Map<string, Bucket>();
-  const archetypeScoped = new Map<string, Bucket>();
-  const statAware = new Map<string, Bucket>();
-  const labelOnly = new Map<string, Bucket>();
+  // Players from the same game share pace, opponents and game script.
+  // Aggregate within each fixture before applying the minimum sample size,
+  // decay and shrinkage. One crowded box score cannot qualify a new scale.
+  type ByGame = Map<string | number, Bucket>;
+  const playerScoped = new Map<string, ByGame>();
+  const archetypeScoped = new Map<string, ByGame>();
+  const statAware = new Map<string, ByGame>();
+  const labelOnly = new Map<string, ByGame>();
   let nullReconciledLogged = false;
-  for (const r of rows) {
+  for (const [index, r] of rows.entries()) {
+    const fixture = r.gameId ?? index;
     // PRA is a derived sum. Training the pooled fallback on PRA as well
     // as its components repeats the same observations with a different
     // target. Only component factors receive calibration at inference.
@@ -1064,8 +1071,9 @@ export function deriveFactorCorrections(
       // Align before pooling so positive and negative occurrences of one
       // label reinforce the same scale instead of canceling in the mean.
       const alignedTarget = Math.sign(raw) * target;
-      const bump = (m: Map<string, Bucket>, key: string) => {
-        const cur = m.get(key) ?? {
+      const bump = (m: Map<string, ByGame>, key: string) => {
+        const games = m.get(key) ?? new Map<string | number, Bucket>();
+        const cur = games.get(fixture) ?? {
           fires: 0,
           weightedFires: 0,
           predSum: 0,
@@ -1077,7 +1085,8 @@ export function deriveFactorCorrections(
         cur.predSum += Math.abs(raw) * wRow;
         cur.actSum += alignedTarget * wRow;
         if (alignedTarget > 0) cur.correctSigns += wRow;
-        m.set(key, cur);
+        games.set(fixture, cur);
+        m.set(key, games);
       };
       if (r.playerId) bump(playerScoped, PLAYER_KEY(r.playerId, r.stat, calibrationLabel));
       if (r.archetype) bump(archetypeScoped, ARCHETYPE_KEY(r.archetype, r.stat, calibrationLabel));
@@ -1089,22 +1098,28 @@ export function deriveFactorCorrections(
   const out: FactorCorrections = {};
   const finalize = (
     key: string,
-    v: Bucket,
+    games: ByGame,
     shrinkK: number,
     minFires: number,
   ) => {
-    if (v.fires < minFires) {
-      out[key] = { scale: 1, samples: v.fires, rawScale: null, hitRate: null };
+    const samples = games.size;
+    if (samples < minFires) {
+      out[key] = { scale: 1, samples, rawScale: null, hitRate: null };
       return;
     }
-    // Math uses the weighted divisor — weighted means / hit rate /
-    // shrinkage are all consistent on the recency-weighted samples.
-    // Display value (`samples`) stays as the raw integer count so the
-    // user-facing detail still reads "47 picks" not "12.6 picks".
+    // Retain each target's recency weight, averaging all four contributions
+    // within a game so that its total weight is at most one.
+    const v = { weightedFires: 0, predSum: 0, actSum: 0, correctSigns: 0 };
+    for (const g of games.values()) {
+      v.weightedFires += g.weightedFires / g.fires;
+      v.predSum += g.predSum / g.fires;
+      v.actSum += g.actSum / g.fires;
+      v.correctSigns += g.correctSigns / g.fires;
+    }
     const wf = Math.max(0.001, v.weightedFires);
     const avgPred = v.predSum / wf;
     if (avgPred < 0.05 || !Number.isFinite(avgPred) || !Number.isFinite(v.actSum)) {
-      out[key] = { scale: 1, samples: v.fires, rawScale: null, hitRate: null };
+      out[key] = { scale: 1, samples, rawScale: null, hitRate: null };
       return;
     }
     // DIRECTIONAL CORRELATION GATE — if the factor's predicted-delta
@@ -1143,7 +1158,7 @@ export function deriveFactorCorrections(
     // (PLAYER_KEY uses "p:" — see PLAYER_KEY function definition).
     const tierMax = key.startsWith("p:") ? SCALE_MAX_PLAYER : SCALE_MAX;
     scale = Math.max(SCALE_MIN, Math.min(tierMax, scale));
-    out[key] = { scale, samples: v.fires, rawScale, hitRate };
+    out[key] = { scale, samples, rawScale, hitRate };
   };
   for (const [k, v] of playerScoped) finalize(k, v, SHRINK_K_PLAYER, MIN_FIRES_PLAYER);
   for (const [k, v] of archetypeScoped) finalize(k, v, SHRINK_K_ARCHETYPE, MIN_FIRES_OTHER);
@@ -1284,6 +1299,7 @@ async function trainCorrections(prisma: PrismaClient, cutoff: number): Promise<F
       OR: [{ dnp: false }, { dnp: null }],
     },
     select: {
+      gameId: true,
       stat: true,
       predictedMid: true,
       baseline: true,
@@ -1324,7 +1340,7 @@ async function trainCorrections(prisma: PrismaClient, cutoff: number): Promise<F
       r.stat !== "pra" &&
       r.reconciledAt && r.reconciledAt.getTime() < cutoff &&
       r.predictedAt &&
-      r.game.date &&
+      r.game.date && r.game.date < r.reconciledAt &&
       r.predictedAt.getTime() < r.game.date.getTime() - LEAK_BUFFER_MS,
   );
   const corrections = deriveFactorCorrections(cleanRows, cutoff);

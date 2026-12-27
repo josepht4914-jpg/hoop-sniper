@@ -61,13 +61,17 @@ const teamTotals = cached(30 * 60_000, async (_, read) => parseTeamTotals(await 
 const excluded = /^(out|doubtful|suspended|inactive|ofs|ir|out for season)$/i;
 // Require opposing team-specific prices instead of inferring which
 // team gives points from a single top-level number.
-function parseSpread(data: Row) {
+function parseSpread(data: Row, home: string, away: string) {
   const observed = Date.now();
   const line = (v: unknown) => {
     const value = text(row(row(v).close).line);
     return /^(?:[+-]\d{1,2}(?:\.[05])?|0(?:\.0)?)$/.test(value) ? Number(value) : NaN;
   };
   for (const pick of rows(data.pickcenter)) {
+    // Some feeds omit the team odds blocks entirely. When supplied, their
+    // identifiers must agree with the preview before we grade a signed line.
+    const h = row(pick.homeTeamOdds).teamId, a = row(pick.awayTeamOdds).teamId;
+    if ((h != null && text(h) !== home) || (a != null && text(a) !== away)) continue;
     const book = text(row(pick.provider).name), sides = row(pick.pointSpread);
     const homeLine = line(sides.home), awayLine = line(sides.away);
     if (book && Number.isFinite(homeLine) && homeLine === -awayLine) {
@@ -130,7 +134,8 @@ const preview = cached(60_000, async (id, read) => {
   try { sides = [side(home), side(away)]; } catch { /* retry next preview */ }
   const season = row(header.season);
   return { neutral: comp.neutralSite, tip: Date.parse(text(comp.date)), year: season.year,
-    type: season.type, home, away, sides, prices: gamePrices(data, home.teamId, away.teamId), quote: parseSpread(data) };
+    type: season.type, home, away, sides, prices: gamePrices(data, home.teamId, away.teamId),
+    quote: parseSpread(data, home.teamId, away.teamId) };
 }, data => !!data.sides);
 
 // A shared scheduled preview can supply both availability and a spread.
@@ -261,7 +266,9 @@ const finalBox = cached(12 * 3600_000, async (id, read) => {
       else complete = false;
     }
     if (players.size) teams.set(text(row(t.team).id), players);
-    if (complete && players.size >= 5) completeTeams.add(text(row(t.team).id));
+    const minutes = [...players.values()].reduce((sum, p) => sum + p.min, 0);
+    // Allow five minutes for rounding of the 240 regulation player-minutes.
+    if (complete && players.size >= 5 && minutes >= 235) completeTeams.add(text(row(t.team).id));
   }
   requireFeed(teams.size === 2);
   const gameCounts = new Map<string, number>();
@@ -385,6 +392,9 @@ export async function projectPublicGame(game: PublicGame, opts: Options = {}): P
     const beyond = cutoff ? boxes.filter(b => b.count && b.count > cutoff)
       .sort((a, b) => a.count! - b.count!) : [];
     const bridge = cutoff && aligned && beyond.every((b, i) => b.count === cutoff + i + 1);
+    // A partial box can establish an appearance but cannot establish an
+    // absence. Otherwise two truncated reports can erase a healthy starter.
+    const completeGames = boxes.filter(box => box.complete).length;
     const players: PublicProjection[] = [];
     for (const p of season.players) {
       if (p.teamId !== side.teamId) continue;
@@ -396,7 +406,7 @@ export async function projectPublicGame(game: PublicGame, opts: Options = {}): P
       });
       // Allow a new rotation player with verified recent minutes, but no
       // projections based on a tiny season sample without a recent game.
-      if (!recent.length && (boxes.length >= 2 || p.games < 3)) continue;
+      if (!recent.length && (completeGames >= 2 || p.games < 3)) continue;
       if (p.line.min / p.games < 8 &&
           (!recent.length || recent.reduce((sum, r) => sum + r.line.min, 0) / recent.length < 8)) continue;
       const group = season.byPosition.get(p.position);

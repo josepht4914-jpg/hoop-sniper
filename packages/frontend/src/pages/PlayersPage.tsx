@@ -1,3 +1,4 @@
+import { useViewState } from "../components/NavigationHistory";
 import { useCallback, useEffect, useId, useState } from "react";
 import { useBoardFeed } from "../hooks/useBoardFeed";
 import { NbaDirectory } from "../components/NbaDirectory";
@@ -9,9 +10,9 @@ import { teamColor } from "../lib/teamColors";
 import { DocumentHead } from "../components/DocumentHead";
 
 export function PlayersPage() {
-  const [page, setPage] = useState(1);
-  const [search, setSearch] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [page, setPage] = useViewState("playerPage", 1);
+  const [search, setSearch] = useViewState("playerSearch", "");
+  const [debouncedSearch, setDebouncedSearch] = useViewState("playerSearchApplied", "");
   const feed = useBoardFeed(useCallback(
     () => fetchPlayers(page, debouncedSearch || undefined, 102), [page, debouncedSearch],
   ), 450, true);

@@ -1,5 +1,5 @@
 import { useSeasonRatings } from "./SeasonRatings";
-import { useState } from "react";
+import { useViewState } from "./NavigationHistory";
 import { Link } from "react-router-dom";
 import type { DayOffset } from "../lib/espnScoreboard";
 import { useScoreboard } from "../hooks/useScoreboard";
@@ -13,7 +13,7 @@ export function ScoreboardFallback({ retry, chooseDay, hasForecasts }: {
 }) {
   const ratings = useSeasonRatings();
   const available = !!ratings.value?.forecasts.length && !ratings.value.stale;
-  const [offset, setOffset] = useState<DayOffset>(0);
+  const [offset, setOffset] = useViewState<DayOffset>("scoreboardOffset", 0);
   return (
     <>
       <ModelNotice label={available || hasForecasts ? "Game spreads and totals are" : "Game projections are"} retry={retry} />

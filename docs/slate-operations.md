@@ -39,7 +39,7 @@ The public projection cards expose the weights, season and recent averages, esti
 
 ## Team ratings and tracking during outages
 
-The public ratings worker replays ESPN final scores for this season in chronological order starting at 1,505. It uses the existing margin weighting, K of 20, 50-point cap and rest adjustments. All home teams receive 40 Elo points for the game, with zero for neutral courts. Historical results and upcoming games use the same setting. The worker skips preseason, All-Star exhibitions and the Cup championship. The separate multiseason model retains its original settings, prior-season ratings and injury estimates.
+The public ratings worker replays ESPN final scores for this season in chronological order starting at 1,505. It uses the existing margin weighting, K of 20, 50-point cap and rest adjustments. All home teams receive 40 Elo points for the game, with zero for neutral courts. Historical results and upcoming games use the same setting. The worker skips preseason, All-Star exhibitions and the Cup championship. The multiseason model carries forward prior-season ratings and accounts for rest and venue in historical games. Only live forecasts use current roster and injury adjustments.
 
 For the public win probability, let `gap = homeRating - awayRating + homeCourt + homeRest - awayRest`. The home chance is `1 / (1 + 10 ** (-gap / 400))`. The API returns these five inputs with each forecast. Use unrounded team ratings for the calculation. The standings rank and Last 5 column are for display. Last 5 sums the five most recent rating changes. Applying those changes again would double-count the games.
 
@@ -59,3 +59,9 @@ The worker refreshes the current month every 20 minutes, caches earlier months a
 The player profile fetches a game log, then a shot list for the selected game. Each window pools makes and attempts. Season covers the current regular season and All is capped at 100 available appearances. A game with missing shot locations can have more attempts in the list than on the court.
 
 Head-to-head tracking uses a verified mapping between ESPN athletes and NBA Stats. A missing player match or missing matchup row does not imply zero points. The tracking total includes free throws attributed to the matchup. A defender comparison describes past tracked possessions and does not predict a future defensive assignment.
+
+## Forecast review and calibration
+
+The Accuracy page links to individual game reviews and to the season’s calibration checks. A trial in the review archive compares an alternate estimate with the original. It does not change published forecasts. The initial cohort needs 100 games across 14 dates. Three later groups each need at least 50 games across seven dates. The forecast has to have been issued after training results were available. A failed trial stays rejected for that model version and season, including after a restart.
+
+The live matchup model separately estimates player factor weights. Starting with v35, each game contributes one averaged observation per factor and tier. For example, ten players with a pace adjustment in one game contribute one game to that stat’s sample. The estimate still uses the original decay, shrinkage, eligibility cutoffs and caps. Saved forecasts retain their original version. Compare future, independently graded games before drawing conclusions about accuracy.

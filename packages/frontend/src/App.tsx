@@ -1,8 +1,9 @@
 import { Suspense, lazy, useEffect, useRef, useState } from "react";
-import { BrowserRouter, Routes, Route, NavLink, useLocation } from "react-router-dom";
+import { BrowserRouter, Routes, Route, NavLink, Link, useLocation } from "react-router-dom";
 import { Analytics } from "@vercel/analytics/react";
 import { SpeedInsights } from "@vercel/speed-insights/react";
 import { ThemeProvider, useTheme } from "./hooks/useTheme";
+import { NavigationHistory, SkipLink } from "./components/NavigationHistory";
 import { Logo } from "./components/Logo";
 import { FeedbackWidget } from "./components/FeedbackWidget";
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -67,7 +68,6 @@ function RouteFallback() {
 interface NavLinkSpec {
   to: string;
   label: string;
-  end?: boolean;
   // adminOnly = hidden from nav unless the operator token is present.
   // Cosmetic on the frontend; the backend route is independently
   // enforced via x-admin-token.
@@ -110,6 +110,10 @@ function PrimaryNav() {
   const [open, setOpen] = useState(false);
   const location = useLocation();
   const isAdmin = useIsAdmin();
+  const path = location.pathname;
+  const section = /^\/(?:nba\/)?games\//.test(path) ? "/upcoming"
+    : /^\/nba\/(players|rosters)\//.test(path) ? "/players"
+    : path === "/intelligence" ? "/accuracy" : "/" + path.split("/")[1];
   const menu = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!open) return;
@@ -148,15 +152,15 @@ function PrimaryNav() {
       </button>
       <div id="lfg-nav-links" className={`lfg-nav-links${open ? " is-open" : ""}`}>
         {visibleLinks.map((l) => (
-          <NavLink
+          <Link
             key={l.to}
             to={l.to}
-            end={l.end}
+            aria-current={section === l.to ? (path === l.to ? "page" : "location") : undefined}
             onClick={() => setOpen(false)}
-            className={({ isActive }) => `lfg-nav-link${isActive ? " is-active" : ""}`}
+            className={`lfg-nav-link${section === l.to ? " is-active" : ""}`}
           >
             {l.label}
-          </NavLink>
+          </Link>
         ))}
       </div>
       <div style={{ display: "flex", alignItems: "center", gap: "0.75rem" }}>
@@ -169,16 +173,16 @@ function PrimaryNav() {
 function AppShell() {
   return (
     <>
-      <a href="#main" className="lfg-skip-link">
-        Skip to main content
-      </a>
+      <SkipLink target="main">Skip to main content</SkipLink>
       <div style={{ minHeight: "100vh", display: "flex", flexDirection: "column" }}>
         <PrimaryNav />
 
         <main
           id="main"
+          tabIndex={-1}
           className="lfg-main"
           style={{
+            scrollMarginTop: "6rem",
             flex: 1,
             padding: "clamp(1.25rem, 3vw, 2rem) clamp(1rem, 3vw, 2rem)",
             maxWidth: 1400,
@@ -210,7 +214,7 @@ function AppShell() {
                 element={
                   <div className="dash-empty" style={{ marginTop: "2rem" }}>
                     <h3>Page not found</h3>
-                    <p>That page doesn&apos;t exist. Try the Dashboard.</p>
+                    <p>That page doesn&apos;t exist. Try the <Link to="/dashboard">Dashboard</Link>.</p>
                   </div>
                 }
               />
@@ -259,7 +263,7 @@ export function App() {
         {/* ErrorBoundary catches any thrown render exception and
             shows a recovery screen instead of a blank white page. */}
         <ErrorBoundary>
-          <AppRoutes />
+          <NavigationHistory><AppRoutes /></NavigationHistory>
         </ErrorBoundary>
         {/* Vercel Analytics — auto pageviews + custom events via
             src/lib/analytics.ts. No-op outside Vercel (local dev /

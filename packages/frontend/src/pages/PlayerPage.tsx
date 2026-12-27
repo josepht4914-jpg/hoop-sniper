@@ -1,3 +1,4 @@
+import { BackLink } from "../components/NavigationHistory";
 import { useCallback, useEffect, useState } from "react";
 import { useBoardFeed } from "../hooks/useBoardFeed";
 import { FeedFailure } from "../components/FeedFailure";
@@ -264,7 +265,7 @@ function PlayerProfile({ id }: { id: string }) {
           marginBottom: "0.85rem",
         }}
       >
-        <Link
+        <BackLink
           to="/players"
           style={{
             fontSize: "0.8rem",
@@ -273,7 +274,7 @@ function PlayerProfile({ id }: { id: string }) {
           }}
         >
           ← All players
-        </Link>
+        </BackLink>
         <ShareButton
           text={seoDescription}
           url={`${window.location.origin}/players/${player.id}`}

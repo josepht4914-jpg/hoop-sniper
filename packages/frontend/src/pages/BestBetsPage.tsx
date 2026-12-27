@@ -246,6 +246,7 @@ function BestBetCard({ bet, rank }: { bet: BestBet; rank: number }): JSX.Element
         tabIndex={0}
         aria-expanded={expanded}
         onKeyDown={(e) => {
+          if (e.target !== e.currentTarget) return;
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
             handleToggle();

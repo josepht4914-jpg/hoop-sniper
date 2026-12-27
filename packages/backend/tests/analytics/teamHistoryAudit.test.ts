@@ -1,4 +1,5 @@
 import { PrismaClient } from "@prisma/client";
+import { analyzeMatchup, loadFoulTroubleHistory } from "../../src/services/analytics/matchupAnalyzer";
 import { buildTeamFormSummary } from "../../src/services/analytics/formEngine";
 import { computeH2HMonteCarloAnchor } from "../../src/services/analytics/gameH2HMonteCarlo";
 import { getHomeCourtResiduals, invalidateHomeCourtCache } from "../../src/services/analytics/homeCourtResiduals";
@@ -13,6 +14,31 @@ const game = (n:number, homeScore=110, awayScore=100) => ({
 });
 
 afterEach(() => { invalidateHomeCourtCache(); jest.restoreAllMocks(); });
+
+it.each([-day, day])("bounds shot and foul histories by the earlier of tip and observation (%i ms)", async offset => {
+  jest.spyOn(Date, "now").mockReturnValue(+tip + offset);
+  const groupBy = jest.fn().mockResolvedValue([]);
+  const count = jest.fn().mockResolvedValue(0);
+  const findMany = jest.fn().mockResolvedValue([]);
+  const db = {
+    game: { findUnique: async () => ({ ...game(0), homeTeam: { name: "Home" }, awayTeam: { name: "Away" } }), count },
+    shot: { groupBy }, playerGameLog: { findMany },
+    injuryReport: { findMany: jest.fn().mockRejectedValue(Error("stop after shot queries")) },
+  } as unknown as PrismaClient;
+  await expect(analyzeMatchup(db, "g0")).rejects.toThrow("stop after shot queries");
+  await loadFoulTroubleHistory(db, "p", tip);
+  expect(groupBy).toHaveBeenCalledTimes(4);
+  expect(count).toHaveBeenCalledTimes(2);
+  expect(findMany).toHaveBeenCalledTimes(1);
+  const decided = {
+    homeScore: { gt: 0 }, awayScore: { gt: 0 }, NOT: expect.anything(),
+    date: { lt: new Date(Math.min(+tip, Date.now())) },
+  };
+  for (const [{ where }] of [...groupBy.mock.calls, ...findMany.mock.calls]) {
+    expect(where.game).toMatchObject(decided);
+  }
+  for (const [{ where }] of count.mock.calls) expect(where).toMatchObject(decided);
+});
 
 it("uses the opponent's pregame rating at each game, ignores equal-time results, and respects a clearance", async () => {
   const player = {firstName:"A",lastName:"Test"};
@@ -80,9 +106,12 @@ it("requires three comparable results this season, excluding exhibitions and tie
 });
 
 it("a 2-to-1 home sample cannot overshoot every observed margin or total under a venue shift", async () => {
-  const {db} = h2h([game(1),game(2),{...game(3,100,90),homeTeamId:"A",awayTeamId:"H"}]);
+  const {db, rosterLogQuery} = h2h([game(1),game(2),{...game(3,100,90),homeTeamId:"A",awayTeamId:"H"}]);
   const result = await computeH2HMonteCarloAnchor(db,"g0",0,210);
   expect(result).toMatchObject({venueMode:"venue-shift",samples:3,empiricalHomeMargin:10,empiricalTotal:210});
+  expect(rosterLogQuery.mock.calls[1][0].where).toMatchObject({
+    minutes: { gt: 0 }, game: { date: { lt: tip }, homeScore: { gt: 0 }, awayScore: { gt: 0 }, NOT: expect.anything() },
+  });
 });
 
 it("shares one home-court scan for simultaneous upcoming projections, including a retry after a failure", async () => {

@@ -1,4 +1,5 @@
-import { useCallback, useState } from "react";
+import { useCallback } from "react";
+import { useViewState } from "../components/NavigationHistory";
 import { Link } from "react-router-dom";
 import { DocumentHead } from "../components/DocumentHead";
 import { useBoardFeed } from "../hooks/useBoardFeed";
@@ -31,7 +32,7 @@ export function AccuracyPage() {
   const now = useMinuteClock();
   const refresh = Math.floor(+now / 300_000);
   const feed = useBoardFeed(useCallback(() => fetchHistory(), [refresh]));
-  const [selection, setSelection] = useState<Selection>({
+  const [selection, setSelection] = useViewState<Selection>("accuracy", {
     market: "winner", days: 0, limit: 20,
   });
   return (
@@ -39,7 +40,11 @@ export function AccuracyPage() {
       <DocumentHead title="Forecast accuracy" canonical="/accuracy" />
       <header>
         <h1 className="lfg-page-title">Forecast accuracy</h1>
-        <div><Link to="/intelligence">Model Intelligence →</Link> · <Link to="/admin">Private results</Link></div>
+        <nav className="acc-links" aria-label="Forecast tools">
+          <Link to="/intelligence">Game reviews</Link>
+          <Link to="/intelligence?view=calibration">Calibration</Link>
+          <Link to="/admin">Private results</Link>
+        </nav>
       </header>
       <p>Pregame forecasts graded against ESPN finals. Only wins and losses count toward the hit rate.</p>
       {feed.status === "loading" && <p role="status">Checking saved forecasts…</p>}
@@ -55,7 +60,10 @@ type Selection = { market: Market; days: number; limit: number };
 function TrackRecord({ history, now, market, days, limit, choose }: Selection & {
   history: History; now: number; choose: (next: Selection) => void;
 }) {
-  const games = history.games.filter(g => !days || Date.parse(g.tip) > now - days * 86_400_000);
+  const games = history.games.filter(g => {
+    const tip = Date.parse(g.tip);
+    return !days || (tip > now - days * 86_400_000 && tip <= now);
+  });
   const active = summary(games, market);
   // Lead with the next tips, then list past games from newest to oldest.
   const visible = games.map(g => ({ g, ...grade(g, market) }))
@@ -104,7 +112,7 @@ function TrackRecord({ history, now, market, days, limit, choose }: Selection & 
             <span>
               <Link to={"/nba/games/" + g.id}>{g.away} at {g.home}</Link>
               <small>Tip {date(g.tip)}</small>
-              <small><Link to={"/intelligence?game=" + g.id}>Review forecast</Link></small>
+              {!g.void && <small><Link to={"/intelligence?game=" + g.id}>Review forecast</Link></small>}
             </span>
             <span><b>{pick ?? "—"}</b><small>{note}</small></span>
             <span><b data-result={result}>{result}</b>

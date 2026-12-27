@@ -3,7 +3,21 @@
 // Only use that fallback when its two timestamps still match.
 import { z } from "zod";
 
+export function savedVersion(value: unknown) {
+  return typeof value === "string" && /^v[0-9]+$/.test(value) ? value : undefined;
+}
+
+// Older reports only stamped their players. All rows from a single
+// analysis must agree before we can infer a version for its game lines.
+export function reportVersion(version: unknown, players: unknown) {
+  if (version != null) return savedVersion(version);
+  if (!Array.isArray(players) || !players.length) return;
+  const first = savedVersion(players[0]?.projectionVersion);
+  return first && players.every(p => p?.projectionVersion === first) ? first : undefined;
+}
+
 const saved = z.object({
+  projectionVersion: z.unknown().optional(),
   impliedMargin: z.number().finite(),
   impliedTotal: z.number().positive().finite(),
   markets: z.object({
@@ -30,7 +44,7 @@ type Prediction = {
 
 export function marketPair(
   prediction: Prediction,
-  analysis: { generatedAt: Date; modelProjection: unknown } | undefined,
+  analysis: { generatedAt: Date; modelProjection: unknown; playerProjections?: unknown } | undefined,
   tip: Date,
   asOf: Date,
 ) {
@@ -41,11 +55,19 @@ export function marketPair(
     if (result.success) {
       const { markets, impliedMargin, impliedTotal } = result.data;
       if (!(Date.parse(markets.observedAt) <= +analysis.generatedAt)) return;
-      return { ...markets, margin: impliedMargin, projectedTotal: impliedTotal };
+      return {
+        ...markets, margin: impliedMargin, projectedTotal: impliedTotal,
+        generatedAt: analysis.generatedAt.toISOString(),
+        projectionVersion: reportVersion(result.data.projectionVersion, analysis.playerProjections),
+      };
     }
   }
   if (!prediction.bookCapturedAt || +prediction.bookCapturedAt !== +prediction.predictedAt) return;
   return {
+    // This fallback has no projection version. Never borrow it from a
+    // different analysis just because the two refer to the same game.
+    generatedAt: prediction.predictedAt.toISOString(),
+    projectionVersion: undefined,
     observedAt: prediction.bookCapturedAt.toISOString(),
     homeSpread: prediction.bookSpreadHome,
     spreadBook: prediction.bookSpreadBook?.trim(),

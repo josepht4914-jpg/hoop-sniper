@@ -136,6 +136,27 @@ test("excludes in-progress, DNP, missing-stat, future and wrong-season lines fro
   expect(future.request).toHaveBeenCalledTimes(3);
 });
 
+test("only complete recent boxes can establish that a regular player missed two games", async () => {
+  const f = fixture();
+  f.preview.lastFiveGames[0].events.push({ id: "89", gameDate: "2026-12-22T19:30:00Z" });
+  f.league.athletes.push(athlete("3", "2"));
+  f.league.pagination.count++;
+  const request = () => async (url: string) => {
+    if (!url.endsWith("=89")) return f.request(url);
+    const box = structuredClone(f.box);
+    box.header.id = box.header.competitions[0].id = "89";
+    box.header.competitions[0].date = "2026-12-22T19:30:00Z";
+    return Response.json(box);
+  };
+  const project = () => projectPublicGame(game, { now, fetchImpl: request() as unknown as typeof fetch });
+  expect((await project()).map(p => p.id)).toContain("3");
+  const rows = f.box.boxscore.players[0].statistics[0].athletes;
+  for (const id of ["10", "11", "12", "13"]) rows.push({ ...rows[0], athlete: { id } });
+  expect((await project()).map(p => p.id)).toContain("3"); // 200 minutes, still partial
+  rows.push({ ...rows[0], athlete: { id: "14" } });
+  expect((await project()).map(p => p.id)).not.toContain("3");
+});
+
 test("does not publish a one-sided, partial or wrong-season table", async () => {
   const out = fixture();
   out.preview.injuries[0].injuries.push(flag("1", "Out"));

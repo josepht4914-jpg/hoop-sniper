@@ -3,30 +3,19 @@ import { runEloBackfill } from "./eloEngine";
 
 const REBUILD_MS = 24 * 60 * 60 * 1000;
 
-// Only the hourly job can skip a replay. Direct requests and the five-minute
-// incremental catch-up always run. Check completed games in Postgres because
-// the fast poll can write a final before the hourly schedule ingest sees it.
+// Rebuild only when completed games or team metadata change. Current
+// rosters, impact values and injury reports do not enter historical Elo.
 export function createScheduledEloReplay(prisma: PrismaClient) {
   let previous: { inputs: string; at: number; history: number; ratings: number } | undefined;
   return async () => {
-    const games = await prisma.game.aggregate({
-      where: { homeScore: { not: null }, awayScore: { not: null }, date: { lt: new Date() } },
-      _count: true, _max: { updatedAt: true, date: true },
-    });
-    const [teams, players, injuries] = await Promise.all([
-      prisma.team.aggregate({ _count: true, _max: { updatedAt: true } }),
-      prisma.player.aggregate({
-        where: { impactValue: { gt: 0 }, teamId: { not: null } },
-        _count: true, _max: { updatedAt: true },
+    const [games, teams] = await Promise.all([
+      prisma.game.aggregate({
+        where: { homeScore: { not: null }, awayScore: { not: null }, date: { lt: new Date() } },
+        _count: true, _max: { updatedAt: true, date: true },
       }),
-      // Polls touch active reports every few minutes. A report after the
-      // latest completed tip can't affect this replay.
-      games._max.date ? prisma.injuryReport.aggregate({
-        where: { reportedAt: { lte: games._max.date } },
-        _count: true, _max: { createdAt: true, reportedAt: true },
-      }) : null,
+      prisma.team.aggregate({ _count: true, _max: { updatedAt: true } }),
     ]);
-    const inputs = JSON.stringify([games, teams, players, injuries]);
+    const inputs = JSON.stringify([games, teams]);
     // Rebuild at least daily as a safety net for manual changes that don't
     // advance an update timestamp. Repair incomplete outputs immediately.
     const last = previous;

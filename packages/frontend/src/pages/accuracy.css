@@ -68,3 +68,15 @@
   .acc-markets button strong { font-size: 1.45rem; }
   .acc-lines article { grid-template-columns: 1fr 1fr; }
 }
+.acc-links {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 1rem;
+}
+.acc-links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  font-size: .93rem;
+}

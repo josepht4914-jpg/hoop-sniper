@@ -32,7 +32,7 @@ const spread = {
 };
 const errors = [];
 try {
-  for (const width of [320, 390, 768, 1024, 1440]) {
+  for (const width of [320, 390, 768, 1024, 1061, 1440]) {
     const touch = width <= 768;
     const page = await browser.newPage({
       baseURL, viewport: { width, height: ({320:568,390:844,768:1024,1024:768})[width] ?? 900 },
@@ -173,6 +173,57 @@ try {
     props = { json: {data: [], gameBets: [spread]} };
     await activate(badLine.getByText("Try again"));
     await line("away").waitFor();
+    await page.route("**/scores/**", route => route.fulfill({ status:503, json:{} }));
+    await page.route("**/api/**", route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path === "/api/players" || path === "/api/elo") return route.fulfill({json:{data:[]}});
+      if (path === "/api/games/upcoming") return route.fulfill(games);
+      if (path === "/api/games/best-bets") return route.fulfill(props);
+      return route.fulfill({status:503, json:{}});
+    });
+    await activate(line("away"));
+    await page.waitForURL("**/games/away");
+    const toBets = page.locator('main a[href="/best-bets"]');
+    await activate(toBets);
+    await line("away").waitFor();
+    const toggle = page.locator(".lfg-theme-toggle");
+    const initial = await toggle.getAttribute("aria-label");
+    await activate(toggle);
+    assert.notEqual(await toggle.getAttribute("aria-label"), initial);
+    const menu = page.getByRole("button", {name:"Open navigation"});
+    if (width <= 1060) {
+      await activate(menu);
+      await page.keyboard.press("Escape");
+      assert.ok(await menu.evaluate(el => el === document.activeElement));
+    }
+    const links = page.locator("#lfg-nav-links");
+    for (const [label, path, heading] of [
+      ["Dashboard", "/dashboard", "NBA game board"],
+      ["Projections", "/projections", "Player projections"],
+      ["Schedule", "/upcoming", "NBA schedule"],
+      ["Players", "/players", "Players"],
+      ["Matchups", "/matchups", /Matchup Explorer|Scorer vs. defender/],
+      ["Team Elo", "/elo", "Elo ratings"],
+      ["Best Bets", "/best-bets", "Today's Best Bets"],
+      ["Accuracy", "/accuracy", "Forecast accuracy"],
+    ]) {
+      if (width <= 1060) await activate(menu);
+      const link = links.getByRole("link", {name:label, exact:true});
+      assert.equal(await link.getAttribute("href"),path);
+      await activate(link);
+      await page.getByRole("heading", {level:1,name:heading}).waitFor();
+      assert.equal(new URL(page.url()).pathname, path);
+      assert.equal(await links.locator('[aria-current="page"]').getAttribute("href"), path);
+      if (width <= 1060) assert.equal(await links.isVisible(), false);
+      await checkLayout("nav-" + path.slice(1));
+    }
+    await activate(page.getByRole("link", {name:"Hoop Sniper home"}));
+    await page.locator(".lp-page").waitFor();
+    assert.equal(new URL(page.url()).pathname, "/");
+    await page.goBack();
+    await page.getByRole("heading", {name:"Forecast accuracy"}).waitFor();
+    await page.goForward();
+    await page.locator(".lp-page").waitFor();
     await page.close();
     console.log('Game board, malformed rows, ties, spread signs and recovery passed at ' + width + 'px ' +
       (touch ? 'touch' : 'desktop') + ' (open to player ' + playerMs + 'ms)');

@@ -241,3 +241,28 @@
     text-align: left;
   }
 }
+.mr-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 1.5rem;
+  margin-bottom: 1.25rem;
+  border-bottom: 1px solid var(--app-border);
+}
+.mr-tabs a {
+  display: flex;
+  align-items: center;
+  min-height: 48px;
+  color: var(--app-text-3);
+  text-decoration: none;
+  font-weight: 600;
+  border-bottom: 3px solid transparent;
+}
+.mr-tabs a[aria-current], .mr-tabs a:hover {
+  color: var(--app-text);
+  border-color: var(--app-accent);
+}
+.mr a:focus-visible {
+  outline: 2px solid var(--app-accent);
+  outline-offset: 2px;
+}
+.mr-pick { border-top: none; margin-top: 0; padding-top: 0; }

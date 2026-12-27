@@ -1,6 +1,6 @@
 import type { PrismaClient } from "@prisma/client";
 import { z } from "zod";
-import { PLAYER_PROJECTION_VERSION } from "../analytics/matchupAnalyzer";
+import { PLAYER_PROJECTION_VERSION } from "../analytics/projectionVersion";
 
 const code = z.string().regex(/^[A-Z]{2,4}$/);
 const id = z.string().regex(/^[1-9]\d{0,11}$/);
@@ -32,6 +32,7 @@ export type Player = z.infer<typeof player>;
 export const snapshot = z.object({
   id, home: code, away: code, tip: z.string().datetime(), generatedAt: z.string().datetime(),
   phase: z.enum(["preview", "pregame", "lineup", "locked"]),
+  projectionVersion: z.string().regex(/^v[0-9]+$/).optional(),
   source: z.enum(["model", "public"]), players: z.array(player).min(1).max(60),
 }).refine(g => g.home !== g.away && Date.parse(g.generatedAt) < Date.parse(g.tip) &&
   [g.home, g.away].every(team => g.players.some(p => p.team === team)) &&

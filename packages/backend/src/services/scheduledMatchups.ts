@@ -146,12 +146,14 @@ export async function refreshMatchup(
     (injuryKey != null && (pass > 0 || (fullBatch && !preview)));
   if (!needsModel) {
     if (lineKey == null || pass === 0) return false;
-    let saved = false;
-    const result = await refreshSavedBookLines(prisma, game.id, () => { saved = true; });
+    let issued: Date | undefined;
+    const result = await refreshSavedBookLines(prisma, game.id, (generatedAt) => { issued = generatedAt; });
     if (!result || game.tip <= Date.now()) return false;
-    if (saved) review?.(...game.codes, new Date(game.tip).toISOString(), undefined, result, new Date().toISOString());
+    // Repricing a saved forecast never advances the model clock. Use the
+    // actual source row in case a request refreshed it since readSlate.
+    if (issued) review?.(...game.codes, new Date(game.tip).toISOString(), undefined, result, issued.toISOString());
     game.lineKey = lineKey;
-    return saved;
+    return !!issued;
   }
   // A worker may have slept through a reschedule or an on-demand model
   // update. Do not race a more recent forecast or use a stale tip time.

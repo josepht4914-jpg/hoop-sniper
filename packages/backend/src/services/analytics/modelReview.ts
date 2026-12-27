@@ -17,17 +17,22 @@ import {
 import {
   alias,
   bestRows,
+  eligibleForecast,
   gradeForecast,
   matchupRows,
   prediction,
   publicRows,
+  slateModel,
   target,
   type Forecast,
 } from "./reviewPredictions";
 
 type History = NonNullable<ReturnType<AccuracyLedger["read"]>>;
 type Fixture = Pick<History["games"][number], "id" | "tip" | "home" | "away">;
-type Decision = Pick<CalibrationResult, "market" | "model" | "status" | "adjustment"> & { at: string };
+type Decision = Pick<CalibrationResult, "market" | "model" | "status" | "adjustment"> & {
+  at: string;
+  candidate?: number; // Persist the frozen trial even while adjustment is zero.
+};
 const hour = 3600000;
 function seasonAt(time: number) {
   const d = new Date(time),
@@ -159,6 +164,7 @@ export class ModelReview {
                   model: z.string(),
                   status: z.enum(["collecting", "testing", "validated", "rejected"]),
                   adjustment: z.number(),
+                  candidate: z.number().finite().optional(),
                 }),
               )
               .parse(raw);
@@ -245,24 +251,46 @@ export class ModelReview {
       (p) => !p.previous && p.market === r.market && p.model === r.model && target(p) === target(r),
     );
     if (old) {
-      if (
-        imported ||
-        r.model.startsWith("Best Bets") ||
-        !r.generated ||
-        Date.parse(old.generated ?? old.captured) >= Date.parse(r.generated)
-      )
+      if (imported || r.model.startsWith("Best Bets") || !r.generated) return;
+      const priorIssue = Date.parse(old.generated ?? old.captured);
+      const issue = Date.parse(r.generated);
+      if (issue < priorIssue) return;
+      if (issue === priorIssue) {
+        // A new price updates the comparison, not the original forecast
+        // or the calibration decision that was available when issued.
+        if (
+          !old.generated || !r.model.startsWith("Matchup ") || !r.name ||
+          r.predicted !== old.predicted || !r.book || r.line == null || r.line <= 0 ||
+          !r.observed || Date.parse(r.observed) <= Date.parse(old.observed ?? old.captured) ||
+          (r.book === old.book && r.line === old.line)
+        )
+          return;
+        g.rows.push({
+          ...old, captured: r.captured, observed: r.observed, book: r.book, line: r.line, side: r.side,
+        });
+        old.previous = true;
+        this.dirty.add(g.id);
         return;
+      }
       old.previous = true;
     }
     // Never retroactively adjust imported records or choose a winner after tip.
     if (
       !imported &&
+      eligibleForecast(r) &&
       !this.stale &&
       !this.volatile &&
       this.checked &&
       this.now() - Date.parse(this.checked) < hour
     ) {
-      const tests = this.checks.filter((t) => t.market === r.market && t.status === "validated");
+      // A pending forecast may have waited for a matching fixture. Use the
+      // original issue time, not when we retrieved it from a cache.
+      const tests = this.checks.filter((t) => {
+        if (t.market !== r.market || t.status !== "validated") return false;
+        const decision = this.history.find((h) => h.market === t.market && h.model === t.model);
+        return decision?.status === "validated" &&
+          Date.parse(decision.at) < Date.parse(r.generated ?? r.captured);
+      });
       const paired = tests.find((t) => t.model === r.model + " rotation");
       const global = tests.find((t) => t.model === r.model);
       if (paired) {
@@ -372,7 +400,7 @@ export class ModelReview {
       if (
         !g ||
         g.final ||
-        g.rows.some((r) => r.name && r.generated === s.generatedAt && /^(Public|Board) /.test(r.model))
+        g.rows.some((r) => r.name && r.generated === s.generatedAt && r.model === slateModel(s))
       )
         continue;
       for (const r of publicRows(s, iso(this.now()))) this.put(g, r);
@@ -395,7 +423,7 @@ export class ModelReview {
     for (const g of this.games.values()) {
       if (!g.final || g.void || !g.settled) continue;
       for (const r of g.rows) {
-        if (r.previous) continue;
+        if (r.previous || !eligibleForecast(r)) continue;
         const { actual } = gradeForecast(r, g.final, g.box);
         if (actual == null) continue;
         const row = {
@@ -405,6 +433,7 @@ export class ModelReview {
           market: r.market,
           tip: g.tip,
           captured: r.captured,
+          generated: r.generated,
           settled: r.name ? g.boxAt! : g.settled,
           predicted: r.predicted,
           actual,
@@ -447,10 +476,25 @@ export class ModelReview {
       });
     }
     this.checks = assessCalibration(rows, this.now());
-    for (const { market, model, status, adjustment } of this.checks) {
-      const prev = this.history.find((h) => h.market === market && h.model === model);
+    for (const check of this.checks) {
+      const { market, model } = check;
+      const prior = this.history.filter((h) => h.market === market && h.model === model);
+      const prev = prior[0];
+      // A delayed box or corrected score can change the training cohort or
+      // move games across test boundaries. Update the descriptive scores,
+      // but don't retry a failed trial or substitute a newly fitted offset.
+      // Only a new model version or season starts another experiment.
+      const frozen = prior.find((h) => h.candidate != null)?.candidate;
+      const changed = frozen != null && check.status !== "collecting" &&
+        Math.abs(check.candidate - frozen) > 1e-10;
+      if (changed || prior.some((h) => h.status === "rejected")) {
+        check.status = "rejected";
+        check.adjustment = 0;
+      }
+      const { status, adjustment } = check;
       if (prev?.status === status && prev.adjustment === adjustment) continue;
-      this.history.unshift({ market, model, status, adjustment, at: iso(this.now()) });
+      const candidate = status === "testing" || status === "validated" ? check.candidate : undefined;
+      this.history.unshift({ market, model, status, adjustment, candidate, at: iso(this.now()) });
       this.decisionsDirty = true;
     }
     this.analysisDirty = false;
@@ -568,7 +612,7 @@ export class ModelReview {
       volatile: this.volatile,
       patterns: this.patterns,
       checks: this.checks,
-      history: this.history.slice(0, 100),
+      history: this.history.slice(0, 100).map(({ candidate, ...entry }) => entry),
       games: [...this.games.values()]
         .filter((g) => !g.void && g.rows.length)
         .sort((a, b) => b.tip.localeCompare(a.tip))

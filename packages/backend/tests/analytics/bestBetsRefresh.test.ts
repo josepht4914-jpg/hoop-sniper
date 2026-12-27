@@ -1,6 +1,8 @@
 import type { PrismaClient } from "@prisma/client";
 import { computeBestBets } from "../../src/services/bestBets/computeBestBets";
 import { getOrComputeSnapshot } from "../../src/services/bestBets/bestBetsSnapshot";
+import { bestRows } from "../../src/services/analytics/reviewPredictions";
+import { PLAYER_PROJECTION_VERSION } from "../../src/services/analytics/projectionVersion";
 
 jest.mock("../../src/services/consensus/expertSourceAccuracy", () => ({
   getSourceWeights: async () => ({}),
@@ -27,7 +29,7 @@ function setup(existing: unknown = null, date = later, capturedAt = earlier) {
   const game = {
     id: "g", date, homeTeam: { abbreviation: "BOS" }, awayTeam: { abbreviation: "NYK" },
     matchupAnalyses: [{ generatedAt: earlier, playerProjections: [{
-      playerId: "p", name: "Player", projections: [{
+      playerId: "p", name: "Player", teamAbbr: "BOS", projectionVersion: "v34", projections: [{
         stat: "points", mid: 30, bookLine: { value: 20, book: "Book", capturedAt: capturedAt.toISOString() },
         marketSignal: { sharpAgreement: true, expertAgree: 7, expertDisagree: 99 },
       }],
@@ -44,7 +46,7 @@ function setup(existing: unknown = null, date = later, capturedAt = earlier) {
     game: { findMany: games }, expertPick: { findMany: votes },
     matchupPrediction: { findMany: async () => [] }, dailyBestBetSnapshot: snapshot,
   } as unknown as PrismaClient;
-  return { db, snapshot, games, votes };
+  return { db, snapshot, games, votes, game };
 }
 
 it("counts each source once for matching pre-tip player, stat and line and quotes the right side", async () => {
@@ -66,6 +68,74 @@ it("counts each source once for matching pre-tip player, stat and line and quote
 
 it("rejects player prices captured at tip", async () => {
   expect((await computeBestBets(setup(null, tip, tip).db, now)).data).toEqual([]);
+});
+
+it("retains the same verified quote time for totals and spreads in the review archive", async () => {
+  const { db } = setup();
+  db.matchupPrediction.findMany = jest.fn().mockResolvedValue([{
+    gameId: "g", predictedAt: earlier, bookCapturedAt: earlier,
+    predictedTotal: 235, bookTotal: 224, bookTotalBook: "Totals",
+    predictedHomeMargin: 7, bookSpreadHome: -2, bookSpreadBook: "Spreads",
+  }]);
+  const result = await computeBestBets(db, now);
+  const save = jest.fn();
+  bestRows(result, now.toISOString(), save);
+  for (const market of ["margin", "total"]) {
+    expect(save).toHaveBeenCalledWith("NYK @ BOS", later.toISOString(),
+      expect.objectContaining({ market, observed: earlier.toISOString(), generated: earlier.toISOString(),
+        model: "Best Bets legacy" }));
+  }
+});
+
+it("preserves each pick's model version and source time across a cached board read", async () => {
+  const { db, games, game } = setup();
+  const observedAt = new Date(+earlier - 60_000).toISOString();
+  const analysis = game.matchupAnalyses[0];
+  games.mockResolvedValue([{ ...game, matchupAnalyses: [{
+    ...analysis,
+    modelProjection: {
+      projectionVersion: PLAYER_PROJECTION_VERSION, impliedTotal: 240, impliedMargin: 8,
+      markets: { observedAt, total: 218, totalBook: "Book", homeSpread: -2, spreadBook: "Book" },
+    },
+  }] }]);
+  db.matchupPrediction.findMany = jest.fn().mockResolvedValue([{ gameId: "g", predictedAt: earlier }]);
+  const result = await computeBestBets(db, now);
+  const stored = JSON.parse(JSON.stringify(result));
+  const cached = setup({ source: "scheduler", computedAt: now, payload: stored });
+  const read = await getOrComputeSnapshot(cached.db, { now: new Date(+now + 600_000) });
+  expect(read.cached).toBe(true);
+  expect(cached.games).not.toHaveBeenCalled();
+  const save = jest.fn();
+  const captured = new Date(+now + 600_000).toISOString();
+  bestRows(read.result, captured, save);
+  expect(save).toHaveBeenCalledTimes(3);
+  expect(save).toHaveBeenCalledWith("NYK @ BOS", later.toISOString(), expect.objectContaining({
+    model: "Best Bets v34", market: "points", generated: earlier.toISOString(),
+    observed: earlier.toISOString(), captured,
+  }));
+  for (const market of ["margin", "total"]) {
+    expect(save).toHaveBeenCalledWith("NYK @ BOS", later.toISOString(), expect.objectContaining({
+      model: "Best Bets " + PLAYER_PROJECTION_VERSION, market, generated: earlier.toISOString(),
+      observed: observedAt, captured,
+    }));
+  }
+});
+
+it("keeps unclocked legacy picks visible without issuing them again at cache read time", async () => {
+  const old = { gameId: "g", gameLabel: "NYK @ BOS", gameDate: later.toISOString() };
+  const data = [{ ...old, stat: "points" }];
+  const gameBets = [{ ...old, market: "spread", observedAt: earlier.toISOString() }];
+  const { db } = setup({ source: "scheduler", computedAt: earlier, payload: { data, gameBets } });
+  const { result } = await getOrComputeSnapshot(db, { now });
+  expect(result).toMatchObject({ data, gameBets });
+  const save = jest.fn();
+  bestRows(result, now.toISOString(), save);
+  expect(save).not.toHaveBeenCalled();
+  result.data[0].generatedAt = later.toISOString();
+  result.gameBets[0].generatedAt = later.toISOString();
+  bestRows(result, now.toISOString(), save);
+  bestRows(result, later.toISOString(), save);
+  expect(save).not.toHaveBeenCalled();
 });
 
 it("refreshes an empty fallback after two minutes and shares concurrent work", async () => {

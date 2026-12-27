@@ -13,7 +13,7 @@
   gap: .5rem;
 }
 .model-validation h2 { margin: 0; font-size: 1.25rem; }
-.model-validation .lfg-select { width: auto; max-width: 100%; min-height: 44px; }
+.model-validation .lfg-select { width: auto; max-width: 100%; min-height: 44px; appearance: auto; }
 .model-validation p { margin: .4rem 0 .75rem; max-width: 90ch; color: var(--app-text-2); font-size: .93rem; }
 .model-validation table { width: 100%; border-collapse: collapse; font-size: .95rem; }
 .model-validation :is(th, td) { padding: .8rem .4rem; text-align: right; vertical-align: top; }
@@ -48,4 +48,24 @@
   .model-validation li { display: block; }
   .model-validation li span { display: block; }
   .model-validation li span:last-child { text-align: left; }
+}
+.mr .model-validation { margin: 1.5rem 0 .5rem; }
+.mr .model-validation h2 { font-size: clamp(1.35rem, 3vw, 1.8rem); }
+.mr .model-validation p { max-width: 76ch; margin-block: .5rem 1rem; }
+.mr .model-validation .mv-next {
+  padding: .8rem 1rem;
+  max-width: none;
+  background: var(--app-surface);
+  border-left: 3px solid var(--app-accent);
+  color: var(--app-text);
+}
+.mr .model-validation table { margin-block: 1.5rem; }
+.mr .model-validation thead th, .mr .model-validation td::before {
+  font: 600 .8rem/1.45 var(--app-font-mono, monospace);
+}
+.mr .model-validation details { line-height: 1.55; }
+.mr .model-validation details:last-of-type { border-bottom: 1px solid var(--app-border); }
+@media (max-width: 850px) {
+  .model-validation tr { grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); }
+  .model-validation td:nth-child(4):last-child { grid-column: 1/-1; text-align: left; }
 }

@@ -1,3 +1,4 @@
+import { BackLink } from "../components/NavigationHistory";
 import { GameOdds } from "../components/SeasonRatings";
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
@@ -102,7 +103,7 @@ export function NbaGamePage() {
     <section className="nba">
       <DocumentHead title={game ? game.away.code + " at " + game.home.code + " | NBA game" : "NBA game"} />
       <div className="nba-bar">
-        <Link to="/upcoming">← NBA schedule</Link>
+        <BackLink to="/upcoming">← NBA schedule</BackLink>
         {validNbaId(id) && (
           <a href={"https://www.espn.com/nba/game/_/gameId/" + id} target="_blank" rel="noopener noreferrer">Open on ESPN ↗</a>
         )}

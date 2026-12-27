@@ -1,3 +1,4 @@
+import { SkipLink, useViewState } from "../components/NavigationHistory";
 import { ForecastPicker, useSeasonRatings } from "../components/SeasonRatings";
 import { useState } from "react";
 import { Link } from "react-router-dom";
@@ -158,12 +159,12 @@ function TodaysGames({ forecasts }: { forecasts: Forecast[] }) {
 
 export function LandingPage() {
   const slate = useSlate();
-  const [choice,setChoice] = useState("");
+  const [choice,setChoice] = useViewState("previewGame", "");
   const selected = slate.games.find(g=>g.id===choice) ?? slate.games[0];
   return (
     <div className="lp-page">
       <DocumentHead title="NBA scores, player projections and matchups" canonical="/" />
-      <a className="lfg-skip-link" href="#scores">Skip to scores</a>
+      <SkipLink target="scores">Skip to scores</SkipLink>
       <header className="lp-nav">
         <Logo size={32} withWordmark variant="mono" />
         <nav aria-label="Basketball tools">
@@ -175,7 +176,7 @@ export function LandingPage() {
           <Link className="lp-record" to="/accuracy">Accuracy</Link>
         </nav>
       </header>
-      <main className="lp-hero" id="scores">
+      <main className="lp-hero" id="scores" tabIndex={-1}>
         <TodaysGames forecasts={slate.games} />
         {slate.loading ? (
           <div className="forecast-pending" role="status">Loading player projections…</div>

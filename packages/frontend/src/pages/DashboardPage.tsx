@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useViewState } from "../components/NavigationHistory";
 import { ForecastPicker, GameForecasts } from "../components/SeasonRatings";
 import { Link } from "react-router-dom";
 import { BestBet, UpcomingGame } from "../api";
@@ -25,7 +25,7 @@ export function DashboardPage() {
   const now = useMinuteClock();
   const props = useBestBetsFeed(now);
   const slate = useSlate();
-  const [choice, setChoice] = useState("");
+  const [choice, setChoice] = useViewState("previewGame", "");
   const forecast = slate.games.find(g=>g.id===choice) ?? slate.games[0];
   const schedule = useGameBoardFeed(now);
   const usesBackup = schedule.status === "unavailable" || (schedule.status === "loading" && schedule.delayed);

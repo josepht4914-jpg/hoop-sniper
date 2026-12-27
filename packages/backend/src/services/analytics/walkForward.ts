@@ -9,6 +9,7 @@ export interface CalibrationRow {
   market: string;
   tip: string;
   captured: string;
+  generated?: string;
   settled: string;
   predicted: number;
   actual: number;
@@ -23,6 +24,7 @@ export interface CalibrationResult {
   observations: number;
   games: number;
   trainingGames: number;
+  trainingDays: number;
   testGames: number;
   windows: number;
   baseline: number | null;
@@ -85,7 +87,7 @@ function evaluate(model: string, market: string, games: Game[]): CalibrationResu
   const residual = (g: Game) => mean([...g.targets.values()].map(r => r.actual - r.predicted));
   const result: CalibrationResult = {
     model, market, paired, metric: market === "winner" ? "Brier" : "MAE",
-    games: games.length, observations: rows.length, trainingGames: 0, testGames: 0,
+    games: games.length, observations: rows.length, trainingGames: 0, trainingDays: 0, testGames: 0,
     windows: 0, baseline: null, challenger: null, bias: mean(games.map(residual)),
     candidate: 0, adjustment: 0, status: "collecting",
   };
@@ -106,6 +108,7 @@ function evaluate(model: string, market: string, games: Game[]): CalibrationResu
     lastDay = Math.max(lastDay, day(g.tip));
   }
   result.trainingGames = training.length;
+  result.trainingDays = dates.size;
   if (training.length < 100 || dates.size < 14) return result;
   result.status = "testing";
   if (!paired) {
@@ -172,8 +175,11 @@ export function assessCalibration(rows: readonly CalibrationRow[], asOf = Date.n
   for (const row of rows) {
     const { model, market, gameId, targetId, actual, predicted, challenger } = row;
     const captured = Date.parse(row.captured), tip = Date.parse(row.tip), settled = Date.parse(row.settled);
+    // Cached projections can be recorded well after they were issued.
+    // Ingestion must not turn an older forecast into a new holdout.
+    const issued = row.generated == null ? captured : Date.parse(row.generated);
     if (!model || !gameId || !targetId || !Object.hasOwn(cap, market) ||
-        !(captured < tip && tip < settled && settled <= asOf)) continue;
+        !(issued <= captured && captured < tip && tip < settled && settled <= asOf)) continue;
     const valid = (x: number) => Number.isFinite(x) &&
       (market === "winner" ? x >= 0 && x <= 1 : Math.abs(x) <= 600 && (market === "margin" || x >= 0));
     if (!valid(actual) || !valid(predicted) || (challenger !== undefined && !valid(challenger)) ||
@@ -191,7 +197,7 @@ export function assessCalibration(rows: readonly CalibrationRow[], asOf = Date.n
       g.conflict = true;
     }
     if (!old || captured < Date.parse(old.captured)) g.targets.set(targetId, row);
-    g.captured = Math.min(g.captured, captured);
+    g.captured = Math.min(g.captured, issued);
     g.settled = Math.max(g.settled, settled);
   }
   const results: CalibrationResult[] = [];

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useViewState } from "../components/NavigationHistory";
 import { Link, useSearchParams } from "react-router-dom";
 import { DocumentHead } from "../components/DocumentHead";
 import { FeedFailure } from "../components/FeedFailure";
@@ -11,7 +11,7 @@ const clean = (text: string) => text.normalize("NFD").replace(/[\u0300-\u036f]/g
 export function ProjectionsPage() {
   const { games, failed, loading, retry } = useSlate();
   const [params, setParams] = useSearchParams();
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useViewState("projectionSearch", "");
   const term = clean(query);
   const selected = games.find(g => g.id === params.get("game"));
   const visible = term ? games.map(game => ({
@@ -37,7 +37,7 @@ export function ProjectionsPage() {
             <label>Game
               <select value={term ? "" : selected?.id ?? ""} onChange={event => {
                 setQuery("");
-                setParams(event.target.value ? { game: event.target.value } : {}, { replace: true });
+                setParams(event.target.value ? { game: event.target.value } : {});
               }}>
                 <option value="">All games ({games.length})</option>
                 {games.map(game => <option key={game.id} value={game.id}>
