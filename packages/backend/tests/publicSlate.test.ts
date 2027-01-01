@@ -398,3 +398,27 @@ test("all concurrent readers discard a board invalidated during a database read"
     expect(read).toHaveBeenCalledTimes(2);
   } finally { release(); await app.close(); }
 });
+
+test("sequential feed and Best Bets visitors share even a memory-only board until expiry or publication", async () => {
+  const app = buildServer();
+  const start = Date.now();
+  const clock = jest.spyOn(Date, "now").mockReturnValue(start);
+  const read = jest.spyOn(best, "getOrComputeSnapshot").mockResolvedValue({
+    source: "route-fallback", cached: false, schemaMissing: true, slateDate: best.slateDateCT(),
+    result: { data: [], gameBets: [], totalQualifying: 0, totalQualifyingGames: 0 },
+  });
+  try {
+    const path = "/api/games/best-bets";
+    expect((await app.inject(path)).json()).toMatchObject({ _cached: false, _schemaMissing: true });
+    for (let i = 0; i < 10; i++) expect((await app.inject("/feed.xml")).statusCode).toBe(200);
+    clock.mockReturnValue(start + 15 * 60_000 - 1);
+    expect((await app.inject(path)).json()).toMatchObject({ _cached: true, _schemaMissing: true });
+    expect(read).toHaveBeenCalledTimes(1);
+    clock.mockReturnValue(start + 15 * 60_000);
+    expect((await app.inject(path)).json()._cached).toBe(false);
+    expect(read).toHaveBeenCalledTimes(2);
+    clearGameCaches();
+    expect((await app.inject(path)).json()._cached).toBe(false);
+    expect(read).toHaveBeenCalledTimes(3);
+  } finally { clock.mockRestore(); await app.close(); }
+});

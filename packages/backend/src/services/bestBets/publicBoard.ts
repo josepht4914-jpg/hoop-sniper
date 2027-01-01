@@ -19,7 +19,9 @@ export async function publicBoard(logger: FastifyBaseLogger): Promise<SnapshotRe
   if (pending?.day === day) return pending.request;
   const request: Promise<SnapshotResult> = read(day, logger).then(snapshot => {
     if (request !== pending?.request) throw refreshing();
-    if (!snapshot.schemaMissing) cached = { ...snapshot, cached: true };
+    // Even an empty, memory-only fallback paid for a full slate read.
+    // Keep its diagnostic and apply the same tip, day and publish limits.
+    cached = { ...snapshot, cached: true };
     return snapshot;
   }).finally(() => {
     if (pending?.request === request) pending = undefined;

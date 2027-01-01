@@ -231,6 +231,21 @@ jobs:
             -type f -delete 2>/dev/null || true
           du -sh ../node_modules
 
+      # Test the actual JS resolved by the packaged app, without connecting.
+      - name: Verify staged Best Bets runtime
+        working-directory: _staging
+        run: |
+          node <<'NODE'
+          const db = require('./dist/db').default
+          const model = db.dailyBestBetSnapshot
+          for (const method of ['findUnique', 'createMany', 'updateMany', 'upsert']) {
+            if (typeof model?.[method] !== 'function') throw Error('Missing snapshot method ' + method)
+          }
+          const { Prisma } = require('@prisma/client')
+          const table = Prisma.dmmf.datamodel.models.find(m => m.name === 'DailyBestBetSnapshot')
+          if (table?.dbName !== 'daily_best_bet_snapshots') throw Error('Incorrect snapshot table mapping')
+          NODE
+
       # ── Oryx-bypass startup artifacts ──────────────────────────────
       # See deploy/deploy-backend.ps1 step 4.6 for full context. App
       # Service runs Oryx-generated startup that mishandles our pre-

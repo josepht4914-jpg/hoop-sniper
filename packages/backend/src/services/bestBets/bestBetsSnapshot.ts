@@ -5,7 +5,9 @@ import {
   computeBestBets,
   type BestBetsResult,
 } from "./computeBestBets";
-import { isMissingTableError } from "../util/schemaErrors";
+import {
+  missingSnapshotTable, publishSnapshot, readSnapshot, saveProvisional, type StoredBoard,
+} from "./snapshotStore";
 
 type SnapshotSource = "scheduler" | "route-fallback" | "admin-recompute";
 
@@ -13,9 +15,7 @@ export interface SnapshotResult {
   expiresAt?: number;
   result: BestBetsResult;
   source: SnapshotSource;
-  // True when this came from the snapshot table (the user request
-  // didn't pay the cost of a recompute). False when we live-computed
-  // because no snapshot existed for today OR the table is missing.
+  // True when served from storage or memory without recomputing the board.
   cached: boolean;
   // True when daily_best_bet_snapshots doesn't exist yet (schema not
   // pushed). Caller surfaces this to the admin without blowing up the
@@ -113,54 +113,39 @@ async function readBoard(
 ): Promise<SnapshotResult> {
   let previous: BestBetsResult | undefined;
   let computedAt: Date | undefined;
+  let existing: StoredBoard | null;
   try {
-    const existing = await prisma.dailyBestBetSnapshot.findUnique({
-      where: { slateDate },
-      select: { payload: true, source: true, computedAt: true },
-    });
-    if (existing && existing.computedAt > now) {
-      // A historical request cannot see or replace a later saved board.
+    existing = await readSnapshot(prisma, slateDate);
+  } catch (err) {
+    if (!missingSnapshotTable(err)) throw err;
+    opts.logger?.warn?.({ bestBetsSnapshot: "schema-missing" });
+    const result = await computeBestBets(prisma, now);
+    return { result, source: "route-fallback", cached: false, schemaMissing: true, slateDate };
+  }
+  if (existing && existing.computedAt > now) {
+    // A historical request cannot see or replace a later saved board.
+    const result = await computeBestBets(prisma, now);
+    return { result, source: "route-fallback", cached: false, slateDate };
+  }
+  if (existing) {
+    const saved = savedBoard(existing.payload);
+    if (!saved) {
+      // Never report a broken payload as an empty slate. Leave the
+      // authoritative record intact for inspection by the operator.
       const result = await computeBestBets(prisma, now);
       return { result, source: "route-fallback", cached: false, slateDate };
     }
-    if (existing) {
-      const saved = savedBoard(existing.payload);
-      if (!saved) {
-        // Never report a broken payload as an empty slate. Leave the
-        // authoritative record intact for inspection by the operator.
-        const result = await computeBestBets(prisma, now);
-        return { result, source: "route-fallback", cached: false, slateDate };
-      }
-      previous = saved;
-      computedAt = existing.computedAt;
-      // Even an empty board requires a full-slate model read to rebuild.
-      // New writes invalidate immediately. Otherwise bound the cost of
-      // repeated requests independently of the number of qualifying props.
-      const ttl = 15 * 60_000;
-      const changed = !opts.now && (published.get(prisma) ?? 0) >= +computedAt;
-      if (existing.source !== "route-fallback" || (!changed && +now - +computedAt < ttl)) {
-        return { result: previous, source: existing.source as SnapshotSource, cached: true, slateDate,
-          expiresAt: existing.source === "route-fallback" ? +computedAt + ttl : undefined };
-      }
+    previous = saved;
+    computedAt = existing.computedAt;
+    // Even an empty board requires a full-slate model read to rebuild.
+    // New writes invalidate immediately. Otherwise bound the cost of
+    // repeated requests independently of the number of qualifying props.
+    const ttl = 15 * 60_000;
+    const changed = !opts.now && (published.get(prisma) ?? 0) >= +computedAt;
+    if (existing.source !== "route-fallback" || (!changed && +now - +computedAt < ttl)) {
+      return { result: previous, source: existing.source as SnapshotSource, cached: true, slateDate,
+        expiresAt: existing.source === "route-fallback" ? +computedAt + ttl : undefined };
     }
-  } catch (err) {
-    if (isMissingTableError(err)) {
-      // Schema not pushed. Compute live, don't try to persist, surface
-      // the diagnostic on the result so admin UI can flag it.
-      opts.logger?.warn?.({
-        bestBetsSnapshot: "schema-missing",
-        hint: "run `npx prisma db push --skip-generate` to create daily_best_bet_snapshots",
-      });
-      const live = await computeBestBets(prisma, now);
-      return {
-        result: live,
-        source: "route-fallback",
-        cached: false,
-        schemaMissing: true,
-        slateDate,
-      };
-    }
-    throw err;
   }
 
   // A postponement may keep its game ID. Require fresh evidence after
@@ -179,24 +164,16 @@ async function readBoard(
   }
   try {
     const data = {
-      payload: live as unknown as object,
+      payload: live,
       source: "route-fallback",
       computedAt: now,
       pickCount: live.data.length,
       gameBetCount: live.gameBets.length,
     };
     // Avoid overwriting an admin snapshot created during a slow refresh.
-    const write = computedAt
-      ? await prisma.dailyBestBetSnapshot.updateMany({
-          where: { slateDate, source: "route-fallback", computedAt }, data,
-        })
-      : await prisma.dailyBestBetSnapshot.createMany({
-          data: [{ slateDate, ...data }], skipDuplicates: true,
-        });
-    if (!write.count) {
-      const latest = await prisma.dailyBestBetSnapshot.findUnique({
-        where: { slateDate }, select: { payload: true, source: true, computedAt: true },
-      });
+    const written = await saveProvisional(prisma, slateDate, data, computedAt);
+    if (!written) {
+      const latest = await readSnapshot(prisma, slateDate);
       // The competing write may be newer than our replay cutoff.
       const saved = latest && latest.computedAt <= now ? savedBoard(latest.payload) : null;
       if (latest && saved) return {
@@ -204,7 +181,7 @@ async function readBoard(
         source: latest.source as SnapshotSource, cached: true, slateDate,
       };
     }
-    if (write.count) opts.logger?.info?.({
+    if (written) opts.logger?.info?.({
       bestBetsSnapshot: "wrote-fallback",
       slateDate,
       pickCount: live.data.length,
@@ -215,7 +192,7 @@ async function readBoard(
     // continue with live data.
     opts.logger?.error?.({
       bestBetsSnapshot: "write-failed",
-      err: (writeErr as Error).message,
+      code: (writeErr as { code?: string } | null)?.code,
     });
   }
   return {
@@ -239,23 +216,9 @@ export async function writeSnapshot(
   const slateDate = slateDateCT(now);
   const result = await computeBestBets(prisma, now);
   try {
-    await prisma.dailyBestBetSnapshot.upsert({
-      where: { slateDate },
-      update: {
-        payload: result as unknown as object,
-        source,
-        computedAt: now,
-        pickCount: result.data.length,
-        gameBetCount: result.gameBets.length,
-      },
-      create: {
-        slateDate,
-        payload: result as unknown as object,
-        source,
-        computedAt: now,
-        pickCount: result.data.length,
-        gameBetCount: result.gameBets.length,
-      },
+    await publishSnapshot(prisma, slateDate, {
+      payload: result, source, computedAt: now,
+      pickCount: result.data.length, gameBetCount: result.gameBets.length,
     });
     opts.logger?.info?.({
       bestBetsSnapshot: "wrote",
@@ -266,11 +229,10 @@ export async function writeSnapshot(
     });
     return { result, slateDate };
   } catch (err) {
-    if (isMissingTableError(err)) {
+    if (missingSnapshotTable(err)) {
       opts.logger?.warn?.({
         bestBetsSnapshot: "schema-missing-on-write",
         source,
-        hint: "run `npx prisma db push --skip-generate`",
       });
       return { result, slateDate, schemaMissing: true };
     }
