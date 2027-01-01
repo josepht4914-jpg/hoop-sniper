@@ -1,6 +1,8 @@
 import prisma from "../../db";
-import { publishRoster, rosterSnapshot, type ActivePlayer, type DirectoryMember } from "./activeRoster";
-import { espnTeams, espnRoster, nbaRoster, teamPageRoster, nameKey, uniqueNames } from "./rosterFeeds";
+import {
+  publishRoster, rosterSnapshot, currentExclusion, type ActivePlayer, type DirectoryMember, type Exclusion,
+} from "./activeRoster";
+import { espnTeams, espnRoster, nbaRoster, teamPageRoster, singleEspnExtra, nameKey, uniqueNames } from "./rosterFeeds";
 import { NBA_TEAM_IDS } from "./nbaStats";
 
 const STATS_BASE = "https://stats.nba.com/stats/commonteamroster";
@@ -97,7 +99,20 @@ export async function ingestNbaRosters(
   const unmatchedByTeam: Record<string, number> = {};
   const directory: DirectoryMember[] = [];
   const proposed: Omit<ActivePlayer, "id">[] = [];
-  for (const { t, official, backup } of feeds) {
+  const exclusions: Exclusion[] = [];
+  const now = Date.now();
+  for (const { t, official, backup: feed } of feeds) {
+    let backup = feed;
+    if (official) {
+      const extra = singleEspnExtra(official, feed);
+      if (extra) exclusions.push({ teamId: t.id, espnId: extra.id, confirmed: now });
+    } else {
+      const prior = previous?.exclusions?.find(row => currentExclusion(row, t.id, now));
+      if (prior) {
+        backup = feed.filter(p => p.id !== prior.espnId);
+        exclusions.push(prior);
+      }
+    }
     const photos = uniqueNames(backup, p => p.displayName);
     // ESPN ids live in a different namespace. An ESPN-only team can
     // confirm a known identity but can never create a guessed NBA id.
@@ -169,7 +184,7 @@ export async function ingestNbaRosters(
       if (next.get(p.externalId)?.teamId !== p.teamId) changedCodes.add(p.team.abbreviation);
   }
   const unmatched = Object.values(unmatchedByTeam).reduce((a, b) => a + b, 0);
-  await publishRoster({ checked: Date.now(), players, unmatched, directory }, opts.file);
+  await publishRoster({ checked: Date.now(), players, unmatched, directory, exclusions }, opts.file);
   lastRosterSyncCompletedAt = Date.now();
   return { season, teamsProcessed: feeds.length, teamsFailed: 0, playersUpserted: changed.length,
     activePlayerIds: players.map(p => p.externalId), changedCodes: [...changedCodes], unmatchedByTeam };

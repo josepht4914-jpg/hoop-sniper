@@ -19,7 +19,16 @@ const directoryMember = member.omit({ externalId: true }).extend({
   directoryOnly: z.literal(true),
 }).refine(p => p.id === "espn_" + p.espnId);
 export type DirectoryMember = z.infer<typeof directoryMember>;
-const schema = z.object({ directory: z.array(directoryMember).max(360).optional(), unmatched: z.number().int().nonnegative().optional(), checked: z.number().int().positive(), players: z.array(member).min(360).max(720) })
+const exclusion = z.object({
+  teamId: id, espnId: z.string().regex(/^[1-9]\d{0,11}$/), confirmed: z.number().int().positive(),
+});
+export type Exclusion = z.infer<typeof exclusion>;
+const schema = z.object({
+  exclusions: z.array(exclusion).max(30).optional(),
+  directory: z.array(directoryMember).max(360).optional(),
+  unmatched: z.number().int().nonnegative().optional(),
+  checked: z.number().int().positive(), players: z.array(member).min(360).max(720),
+})
   .refine(({ players, directory, unmatched }) => {
     const counts = new Map<string, number>();
     for (const p of players) counts.set(p.teamId, (counts.get(p.teamId) ?? 0) + 1);
@@ -38,6 +47,12 @@ export type ActivePlayer = z.infer<typeof member>;
 type Snapshot = z.infer<typeof schema>;
 let current: Snapshot | undefined;
 const maxAge = 36 * 3_600_000;
+
+// Only the official feed can start the clock. An ESPN-only pass may
+// inherit its predecessor's evidence, but cannot renew or transfer it.
+export function currentExclusion(row: Exclusion, teamId: string, now: number) {
+  return row.teamId === teamId && row.confirmed <= now && now - row.confirmed < maxAge;
+}
 
 export function rosterSnapshot() {
   const now = Date.now();
