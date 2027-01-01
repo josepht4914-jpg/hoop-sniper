@@ -285,13 +285,13 @@ export function startScheduler(
   // A first deployment may inherit a valid batch checkpoint without
   // a roster. Warm only this feed. A restart with a good file costs no
   // DB reads and normal updates stay inside the two Chicago batch slots.
-  let bootstrap = !!hooks.rosterFile && !rosterSnapshot();
+  let bootstrap = !!hooks.rosterFile && rosterSnapshot()?.directory === undefined;
   let nextBootstrap = 0;
   let bootAttempts = 0;
   async function refreshRoster() {
     const first = !rosterSnapshot();
     const result = await attempt("rosters", () => ingestNbaRosters({
-      fetchImpl: boundedFeed(), espnFetch: boundedFeed(), file: hooks.rosterFile,
+      fetchImpl: boundedFeed(), espnFetch: boundedFeed(), pageFetch: boundedFeed(), file: hooks.rosterFile,
     }));
     if (!result) {
       if (bootstrap) {

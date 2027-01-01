@@ -1,6 +1,6 @@
 import prisma from "../../db";
-import { publishRoster, rosterSnapshot, type ActivePlayer } from "./activeRoster";
-import { espnTeams, espnRoster, nbaRoster, nameKey, uniqueNames } from "./rosterFeeds";
+import { publishRoster, rosterSnapshot, type ActivePlayer, type DirectoryMember } from "./activeRoster";
+import { espnTeams, espnRoster, nbaRoster, teamPageRoster, nameKey, uniqueNames } from "./rosterFeeds";
 import { NBA_TEAM_IDS } from "./nbaStats";
 
 const STATS_BASE = "https://stats.nba.com/stats/commonteamroster";
@@ -55,7 +55,7 @@ type Identity = { firstName: string; lastName: string };
 const fullName = (p: Identity) => p.firstName + " " + p.lastName;
 
 export async function ingestNbaRosters(
-  opts: { season?: string; fetchImpl?: typeof fetch; espnFetch?: typeof fetch; file?: string } = {},
+  opts: { season?: string; fetchImpl?: typeof fetch; espnFetch?: typeof fetch; pageFetch?: typeof fetch; file?: string } = {},
 ): Promise<RosterIngestResult> {
   const season = opts.season ?? currentSeason();
   if (season !== currentSeason()) throw new Error("Historical rosters cannot replace current membership");
@@ -76,7 +76,8 @@ export async function ingestNbaRosters(
       fetchTeamRoster(teamId, season, request).catch(() => null),
       espn ? espnRoster(espn, t.abbreviation, secondary).catch(() => []) : [],
     ]);
-    return { t, official, backup };
+    const roster = official ?? await teamPageRoster(teamId, backup, opts.pageFetch ?? request).catch(() => null);
+    return { t, official: roster, backup };
   }
   const feeds: Awaited<ReturnType<typeof load>>[] = [];
   for (let i = 0; i < teams.length; i += 3)
@@ -94,6 +95,7 @@ export async function ingestNbaRosters(
   const old = new Map(previous?.players.map(p => [p.externalId, p]));
   const priorEspn = new Map(previous?.players.filter(p => p.espnId).map(p => [p.espnId, p]));
   const unmatchedByTeam: Record<string, number> = {};
+  const directory: DirectoryMember[] = [];
   const proposed: Omit<ActivePlayer, "id">[] = [];
   for (const { t, official, backup } of feeds) {
     const photos = uniqueNames(backup, p => p.displayName);
@@ -106,7 +108,13 @@ export async function ingestNbaRosters(
       const key = nameKey(p.displayName);
       if (prior && nameKey(fullName(prior)) !== key) throw new Error("Conflicting ESPN identity");
       const match = prior ? byId.get(prior.externalId) : names.get(key);
-      if (!match || (!prior && match.teamId !== t.id)) return [];
+      if (!match || (!prior && (match.teamId !== t.id || !photos.get(key)))) {
+        const [firstName, ...rest] = p.displayName.split(/\s+/);
+        directory.push({ id: "espn_" + p.id, espnId: p.id, directoryOnly: true,
+          firstName, lastName: rest.join(" "), position: null, jersey: null,
+          teamId: t.id, team: { name: t.name, abbreviation: t.abbreviation } });
+        return [];
+      }
       const { externalId, firstName, lastName, jersey, position } = match;
       return [{ externalId, firstName, lastName, jersey, position }];
     });
@@ -125,11 +133,13 @@ export async function ingestNbaRosters(
       const key = nameKey(fullName(p));
       const prior = old.get(p.externalId);
       const espnId = sameTeam.get(key) ? photos.get(key)?.id : undefined;
+      const linked = espnId && priorEspn.get(espnId);
+      if (linked && linked.externalId !== p.externalId) throw new Error("Reassigned ESPN identity");
       proposed.push({ ...p, teamId: t.id, team: { name: t.name, abbreviation: t.abbreviation },
         espnId: espnId ?? (!backup.length && prior?.teamId === t.id ? prior.espnId : undefined) });
     }
   }
-  const espnIds = proposed.flatMap(p => p.espnId ? [p.espnId] : []);
+  const espnIds = [...proposed, ...directory].flatMap(p => p.espnId ? [p.espnId] : []);
   if (new Set(proposed.map(p => p.externalId)).size !== proposed.length ||
       new Set(espnIds).size !== espnIds.length) throw new Error("Conflicting team assignments");
 
@@ -159,7 +169,7 @@ export async function ingestNbaRosters(
       if (next.get(p.externalId)?.teamId !== p.teamId) changedCodes.add(p.team.abbreviation);
   }
   const unmatched = Object.values(unmatchedByTeam).reduce((a, b) => a + b, 0);
-  await publishRoster({ checked: Date.now(), players, unmatched }, opts.file);
+  await publishRoster({ checked: Date.now(), players, unmatched, directory }, opts.file);
   lastRosterSyncCompletedAt = Date.now();
   return { season, teamsProcessed: feeds.length, teamsFailed: 0, playersUpserted: changed.length,
     activePlayerIds: players.map(p => p.externalId), changedCodes: [...changedCodes], unmatchedByTeam };

@@ -12,11 +12,21 @@ const member = z.object({
   teamId: id, team: z.object({ name: id, abbreviation: z.string().regex(/^[A-Z]{2,4}$/) }),
   espnId: z.string().regex(/^[1-9]\d{0,11}$/).optional(),
 });
-const schema = z.object({ unmatched: z.number().int().nonnegative().optional(), checked: z.number().int().positive(), players: z.array(member).min(360).max(720) })
-  .refine(({ players }) => {
+// ESPN-only profiles are browseable, but cannot enter joins, projections
+// or matchup selectors. Old snapshots omit this field and refresh once.
+const directoryMember = member.omit({ externalId: true }).extend({
+  id: z.string().regex(/^espn_[1-9]\d{0,11}$/), espnId: z.string().regex(/^[1-9]\d{0,11}$/),
+  directoryOnly: z.literal(true),
+}).refine(p => p.id === "espn_" + p.espnId);
+export type DirectoryMember = z.infer<typeof directoryMember>;
+const schema = z.object({ directory: z.array(directoryMember).max(360).optional(), unmatched: z.number().int().nonnegative().optional(), checked: z.number().int().positive(), players: z.array(member).min(360).max(720) })
+  .refine(({ players, directory, unmatched }) => {
     const counts = new Map<string, number>();
     for (const p of players) counts.set(p.teamId, (counts.get(p.teamId) ?? 0) + 1);
-    const espn = players.flatMap(p => p.espnId ? [p.espnId] : []);
+    if (directory && (directory.length !== (unmatched ?? 0) ||
+        directory.some(p => !counts.has(p.teamId)))) return false;
+    for (const p of directory ?? []) counts.set(p.teamId, counts.get(p.teamId)! + 1);
+    const espn = [...players, ...(directory ?? [])].flatMap(p => p.espnId ? [p.espnId] : []);
     return counts.size === 30 && [...counts.values()].every(n => n >= 12 && n <= 24) &&
       new Set(players.map(p => p.team.abbreviation)).size === 30 &&
       new Set(players.map(p => p.id)).size === players.length &&
@@ -49,10 +59,14 @@ export async function restoreRoster(file: string) {
   return rosterSnapshot();
 }
 
+function compare(a: ActivePlayer | DirectoryMember, b: ActivePlayer | DirectoryMember) {
+  return a.lastName.localeCompare(b.lastName, "en") ||
+    a.firstName.localeCompare(b.firstName, "en") || a.id.localeCompare(b.id);
+}
+
 export async function publishRoster(snapshot: Snapshot, file?: string) {
   const verified = schema.parse(snapshot);
-  verified.players.sort((a, b) => a.lastName.localeCompare(b.lastName, "en") ||
-    a.firstName.localeCompare(b.firstName, "en") || a.id.localeCompare(b.id));
+  verified.players.sort(compare);
   current = verified;
   if (file) {
     try {
@@ -65,14 +79,16 @@ export async function publishRoster(snapshot: Snapshot, file?: string) {
 }
 
 const normalize = (text: string) => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
-export function rosterPage(page: number, take: number, search: string) {
+export function rosterPage(page: number, take: number, search: string, directory = false) {
   const roster = rosterSnapshot();
   if (!roster) return;
   const words = normalize(search).split(/\s+/).filter(Boolean);
-  const matches = words.length ? roster.players.filter(p => {
+  const pool = directory && roster.directory?.length
+    ? [...roster.players, ...roster.directory].sort(compare) : roster.players;
+  const matches = words.length ? pool.filter(p => {
     const name = normalize(p.firstName + " " + p.lastName);
     return words.every(word => name.includes(word));
-  }) : roster.players;
+  }) : pool;
   return {
     data: matches.slice((page - 1) * take, page * take),
     pagination: { page, limit: take, total: matches.length, totalPages: Math.ceil(matches.length / take) },

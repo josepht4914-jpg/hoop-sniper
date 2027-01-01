@@ -14,7 +14,7 @@ export function PlayersPage() {
   const [search, setSearch] = useViewState("playerSearch", "");
   const [debouncedSearch, setDebouncedSearch] = useViewState("playerSearchApplied", "");
   const feed = useBoardFeed(useCallback(
-    () => fetchPlayers(page, debouncedSearch || undefined, 102), [page, debouncedSearch],
+    () => fetchPlayers(page, debouncedSearch || undefined, 102, true), [page, debouncedSearch],
   ), 450, true);
   const backup = feed.status === "unavailable" || (feed.status === "loading" && feed.delayed);
   useEffect(() => {
@@ -71,7 +71,7 @@ export function PlayersPage() {
           Rosters checked {new Date(feed.value.rosterChecked).toLocaleString("en-US", {
             month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "America/New_York",
           })} ET
-          {!!feed.value.rosterUnmatched && " · Some player profiles are awaiting verification."}
+          {!!feed.value.rosterUnmatched && " · ESPN profiles are listed separately from model data until their NBA IDs are verified."}
         </p>
       )}
       {backup ? (
@@ -216,7 +216,7 @@ function PlayerPhotoCard({ player }: { player: Player }) {
   const name = `${player.firstName} ${player.lastName}`;
   return (
     <Link
-      to={`/players/${player.id}`}
+      to={player.directoryOnly ? `/nba/players/${player.espnId}` : `/players/${player.id}`}
       style={
         {
           ["--team-color" as string]: tColor,
@@ -346,6 +346,7 @@ function PlayerPhotoCard({ player }: { player: Player }) {
               {player.team.abbreviation}
             </span>
           )}
+          {player.directoryOnly && <span>ESPN profile</span>}
           {player.position && <span>{player.position}</span>}
           {player.jersey != null && <span>#{player.jersey}</span>}
         </div>

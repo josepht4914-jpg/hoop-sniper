@@ -75,3 +75,57 @@ export function uniqueNames<T>(players: T[], getName: (p: T) => string) {
   }
   return result;
 }
+
+// NBA Stats can be unreachable while NBA.com still serves its official
+// team tables. These are franchise slugs, in ascending league team-id order.
+const teamSlugs = ("hawks celtics cavaliers pelicans bulls mavericks nuggets warriors rockets clippers " +
+  "lakers heat bucks timberwolves nets knicks magic pacers sixers suns blazers kings spurs thunder " +
+  "raptors jazz grizzlies wizards pistons hornets").split(" ");
+
+function cellText(value: string) {
+  return value.replace(/<[^>]*>/g, "").replace(/&(?:apos|#39|#x27);/gi, "'")
+    .replace(/&(?:nbsp|#160);/gi, " ").replace(/\s+/g, " ").trim();
+}
+
+// Parse only the roster table with the expected column layout. A changed
+// page, a partial table or the wrong club must not cause a roster change.
+export function teamTable(html: string, backup: { displayName: string }[]) {
+  if (html.length > 4_000_000 || backup.length < 12 || backup.length > 24) return null;
+  const peers = uniqueNames(backup, p => p.displayName);
+  for (const [table] of html.matchAll(/<table\b[^>]*>[\s\S]*?<\/table>/gi)) {
+    const headers = [...table.matchAll(/<th\b[^>]*>([\s\S]*?)<\/th>/gi)].map(m => cellText(m[1]).toLowerCase());
+    if (headers.slice(0, 4).join("|") !== "player|#|pos|height") continue;
+    const players: ReturnType<typeof nbaRoster> = [];
+    for (const [row] of table.matchAll(/<tr\b[^>]*>[\s\S]*?<\/tr>/gi)) {
+      const cells = [...row.matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi)].map(m => m[1]);
+      if (!cells.length) continue;
+      const id = cells[0].match(/\bhref=["'](?:https:\/\/www\.nba\.com)?\/player\/([1-9]\d{0,11})(?:\/|["'])/i)?.[1];
+      const full = cellText(cells[0]);
+      if (cells.length < 6 || !id || !full || full.length > 80 || /[&<>]/.test(full)) return null;
+      const [firstName, ...rest] = full.split(" ");
+      const number = cellText(cells[1]);
+      const position = cellText(cells[2]);
+      if (!/^[FGC](?:-[FGC])?$/.test(position)) return null;
+      players.push({ externalId: "nba_player_" + id, firstName, lastName: rest.join(" "),
+        jersey: /^\d{1,2}$/.test(number) ? Number(number) : null, position });
+    }
+    const names = uniqueNames(players, p => p.firstName + " " + p.lastName);
+    const overlap = [...names].filter(([key, p]) => p && peers.get(key)).length;
+    // An abridged page can still contain a dozen correct identities.
+    // Defer to the full ESPN roster in that case and flag unlinked cards.
+    if (players.length < backup.length || players.length > 24 || names.size !== players.length ||
+        new Set(players.map(p => p.externalId)).size !== players.length ||
+        overlap < Math.max(12, Math.ceil(Math.max(backup.length, players.length) * 0.72))) return null;
+    return players;
+  }
+  return null;
+}
+
+export async function teamPageRoster(id: number, backup: { displayName: string }[], request: typeof fetch) {
+  const slug = teamSlugs[id - 1610612737];
+  if (!slug || backup.length < 12 || backup.length > 24) return null;
+  const response = await request("https://www.nba.com/team/" + id + "/" + slug,
+    { signal: AbortSignal.timeout(6000), redirect: "error" });
+  if (!response.ok || Number(response.headers.get("content-length")) > 4_000_000) return null;
+  return teamTable(await response.text(), backup);
+}
