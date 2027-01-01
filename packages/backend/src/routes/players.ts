@@ -15,7 +15,8 @@ export async function playerRoutes(app: FastifyInstance): Promise<void> {
     const index = Math.max(1, Number.parseInt(page, 10) || 1);
     const take = Math.min(1000, Math.max(1, Number.parseInt(limit, 10) || 25));
     const result = rosterPage(index, take, typeof search === "string" ? search : "");
-    return result ?? reply.status(503).send({ error: "Preparing current NBA rosters" });
+    return result ?? reply.status(503).header("Cache-Control", "no-store").header("Retry-After", "30")
+      .send({ error: "Preparing current NBA rosters" });
   });
 
   // GET /api/players/:id — profile with season totals and shot summary

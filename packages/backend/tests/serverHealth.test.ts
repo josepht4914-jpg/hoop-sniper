@@ -138,13 +138,15 @@ describe("process liveness and outage isolation", () => {
     const now = Date.now();
     const clock = jest.spyOn(Date, "now").mockReturnValue(now);
     const sql = jest.spyOn(prisma, "$queryRaw").mockRejectedValueOnce(disconnected).mockResolvedValueOnce([1]);
-    const find = jest.spyOn(prisma.player, "findMany").mockResolvedValue([]);
+    const shots = "/api/players/p/game-shots?gameId=g";
+    const find = jest.spyOn(prisma.shot, "findMany").mockResolvedValue([]);
+    const directory = jest.spyOn(prisma.player, "findMany").mockResolvedValue([]);
     const count = jest.spyOn(prisma.player, "count").mockResolvedValue(0);
     const original = process.env.ADMIN_TOKEN;
     try {
       process.env.ADMIN_TOKEN = "test-only";
       expect((await service.inject("/api/health")).statusCode).toBe(503);
-      for (const url of ["/api/players", "/api/players?s=1", "/api/games/upcoming", "/api/elo"]) {
+      for (const url of ["/api/players", "/api/players?s=1", shots, "/api/games/upcoming", "/api/elo"]) {
         const failed = await service.inject({ url });
         expect(failed.statusCode).toBe(503);
         expect(failed.headers["cache-control"]).toBe("no-store");
@@ -157,9 +159,13 @@ describe("process liveness and outage isolation", () => {
       expect(sql).toHaveBeenCalledTimes(1);
       clock.mockReturnValue(now + 30_000);
       expect((await service.inject("/api/health")).statusCode).toBe(200);
-      expect((await service.inject("/api/players")).statusCode).toBe(200);
+      expect((await service.inject(shots)).statusCode).toBe(200);
       expect(find).toHaveBeenCalledTimes(1);
-      expect(count).toHaveBeenCalledTimes(1);
+      // SQL recovery is independent of the roster worker. A cold
+      // directory must never fall through to the historical player table.
+      expect((await service.inject("/api/players")).statusCode).toBe(503);
+      expect(directory).not.toHaveBeenCalled();
+      expect(count).not.toHaveBeenCalled();
       expect(sql).toHaveBeenCalledTimes(2);
     } finally {
       if (original === undefined) delete process.env.ADMIN_TOKEN;
@@ -176,9 +182,8 @@ describe("process liveness and outage isolation", () => {
       return [1];
     }) as never);
     const noCode = new Prisma.PrismaClientInitializationError("Can't reach database server at localhost", "6");
-    const find = jest.spyOn(prisma.player, "findMany").mockRejectedValueOnce(noCode).mockResolvedValue([]);
-    jest.spyOn(prisma.player, "count").mockResolvedValue(0);
-    const read = () => service.inject("/api/players");
+    const find = jest.spyOn(prisma.shot, "findMany").mockRejectedValueOnce(noCode).mockResolvedValue([]);
+    const read = () => service.inject("/api/players/p/game-shots?gameId=g");
     expect((await read()).statusCode).toBe(503);
     expect((await read()).statusCode).toBe(503);
     expect(find).toHaveBeenCalledTimes(1);
