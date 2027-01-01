@@ -8,6 +8,7 @@
 // string and Claude calls silently fall through to template fallbacks.
 import dotenv from "dotenv";
 dotenv.config({ override: true });
+import { restoreRoster } from "./services/ingest/activeRoster";
 
 import { join } from "node:path";
 import { homedir } from "node:os";
@@ -57,6 +58,7 @@ async function main() {
   // An unwritable mount degrades to the in-memory snapshot without blocking boot.
   const dataDir = process.env.SLATE_DATA_DIR ||
     (process.env.WEBSITE_SITE_NAME ? "/home/data/hoop-sniper" : join(homedir(), ".hoop-sniper"));
+  const rosterFile = join(dataDir, "active-roster-v1.json");
   const slates = new SlateService({
     file: join(dataDir, "slate-v1.json"),
     warn: message => console.warn("[slate]", message),
@@ -73,7 +75,7 @@ async function main() {
     folder: join(dataDir, "model-reviews-v1"), warn: message => console.warn("[reviews]", message),
   });
   const server = buildServer(database, slates, ratings, accuracy, reviews);
-  await Promise.all([slates.restore(), ratings.restore(), accuracy.restore(), reviews.restore()]);
+  await Promise.all([restoreRoster(rosterFile), slates.restore(), ratings.restore(), accuracy.restore(), reviews.restore()]);
 
   try {
     await server.listen({ port: PORT, host: HOST });
@@ -94,7 +96,7 @@ async function main() {
         info: (...args) => server.log.info(args),
         error: (...args) => server.log.error(args),
       }, database, {
-        dataDir,
+        dataDir, rosterFile,
         clearGameCaches,
         review: reviews.matchup.bind(reviews),
         afterRefresh: async () => {

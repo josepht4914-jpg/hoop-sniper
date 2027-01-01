@@ -297,6 +297,9 @@ export function buildServer(
   // checks independent. Do not serve cached predictions as fresh on outage.
   app.addHook("preHandler", async (req, reply) => {
     if (req.method !== "GET" && req.method !== "HEAD") return;
+    // Player search is served from the roster checkpoint, including
+    // during database cooldown. Individual profiles still need SQL.
+    if (/^\/api\/players\/?$/.test(req.routeOptions.url ?? "")) return;
     if (!publicDatabaseRead.test(req.routeOptions.url ?? "")) return;
     if (await database.allowRead()) return;
     return reply.code(503).header("Cache-Control", "no-store").header("Retry-After", retryAfter()).send({

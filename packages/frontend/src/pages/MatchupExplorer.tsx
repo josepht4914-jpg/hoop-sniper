@@ -6,7 +6,7 @@ import { NbaComparison } from "../components/NbaStats";
 import { FeedFailure } from "../components/FeedFailure";
 import { ShotChart } from "../components/ShotChart";
 import { DocumentHead } from "../components/DocumentHead";
-import { PlayerAvatar, nbaHeadshotUrl } from "../components/PlayerAvatar";
+import { PlayerAvatar, playerPhotos } from "../components/PlayerAvatar";
 import { teamColor } from "../lib/teamColors";
 import { track } from "../lib/analytics";
 
@@ -839,7 +839,7 @@ function PlayerSide({
     >
       <PlayerAvatar
         name={`${player.firstName} ${player.lastName}`}
-        headshotUrl={nbaHeadshotUrl(player.externalId)}
+        {...playerPhotos(player)}
         tintColor={tColor}
         size={84}
         ringWidth={3}
@@ -856,7 +856,7 @@ function PlayerSide({
         <div
           style={{
             fontSize: 10,
-            color: tColor,
+            color: "var(--text-secondary)",
             textTransform: "uppercase",
             letterSpacing: "0.08em",
             fontWeight: 700,
@@ -880,7 +880,7 @@ function PlayerSide({
           {player.firstName} {player.lastName}
         </div>
         <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-          {player.team?.abbreviation ?? "FA"}
+          {player.team?.abbreviation ?? "—"}
           {player.position ? ` · ${player.position}` : ""}
         </div>
       </div>

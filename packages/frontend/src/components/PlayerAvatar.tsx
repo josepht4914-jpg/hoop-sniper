@@ -1,4 +1,39 @@
-import { useState } from "react";
+import { useState, type CSSProperties, type ReactNode } from "react";
+import type { Player } from "../api";
+
+type Photos = { headshotUrl: string | null; backupUrl?: string | null };
+
+// A missing NBA photo can be a successful response containing a silhouette.
+// Use the server's verified ESPN ID first. Never look up a name from the card
+// or substitute an NBA ID for an ESPN ID.
+export function playerPhotos({ espnId, externalId }: Pick<Player, "espnId" | "externalId">): Photos {
+  const nba = nbaHeadshotUrl(externalId);
+  if (typeof espnId !== "string" || !/^[1-9]\d{0,11}$/.test(espnId)) return { headshotUrl: nba };
+  return {
+    headshotUrl: `https://a.espncdn.com/i/headshots/nba/players/full/${espnId}.png`,
+    backupUrl: nba,
+  };
+}
+
+type PhotoProps = Photos & { name: string; style: CSSProperties; children: ReactNode };
+
+export function PlayerPhoto(props: PhotoProps) {
+  // Reset the image and its failure state immediately when two players swap.
+  return <PhotoAttempt key={`${props.headshotUrl}|${props.backupUrl}`} {...props} />;
+}
+
+// Legacy projection cards supply a URL directly rather than roster IDs.
+const approvedPhoto = /^https:\/\/(?:a\.espncdn\.com\/i\/headshots\/nba\/players\/full|cdn\.nba\.com\/headshots\/nba\/latest\/(?:260x190|1040x760))\/[1-9]\d{0,11}\.png$/;
+
+function PhotoAttempt({ name, headshotUrl, backupUrl, style, children }: PhotoProps) {
+  const [attempt, setAttempt] = useState(0);
+  const src = attempt === 0 ? headshotUrl : attempt === 1 ? backupUrl : null;
+  if (typeof src !== "string" || !approvedPhoto.test(src)) return <>{children}</>;
+  return (
+    <img key={src} src={src} alt={name} loading="lazy" referrerPolicy="no-referrer"
+      onError={() => setAttempt(attempt + 1)} style={style} />
+  );
+}
 
 // Round headshot avatar with a graceful fallback to a tinted
 // silhouette when no headshot URL is available or the image fails
@@ -8,20 +43,18 @@ import { useState } from "react";
 export function PlayerAvatar({
   name,
   headshotUrl,
+  backupUrl,
   tintColor,
   size = 56,
   ringWidth = 2,
-}: {
+}: Photos & {
   name: string;
-  headshotUrl: string | null;
   tintColor: string;
   // Pixel size of the outer ring. The inner photo sits inset by
   // ringWidth on each side.
   size?: number;
   ringWidth?: number;
 }) {
-  const [failed, setFailed] = useState(false);
-  const showImage = !!headshotUrl && !failed;
   return (
     <div
       style={{
@@ -51,23 +84,10 @@ export function PlayerAvatar({
           justifyContent: "center",
         }}
       >
-        {showImage ? (
-          <img
-            src={headshotUrl!}
-            alt={name}
-            loading="lazy"
-            referrerPolicy="no-referrer"
-            onError={() => setFailed(true)}
-            style={{
-              width: "100%",
-              height: "100%",
-              objectFit: "cover",
-              objectPosition: "center 12%",
-            }}
-          />
-        ) : (
-          <SilhouetteSvg tint={tintColor} />
-        )}
+        <PlayerPhoto name={name} headshotUrl={headshotUrl} backupUrl={backupUrl}
+          style={{ width: "100%", height: "100%", objectFit: "cover", objectPosition: "center 12%" }}>
+          <SilhouetteSvg tint={`color-mix(in srgb, ${tintColor} 30%, var(--text-primary))`} />
+        </PlayerPhoto>
       </div>
     </div>
   );
@@ -109,8 +129,8 @@ function SilhouetteSvg({ tint }: { tint: string }) {
 // pattern. Returns null when the externalId doesn't follow the
 // convention so callers can show the silhouette fallback.
 export function nbaHeadshotUrl(externalId: string | null | undefined): string | null {
-  if (!externalId) return null;
-  const m = externalId.match(/^nba_player_(\d+)$/);
+  if (typeof externalId !== "string") return null;
+  const m = externalId.match(/^nba_player_([1-9]\d{0,11})$/);
   if (!m) return null;
   return `https://cdn.nba.com/headshots/nba/latest/260x190/${m[1]}.png`;
 }

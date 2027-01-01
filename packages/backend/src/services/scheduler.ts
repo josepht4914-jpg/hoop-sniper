@@ -15,6 +15,7 @@ import { ingestNbaGameOfficials } from "./ingest/nbaGameOfficials";
 import { recomputeTeamScheduleContext } from "./analytics/scheduleContext";
 import { refreshImpactValuesFromBpm } from "./ingest/nbaAdvancedPlayerStats";
 import { ingestNbaRosters } from "./ingest/nbaRosters";
+import { rosterSnapshot } from "./ingest/activeRoster";
 import { runRefreshTick } from "./consensus/expertConsensusScheduler";
 import { ingestStatsProjections } from "./ingest/statsProjections";
 
@@ -95,6 +96,7 @@ export interface SchedulerState {
 
 type Hooks = {
   dataDir?: string;
+  rosterFile?: string;
   review?: import("./analytics/modelReview").ModelReview["matchup"];
   afterRefresh?: () => Promise<void>;
   clearGameCaches?: () => void;
@@ -175,7 +177,6 @@ export function startScheduler(
       dateFrom: since(3), bailOnConsecutiveFailures: 3, fetchImpl: boundedFeed(),
     }));
     await attempt("scheduleContext", () => recomputeTeamScheduleContext(prisma, { sinceDate: since(30) }));
-    await attempt("rosters", () => ingestNbaRosters({ fetchImpl: boundedFeed() }));
     if (now - state.lastImpact >= 7 * DAY) {
       await attempt("impact", async () => {
         await refreshImpactValuesFromBpm({ fetchImpl: boundedFeed() });
@@ -281,6 +282,55 @@ export function startScheduler(
     }
   }
 
+  // A first deployment may inherit a valid batch checkpoint without
+  // a roster. Warm only this feed. A restart with a good file costs no
+  // DB reads and normal updates stay inside the two Chicago batch slots.
+  let bootstrap = !!hooks.rosterFile && !rosterSnapshot();
+  let nextBootstrap = 0;
+  let bootAttempts = 0;
+  async function refreshRoster() {
+    const first = !rosterSnapshot();
+    const result = await attempt("rosters", () => ingestNbaRosters({
+      fetchImpl: boundedFeed(), espnFetch: boundedFeed(), file: hooks.rosterFile,
+    }));
+    if (!result) {
+      if (bootstrap) {
+        nextBootstrap = Date.now() + 2 * MINUTE;
+        if (++bootAttempts >= 3) bootstrap = false;
+      }
+      return;
+    }
+    bootstrap = false;
+    const now = Date.now();
+    const roster = rosterSnapshot();
+    const codes = new Set(result.changedCodes);
+    const affected = new Set<string>();
+    // On the first sync there is no old membership to compare. Check
+    // only saved, upcoming reports, returning IDs rather than entire JSON.
+    if (first && roster && state.games.some(g => g.tip > now && g.generatedAt != null)) {
+      const members = Object.fromEntries(roster.players.map(p => [p.id, p.teamId]));
+      const mismatches = await prisma.$queryRaw<{ id: string }[]>`
+        SELECT g.id FROM games g JOIN matchup_analyses a ON a.game_id = g.id
+        WHERE g.date > ${new Date(now).toISOString()}::timestamp
+          AND g.date <= ${new Date(now + 36 * HOUR).toISOString()}::timestamp
+          AND g.home_score IS NULL AND g.away_score IS NULL
+          AND EXISTS (SELECT FROM jsonb_array_elements(CASE WHEN jsonb_typeof(a.player_projections) = 'array'
+              THEN a.player_projections ELSE '[]'::jsonb END) p
+            WHERE p->>'team' IN ('home','away') AND p->>'playerId' IS NOT NULL
+              AND (${JSON.stringify(members)}::jsonb ->> (p->>'playerId')) IS DISTINCT FROM
+                (CASE p->>'team' WHEN 'home' THEN g.home_team_id ELSE g.away_team_id END))`;
+      for (const row of mismatches) affected.add(row.id);
+    }
+    for (const g of state.games) {
+      if (g.tip <= now || !(affected.has(g.id) || g.codes.some(code => codes.has(code)))) continue;
+      g.outdated = true;
+      g.pregamePass = 0;
+      retries.delete("pregame" + g.id);
+    }
+    logger?.info({ scheduler: "rosters", changes: result.playersUpserted, changedTeams: codes.size,
+      unmatched: result.unmatchedByTeam, initialMismatches: affected.size });
+  }
+
   async function batch(now: number) {
     flags.eloInFlight = true;
     await database.probe();
@@ -297,6 +347,7 @@ export function startScheduler(
     if (analytics) await updateHistory(now, wide);
     if (stopped) return;
     await refreshSlate(Date.now());
+    if (analytics) await refreshRoster();
     retries.clear();
     if (stats && state.games.some(g => g.tip > Date.now()))
       await attempt("statsProjections", () => ingestStatsProjections(prisma));
@@ -329,7 +380,8 @@ export function startScheduler(
     const finalDue = (g: ScheduledGame) => scores && dueFor(g, "final", now);
     // Critical for Neon auto-suspend: no SQL, readiness probe or network
     // call before this guard, even on an otherwise busy match day.
-    if (!needsBatch && !upgrade && !state.games.some(pregameDue) && !state.games.some(finalDue)) return;
+    const needsRoster = analytics && bootstrap && now >= nextBootstrap;
+    if (!needsBatch && !upgrade && !needsRoster && !state.games.some(pregameDue) && !state.games.some(finalDue)) return;
     running = true;
     try {
       if (needsBatch) await batch(now);
@@ -337,6 +389,7 @@ export function startScheduler(
         if (!await database.allowRead()) throw new Error("Database unavailable");
         // A same-slot upgrade reads only active games, never season history.
         if (upgrade) await refreshSlate(Date.now());
+        if (needsRoster) await refreshRoster();
         const pregame = state.games.filter(pregameDue);
         const final = state.games.filter(finalDue);
         if (pregame.length) await refreshGames(pregame, false);

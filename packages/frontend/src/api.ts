@@ -368,6 +368,8 @@ export interface Player {
   // NBA.com player ID, kept around so the frontend can derive a
   // headshot URL via nbaHeadshotUrl() in components/PlayerAvatar.
   externalId?: string | null;
+  // Supplied only when the roster service verified the player's ESPN identity.
+  espnId?: string | null;
   _count?: { shots: number };
 }
 
@@ -398,7 +400,7 @@ interface PaginatedResponse<T> {
 export function fetchPlayers(page = 1, search?: string, limit = 25) {
   const params = new URLSearchParams({ page: String(page), limit: String(limit) });
   if (search) params.set("search", search);
-  return request<PaginatedResponse<Player>>(`/players?${params}`);
+  return request<PaginatedResponse<Player> & { rosterChecked?: string; rosterUnmatched?: number }>(`/players?${params}`);
 }
 
 export function fetchPlayer(id: string) {

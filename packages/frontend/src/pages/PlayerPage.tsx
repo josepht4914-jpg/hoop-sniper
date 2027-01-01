@@ -16,8 +16,8 @@ import {
   RawShot,
 } from "../api";
 import { ShotChart } from "../components/ShotChart";
-import { PlayerAvatar, nbaHeadshotUrl } from "../components/PlayerAvatar";
-import { teamColor } from "../lib/teamColors";
+import { PlayerAvatar, playerPhotos } from "../components/PlayerAvatar";
+import { teamBadgeText, teamColor } from "../lib/teamColors";
 import { DocumentHead } from "../components/DocumentHead";
 import { ShareButton } from "../components/ShareButton";
 
@@ -123,7 +123,7 @@ function PlayerProfile({ id }: { id: string }) {
   }
 
   const tColor = player.team ? teamColor(player.team.abbreviation) : "var(--accent)";
-  const headshotUrl = nbaHeadshotUrl(player.externalId);
+  const { headshotUrl } = playerPhotos(player);
   const playerName = `${player.firstName} ${player.lastName}`;
 
   // Programmatic SEO copy — built from on-page numbers so the search
@@ -138,7 +138,7 @@ function PlayerProfile({ id }: { id: string }) {
   const seasonApg = gp > 0 ? player.seasonTotals.totalAssists / gp : null;
   const teamLine = player.team
     ? `${player.team.name}${player.position ? ` ${player.position}` : ""}`
-    : "Free agent";
+    : "NBA player history";
   const statLine =
     seasonPpg != null && seasonRpg != null && seasonApg != null
       ? ` Season averages: ${seasonPpg.toFixed(1)} PPG, ${seasonRpg.toFixed(1)} RPG, ${seasonApg.toFixed(1)} APG over ${gp} games.`
@@ -269,7 +269,6 @@ function PlayerProfile({ id }: { id: string }) {
 
         <Hero
           player={player}
-          headshotUrl={headshotUrl}
           tColor={tColor}
           summary={windowSummary}
           windowSize={windowSize}
@@ -534,7 +533,6 @@ function PlayerProfile({ id }: { id: string }) {
 
 function Hero({
   player,
-  headshotUrl,
   tColor,
   summary,
   windowSize,
@@ -542,7 +540,6 @@ function Hero({
   recentLoading,
 }: {
   player: PlayerDetail;
-  headshotUrl: string | null;
   tColor: string;
   summary: PlayerWindowSummary | null;
   windowSize: number;
@@ -550,10 +547,9 @@ function Hero({
   recentLoading: boolean;
 }) {
   void recentLoading; // not used anymore — pagination loading lives in table
-  const teamLabel = player.team?.name ?? "Free Agent";
   const meta: string[] = [];
   if (player.position) meta.push(player.position);
-  if (player.jersey != null) meta.push(`#${player.jersey}`);
+  if (player.team && player.jersey != null) meta.push(`#${player.jersey}`);
   return (
     <div
       style={{
@@ -593,7 +589,7 @@ function Hero({
       >
         <PlayerAvatar
           name={`${player.firstName} ${player.lastName}`}
-          headshotUrl={headshotUrl}
+          {...playerPhotos(player)}
           tintColor={tColor}
           size={104}
           ringWidth={3}
@@ -622,11 +618,11 @@ function Hero({
               fontSize: "0.85rem",
             }}
           >
-            <TeamChip
-              tColor={tColor}
-              abbr={player.team?.abbreviation ?? "FA"}
-              name={teamLabel}
-            />
+            {player.team ? (
+              <TeamChip tColor={tColor} abbr={player.team.abbreviation} name={player.team.name} />
+            ) : (
+              <span>No current NBA team listed</span>
+            )}
             {meta.map((m) => (
               <span
                 key={m}
@@ -807,11 +803,12 @@ function TeamChip({ tColor, abbr, name }: { tColor: string; abbr: string; name: 
     >
       <span
         style={{
-          width: 22,
+          minWidth: 28,
+          paddingInline: 4,
           height: 22,
-          borderRadius: "50%",
+          borderRadius: 12,
           background: tColor,
-          color: "var(--bg-base)",
+          color: teamBadgeText(tColor),
           fontWeight: 800,
           fontSize: "0.62rem",
           display: "inline-flex",

@@ -3,6 +3,7 @@
 // Idempotent: uses unique (teamId, gameId) on EloHistory so re-runs skip already-processed games.
 
 import { PrismaClient } from "@prisma/client";
+import { activePlayers } from "../ingest/activeRoster";
 import { invalidateHomeCourtCache } from "./homeCourtResiduals";
 
 // Route caches must not survive a successfully committed replay.
@@ -384,7 +385,7 @@ export async function liveTeamMissing(
 ): Promise<{ total: number; breakdown: Array<{ name: string; status: string; impact: number }> }> {
   const windowStart = new Date(asOfDate.getTime() - REPORT_WINDOW_MS);
   const players = await prisma.player.findMany({
-    where: { teamId, impactValue: { gt: 0 } },
+    where: { teamId, ...activePlayers(teamId), impactValue: { gt: 0 } },
     select: {
       firstName: true,
       lastName: true,

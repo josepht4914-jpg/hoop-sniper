@@ -1,0 +1,120 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import prisma from "../src/db";
+import { buildServer } from "../src/server";
+import type { DatabaseAvailability } from "../src/services/observability/databaseAvailability";
+import { NBA_TEAM_IDS } from "../src/services/ingest/nbaStats";
+import { ingestNbaRosters } from "../src/services/ingest/nbaRosters";
+import { activePlayers, rosterSnapshot, restoreRoster } from "../src/services/ingest/activeRoster";
+import { nbaRoster, uniqueNames } from "../src/services/ingest/rosterFeeds";
+
+const now = Date.parse("2027-01-01T18:00:00Z");
+const codes = "ATL BOS CLE NOP CHI DAL DEN GSW HOU LAC LAL MIA MIL MIN BKN NYK ORL IND PHI PHX POR SAC SAS OKC UTA MEM WAS DET TOR CHA".split(" ");
+const teams = [...NBA_TEAM_IDS].map((id, i) => ({
+  id: "t" + i, externalId: "nba_" + id, name: "Team " + i, abbreviation: codes[i],
+}));
+const make = (i: number, n: number) => ({
+  id: "p" + n, externalId: "nba_player_" + n, firstName: "René", lastName: "P" + n,
+  position: "C", jersey: n % 100, teamId: teams[i].id,
+});
+const roster = teams.map((_, i) => Array.from({ length: 14 }, (_, j) => make(i, 1000 + i * 100 + j)));
+const feed = (i: number, players = roster[i]) => ({ resultSets: [{
+  name: "CommonTeamRoster", headers: ["TeamID", "SEASON", "PLAYER_ID", "PLAYER", "POSITION", "NUM"],
+  rowSet: players.map(p => [teams[i].externalId.slice(4), "2026", p.externalId.slice(11),
+    p.firstName + " " + p.lastName, p.position, p.jersey]),
+}] });
+
+afterEach(() => { jest.restoreAllMocks(); });
+
+test("partial or swapped rosters cannot remove players and normalized name collisions are ambiguous", () => {
+  expect(() => nbaRoster(feed(1), 1610612737, "2026-27")).toThrow();
+  expect(() => nbaRoster(feed(0, roster[0].slice(0, 5)), 1610612737, "2026-27")).toThrow();
+  expect(() => nbaRoster(feed(0), 1610612737, "2025-26")).toThrow();
+  expect(() => nbaRoster(feed(0, [...roster[0], roster[0][0]]), 1610612737, "2026-27")).toThrow();
+  expect(uniqueNames(["René", "Rene"], s => s).get("rene")).toBeNull();
+});
+
+test("verified rosters retain zero-minute players, cache searches, update deltas and survive failed feeds", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "roster-"));
+  const file = join(dir, "roster.json");
+  const clock = jest.spyOn(Date, "now").mockReturnValue(now);
+  const teamRead = jest.spyOn(prisma.team, "findMany").mockResolvedValue(teams as never);
+  const read = jest.spyOn(prisma.player, "findMany").mockResolvedValue([...roster.flat(), make(0, 9999)] as never);
+  const write = jest.spyOn(prisma.player, "upsert").mockImplementation(({ create }) =>
+    Promise.resolve({ id: "p" + create.externalId.slice(11), externalId: create.externalId }) as never);
+  const tx = jest.spyOn(prisma, "$transaction").mockImplementation((async (writes: Promise<unknown>[]) =>
+    Promise.all(writes)) as never);
+  const count = jest.spyOn(prisma.player, "count").mockResolvedValue(0);
+  const available = jest.fn(async () => false);
+  const app = buildServer({ allowRead: available } as unknown as DatabaseAvailability);
+  const active = roster.map(ps => ps.slice());
+  let fail = false;
+  const request: typeof fetch = async url => {
+    const path = new URL(String(url));
+    if (path.hostname === "stats.nba.com") {
+      const i = teams.findIndex(t => t.externalId === "nba_" + path.searchParams.get("TeamID"));
+      if (i === 1 || fail) throw new Error("NBA temporarily unavailable");
+      return Response.json(feed(i, active[i]));
+    }
+    if (fail) throw new Error("ESPN temporarily unavailable");
+    const info = (i: number) => ({ id: String(i + 1), abbreviation: i === 3 ? "NO" : codes[i] });
+    if (path.pathname.endsWith("/teams"))
+      return Response.json({ sports: [{ leagues: [{ teams: teams.map((_, i) => ({ team: info(i) })) }] }] });
+    const i = Number(path.pathname.split("/").at(-2)) - 1;
+    return Response.json({ team: info(i), athletes: active[i].map(p => ({
+      id: "7" + p.id.slice(1), displayName: "Rene " + p.lastName,
+    })) });
+  };
+  const sync = () => ingestNbaRosters({ season: "2026-27", file, fetchImpl: request });
+  try {
+    const first = await sync();
+    expect(first.activePlayerIds).toHaveLength(420);
+    expect(write).not.toHaveBeenCalled();
+    expect(tx).not.toHaveBeenCalled();
+    expect(activePlayers("t0").id?.in).toContain("p1000");
+    expect(activePlayers("t0").id?.in).not.toContain("p9999");
+    const search = (word: string) => app.inject("/api/players?search=" + word);
+    expect((await search("9999")).json().pagination.total).toBe(0);
+    expect((await search("rene%20P1301")).json().data[0]).toMatchObject({
+      id: "p1301", espnId: "71301", team: { abbreviation: "NOP" },
+    });
+    for (let i = 0; i < 25; i++) {
+      const response = (await app.inject("/api/players?limit=102&page=5")).json();
+      expect(response.data).toHaveLength(12);
+      expect(response.pagination).toMatchObject({ total: 420, totalPages: 5 });
+    }
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(teamRead).toHaveBeenCalledTimes(1);
+    expect(count).not.toHaveBeenCalled();
+    expect(available).not.toHaveBeenCalled();
+    const traded = active[0].pop()!;
+    // NBA Stats is unavailable for team 1. Carry the verified ESPN id
+    // across the trade and leave a brand new, unlinked player unresolved.
+    active[1].push(traded, make(1, 9998));
+    active[3].shift();
+    clock.mockReturnValue(now + 1000);
+    const next = await sync();
+    expect(new Set(next.changedCodes)).toEqual(new Set(["ATL", "BOS", "NOP"]));
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(write.mock.calls[0][0].update.teamId).toBe("t1");
+    expect(next.unmatchedByTeam).toEqual({ BOS: 1 });
+    expect((await search("P9998")).json()).toMatchObject({ rosterUnmatched: 1, data: [] });
+    expect(tx).toHaveBeenCalledTimes(1);
+    expect((await search("P1300")).json().data).toEqual([]);
+    expect(activePlayers("t1").id?.in).toContain(traded.id);
+    const verified = rosterSnapshot();
+    fail = true;
+    await expect(sync()).rejects.toThrow("Missing team roster");
+    expect(rosterSnapshot()).toBe(verified);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(await restoreRoster(file)).toEqual(verified);
+    clock.mockReturnValue(now + 37 * 3600_000);
+    expect(rosterSnapshot()).toBeUndefined();
+    expect((await search("9999")).statusCode).toBe(503);
+    expect(read).toHaveBeenCalledTimes(2);
+  } finally {
+    await app.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

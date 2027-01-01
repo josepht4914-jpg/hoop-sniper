@@ -1,3 +1,4 @@
+import { identifiedBook } from "../analytics/marketPair";
 // A pregame fallback for a sleeping database. Only public ESPN aggregates,
 // completed box scores and reported availability are inputs. There are no
 // synthetic betting lines, prices, probabilities, or database reads here.
@@ -74,7 +75,7 @@ function parseSpread(data: Row, home: string, away: string) {
     if ((h != null && text(h) !== home) || (a != null && text(a) !== away)) continue;
     const book = text(row(pick.provider).name), sides = row(pick.pointSpread);
     const homeLine = line(sides.home), awayLine = line(sides.away);
-    if (book && Number.isFinite(homeLine) && homeLine === -awayLine) {
+    if (identifiedBook(book.toLowerCase()) && Number.isFinite(homeLine) && homeLine === -awayLine) {
       return { book, homeLine, observed };
     }
   }
@@ -90,7 +91,7 @@ function gamePrices(data: Row, home: string, away: string) {
     const odds = price(h.moneyLine) && price(a.moneyLine) ? {home:h.moneyLine,away:a.moneyLine} : undefined;
     const t = market.overUnder;
     const total = typeof t === "number" && t > 100 && t < 400 && Number.isInteger(2*t) ? t : undefined;
-    if (book && (odds || total)) return {book,odds,total,observed:new Date().toISOString()};
+    if (identifiedBook(book.toLowerCase()) && (odds || total)) return {book,odds,total,observed:new Date().toISOString()};
   }
 }
 

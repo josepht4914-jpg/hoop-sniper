@@ -4,6 +4,7 @@
 
 import { Prisma, PrismaClient } from "@prisma/client";
 import { PLAYER_PROJECTION_VERSION } from "./projectionVersion";
+import { forecastRoster, forecastTeam } from "./forecastRoster";
 import { forecastMatchesTip, identifiedBook, verifiedPropQuote } from "./marketPair";
 import { priorFinals } from "./scoreEligibility";
 import { isFreeThrow, pointsForShot } from "./shotAggregation";
@@ -307,7 +308,7 @@ export async function analyzeMatchup(
   const rawInjuries = await prisma.injuryReport.findMany({
     where: {
       reportedAt: { gte: since, lte: injuryAsOf, lt: game.date },
-      player: { teamId: { in: [game.homeTeamId, game.awayTeamId] } },
+      player: forecastRoster(game),
     },
     orderBy: [{ reportedAt: "desc" }, { createdAt: "desc" }, { id: "desc" }],
     include: { player: { select: { id: true, firstName: true, lastName: true, teamId: true, position: true } } },
@@ -6026,6 +6027,7 @@ export async function buildTeamContext(
   isPlayoffTargetGame: boolean = false,
 ): Promise<TeamContext> {
   const team = await prisma.team.findUnique({ where: { id: teamId }, select: { name: true } });
+  const eligible = forecastTeam(teamId, asOf);
   const [eloRow, recentGames, roster, advancedRows, playerStatsRows, careerGameLogs] = await Promise.all([
     asOf.getTime() <= Date.now()
       ? prisma.eloHistory.findFirst({
@@ -6050,7 +6052,7 @@ export async function buildTeamContext(
       },
     }),
     prisma.player.findMany({
-      where: { teamId },
+      where: eligible,
       select: { id: true, externalId: true, firstName: true, lastName: true, impactValue: true, position: true },
     }),
     prisma.teamAdvancedStats.findMany({
@@ -6071,7 +6073,7 @@ export async function buildTeamContext(
       },
     }),
     prisma.playerStats.findMany({
-      where: { player: { teamId }, ...seasonSnapshotFilter(asOf) },
+      where: { player: eligible, ...seasonSnapshotFilter(asOf) },
       select: {
         playerId: true,
         scope: true,
@@ -6097,7 +6099,7 @@ export async function buildTeamContext(
     // of what both windows need.
     prisma.playerGameLog.findMany({
       where: {
-        player: { teamId },
+        player: eligible,
         game: completedGameWindow(asOf, 540),
       },
       orderBy: { game: { date: "desc" } },

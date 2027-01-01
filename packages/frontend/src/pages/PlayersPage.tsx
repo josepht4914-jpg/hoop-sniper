@@ -1,11 +1,11 @@
 import { useViewState } from "../components/NavigationHistory";
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId } from "react";
 import { useBoardFeed } from "../hooks/useBoardFeed";
 import { NbaDirectory } from "../components/NbaDirectory";
 import { ModelNotice } from "../components/NbaShared";
 import { Link } from "react-router-dom";
 import { fetchPlayers, Player } from "../api";
-import { nbaHeadshotUrl } from "../components/PlayerAvatar";
+import { PlayerPhoto, playerPhotos } from "../components/PlayerAvatar";
 import { teamColor } from "../lib/teamColors";
 import { DocumentHead } from "../components/DocumentHead";
 
@@ -35,7 +35,7 @@ export function PlayersPage() {
     <div>
       <DocumentHead
         title="NBA Players"
-        description="Browse every active NBA player. Tap a card for shooting splits, recent game logs, shot charts, and projected props."
+        description="Browse current NBA rosters. Tap a card for shooting splits, recent game logs, shot charts, and projected props."
       />
       {/* Hero strip — matches the visual rhythm of the player page so
           the two views feel like the same product. */}
@@ -66,6 +66,14 @@ export function PlayersPage() {
         <SearchInput value={search} onChange={setSearch} />
       </div>
 
+      {feed.value?.rosterChecked && Number.isFinite(Date.parse(feed.value.rosterChecked)) && (
+        <p className="nba-source">
+          Rosters checked {new Date(feed.value.rosterChecked).toLocaleString("en-US", {
+            month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "America/New_York",
+          })} ET
+          {!!feed.value.rosterUnmatched && " · Some player profiles are awaiting verification."}
+        </p>
+      )}
       {backup ? (
         <>
           <ModelNotice label="Hoop Sniper player profiles are" retry={feed.status === "unavailable" ? feed.retry : undefined} />
@@ -205,7 +213,7 @@ function PlayerGrid({ players }: { players: Player[] }) {
 
 function PlayerPhotoCard({ player }: { player: Player }) {
   const tColor = player.team ? teamColor(player.team.abbreviation) : "var(--text-muted)";
-  const headshotUrl = nbaHeadshotUrl(player.externalId);
+  const name = `${player.firstName} ${player.lastName}`;
   return (
     <Link
       to={`/players/${player.id}`}
@@ -282,11 +290,14 @@ function PlayerPhotoCard({ player }: { player: Player }) {
             {player.jersey}
           </span>
         )}
-        <PhotoOrSilhouette
-          name={`${player.firstName} ${player.lastName}`}
-          headshotUrl={headshotUrl}
-          tColor={tColor}
-        />
+        <PlayerPhoto
+          name={name}
+          {...playerPhotos(player)}
+          style={{ position: "absolute", inset: 0, width: "100%", height: "100%",
+            objectFit: "cover", objectPosition: "center 18%", zIndex: 2 }}
+        >
+          <CardSilhouette name={name} />
+        </PlayerPhoto>
       </div>
 
       {/* Info strip — name + team/position chips. */}
@@ -327,7 +338,7 @@ function PlayerPhotoCard({ player }: { player: Player }) {
           {player.team && (
             <span
               style={{
-                color: tColor,
+                color: "var(--text-primary)",
                 fontWeight: 700,
                 letterSpacing: "0.04em",
               }}
@@ -343,37 +354,7 @@ function PlayerPhotoCard({ player }: { player: Player }) {
   );
 }
 
-// Photo region — uses the actual NBA CDN headshot when available,
-// otherwise a tinted silhouette.
-function PhotoOrSilhouette({
-  name,
-  headshotUrl,
-}: {
-  name: string;
-  headshotUrl: string | null;
-  tColor?: string;
-}) {
-  const [failed, setFailed] = useState(false);
-  if (headshotUrl && !failed) {
-    return (
-      <img
-        src={headshotUrl}
-        alt={name}
-        loading="lazy"
-        referrerPolicy="no-referrer"
-        onError={() => setFailed(true)}
-        style={{
-          position: "absolute",
-          inset: 0,
-          width: "100%",
-          height: "100%",
-          objectFit: "cover",
-          objectPosition: "center 18%",
-          zIndex: 2,
-        }}
-      />
-    );
-  }
+function CardSilhouette({ name }: { name: string }) {
   return (
     <div
       role="img"

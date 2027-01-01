@@ -70,3 +70,26 @@ export function summary(games: GameRecord[], market: Market) {
     rate: decided ? (100 * wins / decided).toFixed(1) + "%" : "—",
   };
 }
+
+// Wilson score interval for the same wins and losses as the hit rate.
+export function hitRateInterval({ wins, decided }: Pick<ReturnType<typeof summary>, "wins" | "decided">) {
+  if (!decided) return;
+  const z = 1.96, denominator = decided + z * z;
+  const center = (wins + z * z / 2) / denominator;
+  const radius = z * Math.sqrt(wins * (1 - wins / decided) + z * z / 4) / denominator;
+  return { low: wins === 0 ? 0 : center - radius, high: wins === decided ? 1 : center + radius };
+}
+
+// Compare both estimates on identical finals. An exact book margin
+// (push) and equal forecasts (pass) are still valid error observations.
+export function spreadErrors(games: GameRecord[]) {
+  let count = 0, elo = 0, book = 0;
+  for (const { experimental, final, void: cancelled } of games) {
+    if (cancelled || !final || !experimental) continue;
+    const margin = final.home - final.away;
+    elo += Math.abs(margin - experimental.margin);
+    book += Math.abs(margin + experimental.homeLine);
+    count++;
+  }
+  return count ? { count, elo: elo / count, book: book / count } : undefined;
+}

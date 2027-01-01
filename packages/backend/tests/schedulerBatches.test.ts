@@ -1,3 +1,4 @@
+import { ingestNbaRosters } from "../src/services/ingest/nbaRosters";
 import fs from "node:fs";
 import files from "node:fs/promises";
 import { PLAYER_PROJECTION_VERSION } from "../src/services/analytics/projectionVersion";
@@ -535,4 +536,35 @@ test("a malformed finals response leaves the pass eligible until a valid empty r
   expect(f.schedule).toHaveBeenCalledTimes(2);
   expect(saved().games[0].scorePass).toBe(2);
   expect(f.gameFind).not.toHaveBeenCalled();
+});
+
+test("first roster warmup runs alone, updates changed future teams and leaves tipped games untouched", async () => {
+  const rows = [game("future", "BOS", "NYK"), game("past", "BOS", "NYK", start - minute)];
+  rows[0].matchupAnalyses = [{ generatedAt: new Date(start - minute) }];
+  resumeCheckpoint(rows, PLAYER_PROJECTION_VERSION);
+  const f = fixture(rows);
+  jest.mocked(ingestNbaRosters).mockResolvedValueOnce({
+    season: "2026-27", changedCodes: ["BOS"], playersUpserted: 1, activePlayerIds: [],
+    teamsProcessed: 30, teamsFailed: 0, unmatchedByTeam: {},
+  });
+  const job = startScheduler(f.db, undefined, undefined, { rosterFile: "/tmp/roster-fixture.json" });
+  await jest.advanceTimersByTimeAsync(30 * minute);
+  job.cancel();
+  expect(ingestNbaRosters).toHaveBeenCalledTimes(1);
+  expect(f.schedule).not.toHaveBeenCalled();
+  expect(ingestPlayerGameLogs).not.toHaveBeenCalled();
+  expect(f.analyze.mock.calls.map(c => c[1])).toEqual(["future"]);
+});
+
+test("failed initial roster sync has a fixed retry budget without repeating history", async () => {
+  resumeCheckpoint([], PLAYER_PROJECTION_VERSION);
+  const f = fixture([]);
+  jest.mocked(ingestNbaRosters).mockRejectedValue(new Error("incomplete"));
+  const job = startScheduler(f.db, undefined, undefined, { rosterFile: "/tmp/roster-fixture.json" });
+  await jest.advanceTimersByTimeAsync(60 * minute);
+  job.cancel();
+  expect(ingestNbaRosters).toHaveBeenCalledTimes(3);
+  expect(f.schedule).not.toHaveBeenCalled();
+  expect(f.query).not.toHaveBeenCalled();
+  expect(f.analyze).not.toHaveBeenCalled();
 });
