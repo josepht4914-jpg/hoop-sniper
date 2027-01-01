@@ -370,6 +370,7 @@ export interface Player {
   externalId?: string | null;
   // Supplied only when the roster service verified the player's ESPN identity.
   espnId?: string | null;
+  directoryOnly?: boolean;
   _count?: { shots: number };
 }
 
@@ -397,9 +398,10 @@ interface PaginatedResponse<T> {
   pagination: { page: number; limit: number; total: number; totalPages: number };
 }
 
-export function fetchPlayers(page = 1, search?: string, limit = 25) {
+export function fetchPlayers(page = 1, search?: string, limit = 25, directory = false) {
   const params = new URLSearchParams({ page: String(page), limit: String(limit) });
   if (search) params.set("search", search);
+  if (directory) params.set("directory", "1");
   return request<PaginatedResponse<Player> & { rosterChecked?: string; rosterUnmatched?: number }>(`/players?${params}`);
 }
 

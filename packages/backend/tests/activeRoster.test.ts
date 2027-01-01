@@ -7,7 +7,7 @@ import type { DatabaseAvailability } from "../src/services/observability/databas
 import { NBA_TEAM_IDS } from "../src/services/ingest/nbaStats";
 import { ingestNbaRosters } from "../src/services/ingest/nbaRosters";
 import { activePlayers, rosterSnapshot, restoreRoster } from "../src/services/ingest/activeRoster";
-import { nbaRoster, uniqueNames } from "../src/services/ingest/rosterFeeds";
+import { nbaRoster, uniqueNames, teamTable } from "../src/services/ingest/rosterFeeds";
 
 const now = Date.parse("2027-01-01T18:00:00Z");
 const codes = "ATL BOS CLE NOP CHI DAL DEN GSW HOU LAC LAL MIA MIL MIN BKN NYK ORL IND PHI PHX POR SAC SAS OKC UTA MEM WAS DET TOR CHA".split(" ");
@@ -26,6 +26,25 @@ const feed = (i: number, players = roster[i]) => ({ resultSets: [{
 }] });
 
 afterEach(() => { jest.restoreAllMocks(); });
+
+function table(rows: typeof roster[number]) {
+  return '<table><thead><tr><th>Player</th><th>#</th><th>Pos</th><th>Height</th></tr></thead><tbody>' +
+    rows.map(p => '<tr><td><a href="/player/' + p.externalId.slice(11) + '/player-name">' +
+      p.firstName + ' ' + p.lastName + '</a></td><td>' + p.jersey +
+      '</td><td>C</td><td>6-9</td><td>235 lbs</td><td>JAN 1</td></tr>').join('') + '</tbody></table>';
+}
+
+test("official player links recover traded IDs, rejecting wrong clubs, duplicate IDs and changed layouts", () => {
+  const rows = [...roster[0], roster[1][0]];
+  const names = rows.map(p => ({ displayName: "Rene " + p.lastName }));
+  expect(teamTable(table(rows), names)?.at(-1)).toMatchObject({ externalId: "nba_player_1100", jersey: 0 });
+  expect(teamTable(table(roster[2]), names)).toBeNull();
+  expect(teamTable(table(rows).replace("/1100/", "/1000/"), names)).toBeNull();
+  expect(teamTable(table(rows).replace("Pos", "Age"), names)).toBeNull();
+  expect(teamTable(table(rows).replace("/1100/", "/invalid/"), names)).toBeNull();
+  expect(teamTable(table(rows.slice(0, 11)), names)).toBeNull();
+  expect(teamTable(table(rows.slice(0, 13)), names)).toBeNull();
+});
 
 test("partial or swapped rosters cannot remove players and normalized name collisions are ambiguous", () => {
   expect(() => nbaRoster(feed(1), 1610612737, "2026-27")).toThrow();
@@ -50,8 +69,13 @@ test("verified rosters retain zero-minute players, cache searches, update deltas
   const app = buildServer({ allowRead: available } as unknown as DatabaseAvailability);
   const active = roster.map(ps => ps.slice());
   let fail = false;
+  let withTable = false;
   const request: typeof fetch = async url => {
     const path = new URL(String(url));
+    if (path.hostname === "www.nba.com") {
+      if (withTable && !fail && path.pathname === "/team/1610612738/celtics") return new Response(table(active[1]));
+      throw new Error("Team page unavailable");
+    }
     if (path.hostname === "stats.nba.com") {
       const i = teams.findIndex(t => t.externalId === "nba_" + path.searchParams.get("TeamID"));
       if (i === 1 || fail) throw new Error("NBA temporarily unavailable");
@@ -103,16 +127,35 @@ test("verified rosters retain zero-minute players, cache searches, update deltas
     expect(tx).toHaveBeenCalledTimes(1);
     expect((await search("P1300")).json().data).toEqual([]);
     expect(activePlayers("t1").id?.in).toContain(traded.id);
+    const directory = (word: string) => app.inject("/api/players?directory=1&search=" + word);
+    expect((await directory("P9998")).json()).toMatchObject({
+      data: [{ id: "espn_79998", espnId: "79998", directoryOnly: true }], pagination: { total: 1 },
+    });
+    expect((await directory("")).json().pagination.total).toBe(420);
+    expect(activePlayers("t1").id?.in).not.toContain("espn_79998");
+    expect(read).toHaveBeenCalledTimes(2);
+    // A separate team page can now resolve both a first-seen transfer
+    // with no cached ESPN id and the new player. No duplicate card remains.
+    active[1].push(make(0, 9999));
+    withTable = true;
+    await sync();
+    expect((await directory("P9998")).json()).toMatchObject({
+      rosterUnmatched: 0, data: [{ id: "p9998", externalId: "nba_player_9998" }], pagination: { total: 1 },
+    });
+    expect(activePlayers("t1").id?.in).toContain("p9999");
+    expect(activePlayers("t0").id?.in).not.toContain("p9999");
+    expect(rosterSnapshot()?.directory).toEqual([]);
     const verified = rosterSnapshot();
+    const writeCount = write.mock.calls.length;
     fail = true;
     await expect(sync()).rejects.toThrow("Missing team roster");
     expect(rosterSnapshot()).toBe(verified);
-    expect(write).toHaveBeenCalledTimes(1);
+    expect(write).toHaveBeenCalledTimes(writeCount);
     expect(await restoreRoster(file)).toEqual(verified);
     clock.mockReturnValue(now + 37 * 3600_000);
     expect(rosterSnapshot()).toBeUndefined();
     expect((await search("9999")).statusCode).toBe(503);
-    expect(read).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenCalledTimes(3);
   } finally {
     await app.close();
     await rm(dir, { recursive: true, force: true });

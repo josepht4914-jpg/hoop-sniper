@@ -11,10 +11,10 @@ export async function playerRoutes(app: FastifyInstance): Promise<void> {
   // The same validated league snapshot powers team membership, search
   // and pagination. No count query, shot aggregation or SQL per visit.
   app.get("/", async (request, reply) => {
-    const { page, limit, search } = request.query as Record<string, string>;
+    const { page, limit, search, directory } = request.query as Record<string, string>;
     const index = Math.max(1, Number.parseInt(page, 10) || 1);
     const take = Math.min(1000, Math.max(1, Number.parseInt(limit, 10) || 25));
-    const result = rosterPage(index, take, typeof search === "string" ? search : "");
+    const result = rosterPage(index, take, typeof search === "string" ? search : "", directory === "1");
     return result ?? reply.status(503).header("Cache-Control", "no-store").header("Retry-After", "30")
       .send({ error: "Preparing current NBA rosters" });
   });

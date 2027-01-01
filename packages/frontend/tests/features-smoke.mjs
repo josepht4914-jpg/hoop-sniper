@@ -121,7 +121,7 @@ async function checkFeatures(width, height, touch) {
     const path = url.pathname.replace(/^\/api\//, "");
     if (url.pathname.includes("/headshots/")) {
       photos.push(url.href);
-      if ([espn(201), nba(102), nba(103)].includes(url.href)) {
+      if ([espn(201), espn(206), nba(102), nba(103)].includes(url.href)) {
         return route.fulfill({contentType:"image/svg+xml", body:'<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><rect width="2" height="2"/></svg>'});
       }
       return route.fulfill({status:404, body:""});
@@ -168,7 +168,10 @@ async function checkFeatures(width, height, touch) {
     }
     if (path === "players") {
       const search = url.searchParams.get("search") ?? "";
-      const found = players.filter(p => p.lastName.includes(search));
+      const directory = url.searchParams.get("directory") === "1";
+      const source = directory ? [...players, { id:"espn_206", firstName:"New", lastName:"Arrival",
+        team:awayTeam, espnId:"206", directoryOnly:true }] : players;
+      const found = source.filter(p => p.lastName.includes(search));
       return json({data:found, pagination:{page:1,limit:102,total:found.length,totalPages:1}});
     }
     if (path === "players/sam") return data({...players[1], seasonTotals: {
@@ -368,6 +371,10 @@ async function checkFeatures(width, height, touch) {
     await image.scrollIntoViewIfNeeded();
     await image.evaluate(el => el.decode());
   };
+  const arrival = page.locator('a[href="/nba/players/206"]');
+  await checkPhoto(arrival, espn(206));
+  await arrival.getByText("ESPN profile").waitFor();
+  assert.equal(await card("espn_206").count(), 0);
   await checkPhoto(card("alex"), espn(201));
   await checkPhoto(card("sam"), nba(102));
   await checkPhoto(card("other"), nba(103));
@@ -376,7 +383,7 @@ async function checkFeatures(width, height, touch) {
     await card(id).getByRole("img", {name:/no photo available/}).waitFor();
     assert.equal(await card(id).locator("img").count(), 0);
   }
-  assert.deepEqual([...photos].sort(), [espn(201),espn(202),nba(102),nba(103),espn(204),nba(104)].sort());
+  assert.deepEqual([...photos].sort(), [espn(201),espn(202),nba(102),nba(103),espn(204),nba(104),espn(206)].sort());
   assert.equal(calls.slice(beforeRoster).filter(c => c.startsWith("/api/players")).length, 1);
   const contrast = async () => {
     const code = card("other").getByText("NOP", {exact:true});

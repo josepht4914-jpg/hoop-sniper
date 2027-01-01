@@ -1,3 +1,4 @@
+import * as activeRoster from "../src/services/ingest/activeRoster";
 import { ingestNbaRosters } from "../src/services/ingest/nbaRosters";
 import fs from "node:fs";
 import files from "node:fs/promises";
@@ -567,4 +568,16 @@ test("failed initial roster sync has a fixed retry budget without repeating hist
   expect(f.schedule).not.toHaveBeenCalled();
   expect(f.query).not.toHaveBeenCalled();
   expect(f.analyze).not.toHaveBeenCalled();
+});
+
+test("a warm directory with verified and pending profiles skips startup roster work", async () => {
+  resumeCheckpoint([], PLAYER_PROJECTION_VERSION);
+  const f = fixture([]);
+  jest.spyOn(activeRoster, "rosterSnapshot").mockReturnValue({ players: [], checked: start, directory: [] });
+  const job = startScheduler(f.db, undefined, undefined, { rosterFile: "/tmp/roster-fixture.json" });
+  await jest.advanceTimersByTimeAsync(30 * minute);
+  job.cancel();
+  expect(ingestNbaRosters).not.toHaveBeenCalled();
+  expect(f.query).not.toHaveBeenCalled();
+  expect(f.schedule).not.toHaveBeenCalled();
 });
