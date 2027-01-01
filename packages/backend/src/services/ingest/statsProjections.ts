@@ -26,6 +26,7 @@
 //      threes, with projectedMinutes captured alongside
 
 import type { PrismaClient } from "@prisma/client";
+import { rosterSnapshot } from "./activeRoster";
 
 const SOURCE_LABEL = "fantasypros.com";
 const FANTASYPROS_DAILY_URL =
@@ -153,9 +154,8 @@ export async function ingestStatsProjections(
     return result;
   }
 
-  // 3. Build a roster lookup ONCE up front. Pull every player in the
-  //    league — the daily page may include any roster player.
-  const players = await prisma.player.findMany({
+  // Resolve the daily feed against the most recent complete NBA roster.
+  const players = rosterSnapshot()?.players ?? await prisma.player.findMany({
     select: { id: true, firstName: true, lastName: true, teamId: true },
   });
   const playerByTeam = new Map<string, (typeof players)[number] | null>();

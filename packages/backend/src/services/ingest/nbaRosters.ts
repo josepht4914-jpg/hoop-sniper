@@ -1,23 +1,11 @@
 import prisma from "../../db";
+import { publishRoster, rosterSnapshot, type ActivePlayer } from "./activeRoster";
+import { espnTeams, espnRoster, nbaRoster, nameKey, uniqueNames } from "./rosterFeeds";
 import { NBA_TEAM_IDS } from "./nbaStats";
-
-// Pulls current active rosters for each of the 30 NBA franchises from NBA
-// Stats. Requires a browser-like header set — stats.nba.com rejects bare
-// requests. Results are idempotent (upsert by player externalId).
-
-interface ResultSet {
-  name: string;
-  headers: string[];
-  rowSet: (string | number | null)[][];
-}
-
-interface RosterResponse {
-  resultSets: ResultSet[];
-}
 
 const STATS_BASE = "https://stats.nba.com/stats/commonteamroster";
 
-function currentSeason(now: Date = new Date()): string {
+function currentSeason(now: Date = new Date(Date.now())): string {
   // NBA season straddles calendar years. If we're past July, the new season
   // labelled "YYYY-YY" has started signing/camp, so prefer it.
   const year = now.getFullYear();
@@ -27,20 +15,14 @@ function currentSeason(now: Date = new Date()): string {
   return `${start}-${endSuffix}`;
 }
 
-function splitName(full: string): { first: string; last: string } {
-  const trimmed = full.trim();
-  const idx = trimmed.indexOf(" ");
-  if (idx < 0) return { first: trimmed, last: "" };
-  return { first: trimmed.slice(0, idx), last: trimmed.slice(idx + 1) };
-}
-
 async function fetchTeamRoster(
   teamId: number,
   season: string,
   fetchImpl: typeof fetch,
-): Promise<RosterResponse | null> {
+) {
   const url = `${STATS_BASE}?LeagueID=00&Season=${season}&TeamID=${teamId}`;
   const res = await fetchImpl(url, {
+    signal: AbortSignal.timeout(6000),
     headers: {
       Accept: "application/json, text/plain, */*",
       "Accept-Language": "en-US,en;q=0.9",
@@ -53,7 +35,7 @@ async function fetchTeamRoster(
     },
   });
   if (!res.ok) return null;
-  return (await res.json()) as RosterResponse;
+  return nbaRoster(await res.json(), teamId, season);
 }
 
 export interface RosterIngestResult {
@@ -62,112 +44,125 @@ export interface RosterIngestResult {
   teamsFailed: number;
   playersUpserted: number;
   activePlayerIds: string[];
+  changedCodes: string[];
+  unmatchedByTeam: Record<string, number>;
 }
 
-// Epoch ms of the last roster sync that completed with a healthy team
-// count. The game-log ingest's trade-propagation pass consults this:
-// the roster feed is the AUTHORITATIVE source for player.teamId, so
-// game-log evidence only gets to move a player when it's fresher than
-// the last roster sync (covers the trade-deadline case where a player
-// suits up for the new team before the next 12h roster tick). Resets
-// to 0 on worker reboot — the recency gate on the game-log side keeps
-// that window safe.
+// Used by game-log recovery only when there is no recent snapshot.
 export let lastRosterSyncCompletedAt = 0;
 
+type Identity = { firstName: string; lastName: string };
+const fullName = (p: Identity) => p.firstName + " " + p.lastName;
+
 export async function ingestNbaRosters(
-  opts: { season?: string; fetchImpl?: typeof fetch } = {},
+  opts: { season?: string; fetchImpl?: typeof fetch; espnFetch?: typeof fetch; file?: string } = {},
 ): Promise<RosterIngestResult> {
-  const fetchImpl = opts.fetchImpl ?? fetch;
   const season = opts.season ?? currentSeason();
-
-  // Map NBA team numeric id → our Team.id
+  if (season !== currentSeason()) throw new Error("Historical rosters cannot replace current membership");
+  const request = opts.fetchImpl ?? fetch;
+  const secondary = opts.espnFetch ?? request;
   const teams = await prisma.team.findMany({
-    where: { externalId: { startsWith: "nba_" } },
-    select: { id: true, externalId: true },
+    where: { externalId: { in: [...NBA_TEAM_IDS].map(id => "nba_" + id) } },
+    select: { id: true, name: true, abbreviation: true, externalId: true },
   });
-  const teamByNbaId = new Map<number, string>();
-  for (const t of teams) {
-    const nbaId = Number(t.externalId.replace(/^nba_/, ""));
-    if (Number.isFinite(nbaId)) teamByNbaId.set(nbaId, t.id);
+  if (teams.length !== NBA_TEAM_IDS.size) throw new Error("Incomplete NBA team directory");
+
+  // Independent provider budgets. No open SQL transaction while fetching.
+  const codes = await espnTeams(secondary).catch(() => new Map<string, string>());
+  async function load(t: typeof teams[number]) {
+    const teamId = Number(t.externalId.slice(4));
+    const espn = codes.get(t.abbreviation);
+    const [official, backup] = await Promise.all([
+      fetchTeamRoster(teamId, season, request).catch(() => null),
+      espn ? espnRoster(espn, t.abbreviation, secondary).catch(() => []) : [],
+    ]);
+    return { t, official, backup };
   }
+  const feeds: Awaited<ReturnType<typeof load>>[] = [];
+  for (let i = 0; i < teams.length; i += 3)
+    feeds.push(...await Promise.all(teams.slice(i, i + 3).map(load)));
+  if (feeds.some(f => !f.official && (f.backup.length < 12 || f.backup.length > 24)))
+    throw new Error("Missing team roster, keeping last complete snapshot");
 
-  let teamsProcessed = 0;
-  let teamsFailed = 0;
-  let playersUpserted = 0;
-  const activePlayerExternalIds: string[] = [];
-
-  for (const nbaTeamId of NBA_TEAM_IDS) {
-    const dbTeamId = teamByNbaId.get(nbaTeamId);
-    if (!dbTeamId) continue; // team not yet ingested via nba-schedule
-    let payload: RosterResponse | null;
-    try {
-      payload = await fetchTeamRoster(nbaTeamId, season, fetchImpl);
-    } catch {
-      payload = null;
+  const known = await prisma.player.findMany({
+    where: { externalId: { startsWith: "nba_player_" } },
+    select: { id: true, teamId: true, firstName: true, lastName: true, externalId: true, jersey: true, position: true },
+  });
+  const byId = new Map(known.map(p => [p.externalId, p]));
+  const names = uniqueNames(known, fullName);
+  const previous = rosterSnapshot();
+  const old = new Map(previous?.players.map(p => [p.externalId, p]));
+  const priorEspn = new Map(previous?.players.filter(p => p.espnId).map(p => [p.espnId, p]));
+  const unmatchedByTeam: Record<string, number> = {};
+  const proposed: Omit<ActivePlayer, "id">[] = [];
+  for (const { t, official, backup } of feeds) {
+    const photos = uniqueNames(backup, p => p.displayName);
+    // ESPN ids live in a different namespace. An ESPN-only team can
+    // confirm a known identity but can never create a guessed NBA id.
+    const players = official ?? backup.flatMap(p => {
+      // A previously verified crosswalk survives a trade. Never move
+      // a player to a new club based only on a matching name.
+      const prior = priorEspn.get(p.id);
+      const key = nameKey(p.displayName);
+      if (prior && nameKey(fullName(prior)) !== key) throw new Error("Conflicting ESPN identity");
+      const match = prior ? byId.get(prior.externalId) : names.get(key);
+      if (!match || (!prior && match.teamId !== t.id)) return [];
+      const { externalId, firstName, lastName, jersey, position } = match;
+      return [{ externalId, firstName, lastName, jersey, position }];
+    });
+    if (!official && players.length < backup.length) {
+      unmatchedByTeam[t.abbreviation] = backup.length - players.length;
+      // Preserve a complete prior team if the backup cannot distinguish
+      // one of its members. A missing name alone is never a guessed ID.
+      if (previous?.players.some(p => p.teamId === t.id &&
+          !players.some(row => row.externalId === p.externalId) &&
+          backup.some(row => nameKey(row.displayName) === nameKey(fullName(p)))))
+        throw new Error("Ambiguous existing roster identity");
     }
-    if (!payload) {
-      teamsFailed++;
-      continue;
+    if (players.length < 12 || players.length > 24) throw new Error("Insufficient verified roster coverage");
+    const sameTeam = uniqueNames(players, fullName);
+    for (const p of players) {
+      const key = nameKey(fullName(p));
+      const prior = old.get(p.externalId);
+      const espnId = sameTeam.get(key) ? photos.get(key)?.id : undefined;
+      proposed.push({ ...p, teamId: t.id, team: { name: t.name, abbreviation: t.abbreviation },
+        espnId: espnId ?? (!backup.length && prior?.teamId === t.id ? prior.espnId : undefined) });
     }
-    const rs = payload.resultSets.find((r) => r.name === "CommonTeamRoster");
-    if (!rs) {
-      teamsFailed++;
-      continue;
-    }
-    const cols = Object.fromEntries(rs.headers.map((h, i) => [h, i] as const));
-    for (const row of rs.rowSet) {
-      const playerId = row[cols.PLAYER_ID!] as number;
-      const fullName = String(row[cols.PLAYER!] ?? "");
-      const position = row[cols.POSITION!] ? String(row[cols.POSITION!]) : null;
-      const numRaw = row[cols.NUM!];
-      const jersey =
-        typeof numRaw === "number"
-          ? numRaw
-          : typeof numRaw === "string" && /^\d+$/.test(numRaw)
-            ? parseInt(numRaw, 10)
-            : null;
-      if (!playerId || !fullName) continue;
-      const externalId = `nba_player_${playerId}`;
-      const { first, last } = splitName(fullName);
-      await prisma.player.upsert({
-        select: { id: true },
-        where: { externalId },
-        create: {
-          externalId,
-          firstName: first,
-          lastName: last,
-          teamId: dbTeamId,
-          position: position ? position.slice(0, 5) : null,
-          jersey,
-        },
-        update: {
-          firstName: first,
-          lastName: last,
-          teamId: dbTeamId,
-          position: position ? position.slice(0, 5) : null,
-          jersey,
-        },
-      });
-      activePlayerExternalIds.push(externalId);
-      playersUpserted++;
-    }
-    teamsProcessed++;
   }
+  const espnIds = proposed.flatMap(p => p.espnId ? [p.espnId] : []);
+  if (new Set(proposed.map(p => p.externalId)).size !== proposed.length ||
+      new Set(espnIds).size !== espnIds.length) throw new Error("Conflicting team assignments");
 
-  // Only mark the sync authoritative when most teams actually landed —
-  // a run where the NBA endpoint failed for 20 teams must not suppress
-  // game-log trade propagation for the players it never touched.
-  if (teamsProcessed >= 25) {
-    lastRosterSyncCompletedAt = Date.now();
+  // Compare just the identity fields. An unchanged player costs no SQL
+  // writes and keeps updatedAt. New players and actual trades are atomic.
+  const changed = proposed.filter(p => {
+    const prior = byId.get(p.externalId);
+    return !prior || prior.teamId !== p.teamId || prior.firstName !== p.firstName ||
+      prior.lastName !== p.lastName || prior.jersey !== p.jersey || prior.position !== p.position;
+  });
+  const ids = new Map(known.map(p => [p.externalId, p.id]));
+  if (changed.length) {
+    const writes = changed.map(({ externalId, teamId, firstName, lastName, position, jersey }) => {
+      const data = { teamId, firstName, lastName, position, jersey };
+      return prisma.player.upsert({ where: { externalId }, create: { externalId, ...data },
+        update: data, select: { externalId: true, id: true } });
+    });
+    for (const p of await prisma.$transaction(writes)) ids.set(p.externalId, p.id);
   }
-
-  return {
-    season,
-    teamsProcessed,
-    teamsFailed,
-    playersUpserted,
-    activePlayerIds: activePlayerExternalIds,
-  };
+  const players = proposed.map(p => ({ ...p, id: ids.get(p.externalId)! }));
+  const changedCodes = new Set<string>();
+  if (previous) {
+    const next = new Map(players.map(p => [p.externalId, p]));
+    for (const p of players)
+      if (old.get(p.externalId)?.teamId !== p.teamId) changedCodes.add(p.team.abbreviation);
+    for (const p of previous.players)
+      if (next.get(p.externalId)?.teamId !== p.teamId) changedCodes.add(p.team.abbreviation);
+  }
+  const unmatched = Object.values(unmatchedByTeam).reduce((a, b) => a + b, 0);
+  await publishRoster({ checked: Date.now(), players, unmatched }, opts.file);
+  lastRosterSyncCompletedAt = Date.now();
+  return { season, teamsProcessed: feeds.length, teamsFailed: 0, playersUpserted: changed.length,
+    activePlayerIds: players.map(p => p.externalId), changedCodes: [...changedCodes], unmatchedByTeam };
 }
 
 /**

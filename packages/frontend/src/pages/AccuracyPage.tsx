@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 import { DocumentHead } from "../components/DocumentHead";
 import { useBoardFeed } from "../hooks/useBoardFeed";
 import { useMinuteClock } from "../hooks/useMinuteClock";
-import { checkedHistory, grade, summary, type History, type Market } from "../lib/accuracy";
+import { checkedHistory, grade, hitRateInterval, spreadErrors, summary, type History, type Market } from "../lib/accuracy";
 import { publicFeed } from "../lib/publicFeed";
 import "./accuracy.css";
 
@@ -18,8 +18,8 @@ const date = (stamp: string, clock = true) => new Date(stamp).toLocaleString("en
   ...(clock ? { hour: "numeric", minute: "2-digit", timeZoneName: "short" } : {}),
 });
 const method = {
-  winner: <>The first <Link to="/elo">season Elo</Link> forecast counts once per game. A 50–50 game is a pass. This measures who won outright, without sportsbook prices or returns.</>,
-  experimental: <>We convert the current Elo win chance to a projected home margin, rounded to 0.1 point. We save it with the first verified pair of opposite spreads ESPN shows within 24 hours of tip. Equal projections and lines are passes.</>,
+  winner: <>Season Elo uses this season’s results, venue and rest. We grade the first pregame forecast against the outright winner. A 50–50 game is a pass.</>,
+  experimental: <>Season Elo uses results, venue and rest, without a direct injury adjustment. We compare its projected home margin, rounded to 0.1 point, with the first verified spread we see on ESPN in the 24 hours before tip. Any difference picks a side. An exact match is a pass.</>,
   spread: <>We save the first <Link to="/best-bets">Best Bets</Link> spread served before tip for a tracked game. A missing price, offline feed or unviewed board can leave a game untracked. This record is separate from Elo.</>,
 };
 async function fetchHistory() {
@@ -65,6 +65,8 @@ function TrackRecord({ history, now, market, days, limit, choose }: Selection & 
     return !days || (tip > now - days * 86_400_000 && tip <= now);
   });
   const active = summary(games, market);
+  const interval = market === "experimental" ? hitRateInterval(active) : undefined;
+  const errors = market === "experimental" ? spreadErrors(games) : undefined;
   // Lead with the next tips, then list past games from newest to oldest.
   const visible = games.map(g => ({ g, ...grade(g, market) }))
     .filter(g => g.result !== "No line")
@@ -100,6 +102,20 @@ function TrackRecord({ history, now, market, days, limit, choose }: Selection & 
         })}
       </div>
       <p>{method[market]}</p>
+      {errors && (
+        <section aria-label="Elo spread comparison">
+          {interval && (
+            <p>
+              Approximate 95% hit-rate interval <strong>{(100 * interval.low).toFixed(1)}%–{(100 * interval.high).toFixed(1)}%</strong>
+              <small>Wilson interval using {active.wins}W and {active.losses}L, assuming independent games.</small>
+            </p>
+          )}
+          <p>
+            Average margin error · <strong>Elo {errors.elo.toFixed(2)} pts</strong> · <strong>Sportsbook {errors.book.toFixed(2)} pts</strong>
+            <small>Mean absolute error on {errors.count} {errors.count === 1 ? "game" : "games"} with a final score and a saved line, including pushes and passes. Lower is better.</small>
+          </p>
+        </section>
+      )}
       <div className="acc-lines" aria-live="polite">
         <h2>{markets.find(([key]) => key === market)?.[1]} history</h2>
         <p>

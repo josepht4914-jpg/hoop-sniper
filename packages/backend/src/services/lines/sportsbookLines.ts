@@ -13,6 +13,7 @@
 // doesn't have to care which book a line came from.
 
 import prisma from "../../db";
+import { marketPlayers } from "../analytics/forecastRoster";
 import { consistentGameQuotes } from "./standardGameMarkets";
 
 const PRIZEPICKS_URL =
@@ -1593,10 +1594,7 @@ export async function getLinesForGame(gameId: string): Promise<GameLines | null>
   errors.push(...dkResult.errors);
 
   // Pre-load roster once so all sources can map player names → IDs.
-  const players = await prisma.player.findMany({
-    where: { teamId: { in: [game.homeTeamId, game.awayTeamId] } },
-    select: { id: true, firstName: true, lastName: true, teamId: true },
-  });
+  const players = await marketPlayers(prisma, game);
   const byName = new Map<string, (typeof players)[number] | null>();
   for (const p of players) {
     const name = canon(`${p.firstName} ${p.lastName}`);

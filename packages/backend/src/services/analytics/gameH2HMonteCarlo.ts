@@ -22,6 +22,7 @@
 import type { PrismaClient } from "@prisma/client";
 import { isEloFinal } from "./eloEngine";
 import { priorFinals } from "./scoreEligibility";
+import { forecastTeam } from "./forecastRoster";
 
 // Bayesian shrinkage — at K matched games, the bootstrap mean has
 // 50% weight. With 6 series games we want about 50% weight; with 12
@@ -289,14 +290,16 @@ export async function computeH2HMonteCarloAnchor(
   // noise to the distance metric (G-league signings, two-ways, deep
   // bench all show up as "missing" in past games even though they'd
   // never have played).
+  const home = forecastTeam(game.homeTeamId, game.date);
+  const away = forecastTeam(game.awayTeamId, game.date);
   const homeRoster = await prisma.player.findMany({
-    where: { teamId: game.homeTeamId },
+    where: home,
     select: { id: true, impactValue: true },
     orderBy: { impactValue: "desc" },
     take: TOP_ROTATION_N,
   });
   const awayRoster = await prisma.player.findMany({
-    where: { teamId: game.awayTeamId },
+    where: away,
     select: { id: true, impactValue: true },
     orderBy: { impactValue: "desc" },
     take: TOP_ROTATION_N,
@@ -413,10 +416,7 @@ export async function computeH2HMonteCarloAnchor(
   const tonightInjuries = await prisma.injuryReport.findMany({
     where: {
       reportedAt: { gte: freshAfter, lte: cutoff },
-      OR: [
-        { player: { teamId: game.homeTeamId } },
-        { player: { teamId: game.awayTeamId } },
-      ],
+      OR: [{ player: home }, { player: away }],
     },
     select: {
       playerId: true,

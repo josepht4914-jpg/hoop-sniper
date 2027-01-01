@@ -1,4 +1,5 @@
 import prisma from "../../db";
+import { rosterSnapshot } from "./activeRoster";
 import { z } from "zod";
 
 // ESPN publishes a consolidated NBA injury feed at the endpoint below. It's
@@ -137,7 +138,7 @@ export async function ingestNbaInjuries(
 
   // Names alone can alias two players. Require a unique roster match
   // within the team, and never infer clearance from another team's list.
-  const allPlayers = await prisma.player.findMany({
+  const allPlayers = rosterSnapshot()?.players ?? await prisma.player.findMany({
     select: { id: true, firstName: true, lastName: true, team: { select: { name: true } } },
   });
   const byTeamAndName = new Map<string, string | null>();

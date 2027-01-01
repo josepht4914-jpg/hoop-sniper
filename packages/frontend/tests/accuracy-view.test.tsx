@@ -51,11 +51,48 @@ it("recovers from a feed outage, switches records and opens the private gate wit
   fireEvent.click(view.getByRole("button", { name: /Elo spread/ }));
   expect(view.getByText("Push")).toBeDefined();
   expect(view.getByText("BOS -4")).toBeDefined();
+  expect(view.queryByText(/hit-rate interval/)).toBeNull();
+  expect(view.getByText("Elo 2.00 pts")).toBeDefined();
+  expect(view.getByText("Sportsbook 0.00 pts")).toBeDefined();
   fireEvent.click(view.getByRole("button", { name: /Best Bets spread/ }));
+  expect(view.queryByRole("region", { name: "Elo spread comparison" })).toBeNull();
   expect(view.getByText("No verified picks in this window.")).toBeDefined();
   fireEvent.change(view.getByLabelText("Accuracy window"), { target: { value: "7" } });
   expect(view.getByText("Best Bets spread history")).toBeDefined();
   fireEvent.click(view.getByText("Private results"));
   expect(view.getByLabelText("Admin token")).toBeDefined();
   expect(requests).toEqual(["/api/accuracy", "/api/accuracy"]);
+});
+
+it("updates both spread measures from the selected window without a new request", async () => {
+  const when = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+  const game = (id: string, age: number, home: number) => {
+    const captured = when(age + 0.1);
+    return {
+      id, tip: when(age), captured, home: "BOS", away: "NY", homeWin: .7,
+      final: { home, away: 100 },
+      experimental: { book: "Example", margin: 6, homeLine: -4, homeWin: .7, observed: captured, captured },
+    };
+  };
+  let calls = 0;
+  globalThis.fetch = mock(async () => {
+    calls++;
+    return Response.json({
+      season: "2026-27", started: when(11), checked: when(0), stale: false, volatile: false,
+      games: [game("156", 1, 106), game("157", 10, 102)],
+    });
+  }) as unknown as typeof fetch;
+  const view = render(<MemoryRouter><AccuracyPage /></MemoryRouter>);
+  await act(async () => {});
+  expect(view.queryByRole("region", { name: "Elo spread comparison" })).toBeNull();
+  fireEvent.click(view.getByRole("button", { name: /Elo spread/ }));
+  expect(view.getByText("9.5%–90.5%")).toBeDefined();
+  expect(view.getByText("Elo 2.00 pts")).toBeDefined();
+  expect(view.getByText(/Mean absolute error on 2 games/)).toBeDefined();
+  fireEvent.change(view.getByLabelText("Accuracy window"), { target: { value: "7" } });
+  expect(view.getByText("20.7%–100.0%")).toBeDefined();
+  expect(view.getByText("Elo 0.00 pts")).toBeDefined();
+  expect(view.getByText("Sportsbook 2.00 pts")).toBeDefined();
+  expect(view.getByText(/Mean absolute error on 1 game /)).toBeDefined();
+  expect(calls).toBe(1);
 });

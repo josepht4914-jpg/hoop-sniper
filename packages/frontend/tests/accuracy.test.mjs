@@ -1,7 +1,7 @@
 // node --import tsx --test packages/frontend/tests/accuracy.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { grade, summary, checkedHistory } from "../src/lib/accuracy.ts";
+import { grade, summary, checkedHistory, hitRateInterval, spreadErrors } from "../src/lib/accuracy.ts";
 import handler from "../api/accuracy.js";
 
 const time = "2026-12-26T11:00:00.000Z";
@@ -33,6 +33,31 @@ test("grades the selected side against its own line, distinguishes pushes from p
   assert.deepEqual(summary([g, away, plus, missing, pending, pass], "experimental"), {
     wins: 1, losses: 1, decided: 2, rate: "50.0%", pushes: 1, pending: 1, passes: 1, missing: 1, voids: 0,
   });
+});
+
+test("Wilson bounds reflect the size of the decided sample, even for a perfect record", () => {
+  assert.equal(hitRateInterval({ wins: 0, decided: 0 }), undefined);
+  const range = hitRateInterval({ wins: 27, decided: 48 });
+  assert.ok(Math.abs(range.low - 0.42275) < 0.00001);
+  assert.ok(Math.abs(range.high - 0.69299) < 0.00001);
+  const win = hitRateInterval({ wins: 1, decided: 1 });
+  assert.ok(win.low > 0.20 && win.low < 0.21);
+  assert.equal(win.high, 1);
+  assert.equal(hitRateInterval({ wins: 0, decided: 1 }).low, 0);
+});
+
+test("margin error compares the same finals on both sides, including pushes and passes", () => {
+  const excluded = [{ ...g, final: undefined }, { ...g, void: true }, { ...g, experimental: undefined }];
+  assert.equal(spreadErrors(excluded), undefined);
+  // Home won by five. The book got the exact margin, while Elo missed by one.
+  const pass = { ...g, experimental: { ...g.experimental, margin: 4, homeLine: -4 } };
+  const away = { ...g, experimental: { ...g.experimental, margin: -6, homeLine: 3.5 },
+    final: { home: 101, away: 105 } };
+  const games = [g, pass, away, ...excluded];
+  const record = summary(games, "experimental");
+  assert.equal(record.decided, 1);
+  assert.equal(record.wins, 1);
+  assert.deepEqual(spreadErrors(games), { count: 3, elo: 4 / 3, book: 0.5 });
 });
 
 test("rejects duplicate events, post-tip timestamps and malformed finals", () => {

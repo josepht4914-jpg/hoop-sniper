@@ -20,8 +20,16 @@ const game = {
   homeScore: null, awayScore: null, isFinal: false, hasAnalysis: true,
 };
 const players = [
-  { id: "alex", firstName: "Alex", lastName: "East", position: "PG", jersey: 12, team: homeTeam },
-  { id: "sam", firstName: "Sam", lastName: "West", position: "C", jersey: 9, team: awayTeam },
+  { id: "alex", firstName: "Alex", lastName: "East", position: "PG", jersey: 12, team: homeTeam,
+    externalId:"nba_player_101", espnId:"201" },
+  { id: "sam", firstName: "Sam", lastName: "West", position: "C", jersey: 9, team: awayTeam,
+    externalId:"nba_player_102", espnId:"202" },
+  { id:"other", firstName:"Alex", lastName:"East", position:"F", jersey:3, externalId:"nba_player_103",
+    team:{ name:"New Orleans Pelicans", abbreviation:"NOP" } },
+  { id:"missing", firstName:"Pat", lastName:"North", position:"C", jersey:1, team:awayTeam,
+    externalId:"nba_player_104", espnId:"204" },
+  { id:"invalid", firstName:"Chris", lastName:"South", position:"G", jersey:21, team:homeTeam,
+    externalId:"nba_player_../105", espnId:"205?bad" },
 ];
 const pick = {
   generatedAt:new Date(Date.now()-60000).toISOString(), observedAt:new Date(Date.now()-60000).toISOString(),
@@ -94,6 +102,10 @@ async function checkFeatures(width, height, touch) {
   const button = name => page.getByRole("button", { name, exact: true });
   const text = content => page.getByText(content, {exact: true}).first().waitFor();
   const calls = [];
+  const photos = [];
+  const espn = id => "https://a.espncdn.com/i/headshots/nba/players/full/" + id + ".png";
+  const nba = id => "https://cdn.nba.com/headshots/nba/latest/260x190/" + id + ".png";
+  let withMatchup = false;
   let graded = false;
   let inboxReads = 0;
   let feedbackSent;
@@ -107,6 +119,13 @@ async function checkFeatures(width, height, touch) {
     const req = route.request();
     const url = new URL(req.url());
     const path = url.pathname.replace(/^\/api\//, "");
+    if (url.pathname.includes("/headshots/")) {
+      photos.push(url.href);
+      if ([espn(201), nba(102), nba(103)].includes(url.href)) {
+        return route.fulfill({contentType:"image/svg+xml", body:'<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><rect width="2" height="2"/></svg>'});
+      }
+      return route.fulfill({status:404, body:""});
+    }
     if (url.pathname === "/scores/data" && url.searchParams.get("feed") === "directory") {
       assert.equal(req.headers()["x-admin-token"], undefined);
       return route.fulfill({ status: 503, json: { error: "Offline directory fixture" } });
@@ -191,6 +210,10 @@ async function checkFeatures(width, height, touch) {
       }
       return data([]);
     }
+    if (path === "matchups" && withMatchup) return data({
+      source:"local", totalContestedShots:4, contestedMakes:2, contestedFgPct:.5, pointsScored:4,
+      pointsPerShot:1, zoneBreakdown:[],
+    });
     if (path === "matchups") return data({
       totalContestedShots:0, source:"empty", reason:"No shared shots for " + url.searchParams.get("offPlayer"),
     });
@@ -336,8 +359,36 @@ async function checkFeatures(width, height, touch) {
   await activate(page.locator('a[href="/elo/bos"]'));
   await page.getByRole("heading",{name:homeTeam.name,exact:true}).waitFor();
   await checkLayout("team");
+  photos.length = 0;
+  const beforeRoster = calls.length;
   await visit("/players");
-  await page.locator('a[href="/players/alex"]').waitFor();
+  const card = id => page.locator('a[href="/players/' + id + '"]');
+  const checkPhoto = async (parent, src) => {
+    const image = parent.locator('img[src="' + src + '"]');
+    await image.scrollIntoViewIfNeeded();
+    await image.evaluate(el => el.decode());
+  };
+  await checkPhoto(card("alex"), espn(201));
+  await checkPhoto(card("sam"), nba(102));
+  await checkPhoto(card("other"), nba(103));
+  await card("missing").scrollIntoViewIfNeeded();
+  for (const id of ["missing", "invalid"]) {
+    await card(id).getByRole("img", {name:/no photo available/}).waitFor();
+    assert.equal(await card(id).locator("img").count(), 0);
+  }
+  assert.deepEqual([...photos].sort(), [espn(201),espn(202),nba(102),nba(103),espn(204),nba(104)].sort());
+  assert.equal(calls.slice(beforeRoster).filter(c => c.startsWith("/api/players")).length, 1);
+  const contrast = async () => {
+    const code = card("other").getByText("NOP", {exact:true});
+    const name = card("other").getByText("Alex East", {exact:true});
+    assert.equal(await code.evaluate(el => getComputedStyle(el).color), await name.evaluate(el => getComputedStyle(el).color));
+  };
+  await contrast();
+  await activate(page.locator(".lfg-theme-toggle"));
+  await contrast();
+  await activate(page.locator(".lfg-theme-toggle"));
+  await checkLayout("player-photos");
+  console.log("ID-matched photos, same-name separation, failed images and team colors passed");
   await page.getByPlaceholder(/Search players/).fill("West");
   await page.locator('a[href="/players/alex"]').waitFor({state:"hidden"});
   await page.locator('a[href="/players/sam"]').waitFor();
@@ -351,6 +402,7 @@ async function checkFeatures(width, height, touch) {
   assert.equal(await page.getByPlaceholder(/Search players/).inputValue(), "West");
   await activate(page.locator('a[href="/players/sam"]'));
   await page.getByRole("heading", {name:"Sam West",exact:true}).waitFor();
+  await checkPhoto(page.locator("main"), nba(102));
   await page.locator(".lfg-shooting-split").last().waitFor();
   assert.doesNotMatch(await page.locator("main").innerText(), /null|NaN|@ —/);
   const chart = page.getByRole("img",{name:/Player shot chart/});
@@ -446,6 +498,21 @@ async function checkFeatures(width, height, touch) {
   await page.getByRole("combobox").nth(1).waitFor();
   assert.equal(await page.getByTitle("Swap offense and defense").count(), 0);
   assert.ok(!calls.some(c => /billing|subscription|stripe|checkout/i.test(c)));
+  if (width >= 1061) {
+    // Reload to clear the empty result and render both matchup photos.
+    withMatchup = true;
+    await visit("/matchups");
+    for (const name of ["East","West"]) {
+      await page.getByRole("combobox").first().fill(name);
+      await activate(page.getByRole("option").filter({hasText:name}).first());
+    }
+    for (const [off, def] of [[espn(201), nba(102)], [nba(102), espn(201)]]) {
+      if (off === nba(102)) await activate(page.getByTitle("Swap offense and defense"));
+      await checkPhoto(page.locator("main"), off);
+      await checkPhoto(page.locator("main"), def);
+      assert.deepEqual(await page.locator('main img[src*="/headshots/"]').evaluateAll(imgs => imgs.map(i => i.src)), [off, def]);
+    }
+  }
   console.log("Guest Elo, team, player search and matchup swap passed");
   await visit("/admin");
   const unlock = async token => {

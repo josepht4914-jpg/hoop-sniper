@@ -1,3 +1,4 @@
+import { rosterPage, rosterSnapshot } from "../services/ingest/activeRoster";
 import { lineupDates, loadLineups } from "./lineupData";
 import { priorFinals, hasDecidedScore } from "../services/analytics/scoreEligibility";
 import { FastifyInstance } from "fastify";
@@ -7,58 +8,14 @@ import { computeOnOff } from "../services/analytics/onoff";
 import { ingestGamePlayByPlay } from "../services/ingest/nbaPlayByPlay";
 
 export async function playerRoutes(app: FastifyInstance): Promise<void> {
-  // GET /api/players — paginated list with basic stats
-  app.get("/", async (request) => {
-    const { page = "1", limit = "25", search } = request.query as {
-      page?: string;
-      limit?: string;
-      search?: string;
-    };
-    const take = Math.min(Math.max(1, parseInt(limit, 10) || 25), 1000);
-    const skip = (Math.max(parseInt(page, 10) || 1, 1) - 1) * take;
-
-    // Tokenize on whitespace so "santi al" matches "Santi Aldama"
-    // (firstName matches "santi", lastName contains "al"). The earlier
-    // single-substring check failed any multi-word query because no
-    // single column held the joined string. Each token must match
-    // firstName OR lastName (case-insensitive `contains`); all tokens
-    // must match somewhere — that's "AND of ORs". Empty or whitespace-
-    // only searches fall through to the unfiltered list.
-    const tokens = (search ?? "")
-      .trim()
-      .toLowerCase()
-      .split(/\s+/)
-      .filter((t) => t.length > 0);
-    const where =
-      tokens.length > 0
-        ? {
-            AND: tokens.map((token) => ({
-              OR: [
-                { firstName: { contains: token, mode: "insensitive" as const } },
-                { lastName: { contains: token, mode: "insensitive" as const } },
-              ],
-            })),
-          }
-        : {};
-
-    const [players, total] = await Promise.all([
-      prisma.player.findMany({
-        where,
-        include: {
-          team: { select: { name: true, abbreviation: true } },
-          _count: { select: { shots: true } },
-        },
-        skip,
-        take,
-        orderBy: { lastName: "asc" },
-      }),
-      prisma.player.count({ where }),
-    ]);
-
-    return {
-      data: players,
-      pagination: { page: parseInt(page, 10) || 1, limit: take, total, totalPages: Math.ceil(total / take) },
-    };
+  // The same validated league snapshot powers team membership, search
+  // and pagination. No count query, shot aggregation or SQL per visit.
+  app.get("/", async (request, reply) => {
+    const { page, limit, search } = request.query as Record<string, string>;
+    const index = Math.max(1, Number.parseInt(page, 10) || 1);
+    const take = Math.min(1000, Math.max(1, Number.parseInt(limit, 10) || 25));
+    const result = rosterPage(index, take, typeof search === "string" ? search : "");
+    return result ?? reply.status(503).send({ error: "Preparing current NBA rosters" });
   });
 
   // GET /api/players/:id — profile with season totals and shot summary
@@ -152,9 +109,12 @@ export async function playerRoutes(app: FastifyInstance): Promise<void> {
       pointsSource = "shots_fallback";
     }
 
+    const roster = rosterSnapshot();
+    const current = roster?.players.find(p => p.id === player.id);
     return {
       data: {
         ...player,
+        ...(roster ? { team: current?.team ?? null, espnId: current?.espnId } : {}),
         seasonTotals: {
           season,
           totalShots,

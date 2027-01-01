@@ -1,3 +1,4 @@
+import { rosterSnapshot } from "./activeRoster";
 // NBA.com Stats — per-player per-game box scores.
 //
 // Endpoint: leaguegamelog with PlayerOrTeam=P returns one row per
@@ -383,7 +384,9 @@ export async function ingestPlayerGameLogs(opts: {
   const nowMs = Date.now();
   const isCurrentWindow = dateTo.getTime() >= nowMs - 24 * 3_600_000;
   let teamMovesApplied = 0;
-  if (isCurrentWindow) {
+  // Box scores are historical evidence. A recent, verified roster
+  // controls assignments even across restarts and games before a trade.
+  if (isCurrentWindow && !rosterSnapshot()) {
     const teamRows = await prisma.team.findMany({
       select: { id: true, abbreviation: true },
     });

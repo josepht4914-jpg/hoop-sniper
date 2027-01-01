@@ -29,6 +29,7 @@ import { mkdtempSync, writeFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import type { PrismaClient } from "@prisma/client";
+import { marketPlayers } from "../analytics/forecastRoster";
 import { isDatabaseQuotaError } from "../observability/databaseAvailability";
 import { claudeMessage, hasClaudeApiKey } from "../ai/claude";
 import { geminiMessage, hasGeminiApiKey } from "../ai/gemini";
@@ -1589,10 +1590,7 @@ export async function fetchExpertConsensus(
   }
   if (game.date.getTime() <= Date.now() || game.homeScore != null || game.awayScore != null) return result;
   // Pull both rosters so we can resolve names from articles.
-  const players = await prisma.player.findMany({
-    where: { teamId: { in: [game.homeTeamId, game.awayTeamId] } },
-    select: { id: true, firstName: true, lastName: true },
-  });
+  const players = await marketPlayers(prisma, game);
   const nameToPlayerId = new Map<string, string>();
   // Only resolve aliases identifying exactly one roster member.
   const ambiguous = new Set<string>();

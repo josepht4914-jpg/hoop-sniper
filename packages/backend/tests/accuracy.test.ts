@@ -107,7 +107,7 @@ test("a stale feed, expired quote, clock rollover, wrong tip or team cannot gene
 
 test("requires opposing signed quotes on the scheduled teams, rejects live and mismatched events", async () => {
   jest.useFakeTimers({ now: tip - 60_000 });
-  const pull = (home: string, away: string, name = "STATUS_SCHEDULED", teamIds?: [string, string]) => async () => Response.json({
+  const pull = (home: string, away: string, name = "STATUS_SCHEDULED", teamIds?: [string, string], provider = "A") => async () => Response.json({
     header: {
       id: game.id, season: { type: 2 }, competitions: [{
         id: game.id, date: game.tip, status: { type: { name } },
@@ -118,7 +118,7 @@ test("requires opposing signed quotes on the scheduled teams, rejects live and m
       }],
     },
     // A missing injury report should only block player estimates.
-    pickcenter: [{ provider: { name: "A" }, spread: 5.5,
+    pickcenter: [{ provider: { name: provider }, spread: 5.5,
       ...(teamIds && { homeTeamOdds: { teamId: teamIds[0] }, awayTeamOdds: { teamId: teamIds[1] } }),
       pointSpread: {
         home: { close: { line: home } }, away: { close: { line: away } },
@@ -126,6 +126,9 @@ test("requires opposing signed quotes on the scheduled teams, rejects live and m
     }],
   });
   try {
+    for (const provider of ["unknown", "Implied", " BOOK ", ""]) {
+      expect(await publicSpread(game, pull("+5.5", "-5.5", undefined, undefined, provider))).toBeUndefined();
+    }
     expect(await publicSpread(game, pull("+5.5", "-5.5"))).toMatchObject({ homeLine: 5.5 });
     expect(await publicSpread(game, pull("-3", "+3"))).toMatchObject({ homeLine: -3 });
     expect(await publicSpread(game, pull("-3", "+3", undefined, ["1", "2"]))).toMatchObject({ homeLine: -3 });
