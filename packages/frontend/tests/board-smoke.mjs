@@ -141,6 +141,18 @@ try {
     await page.locator(".lfg-game-card").first().waitFor();
     assert.doesNotMatch(await page.locator("main").innerText(), /won by 0|FINAL/);
 
+    // A healthy, empty snapshot should explain the price requirement.
+    props = { json: { data: [], gameBets: [], totalQualifying: 0, totalQualifyingGames: 0, _cached: true } };
+    await page.evaluate(() => sessionStorage.clear());
+    const beforeEmpty = propCalls;
+    await page.goto("/best-bets");
+    await page.getByText("No qualifying picks yet.", { exact: true }).waitFor();
+    assert.match(await page.locator("main").innerText(), /verified sportsbook line/);
+    assert.equal(await page.locator("main [role=alert]").count(), 0);
+    assert.equal(propCalls - beforeEmpty, 1);
+    await checkLayout("empty-best-bets");
+    await page.evaluate(() => sessionStorage.clear());
+
     // Exercise both signs from the selected team's perspective, including a
     // real pick'em line, an under, and an old spread-derived moneyline row.
     props = { json: { data: [{...pick, gameDate:new Date(Date.now()-60000).toISOString()}], gameBets: [

@@ -93,7 +93,12 @@ export function BestBetsPage(): JSX.Element {
         <p className="lfg-page-lead">Saved daily picks. Prices may have changed since the times shown.</p>
       )}
 
-      {bets && bets.length === 0 && (
+      {bets?.length === 0 && gameBets?.length === 0 && !locked ? (
+        <div className="lfg-empty" role="status">
+          <div className="lfg-empty-title">No qualifying picks yet.</div>
+          <p>Picks need a verified sportsbook line and a large enough difference from the model’s projection.</p>
+        </div>
+      ) : bets && bets.length === 0 && (
         <div className="lfg-empty">
           <div className="lfg-empty-title">{lockedProps.length ? "No upcoming player picks." : "No player props listed yet."}</div>
         </div>
