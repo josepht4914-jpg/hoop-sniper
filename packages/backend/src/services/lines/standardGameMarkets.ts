@@ -31,6 +31,23 @@ export function consistentGameQuotes(
     else if (!prior || (market === "spread" && q.line < 0)) byBook.set(key, { value, quote });
   }
   const main: BookLine[] = [];
-  for (const entry of byBook.values()) if (entry) main.push(entry.quote);
+  for (const [key, entry] of byBook) {
+    if (!entry) continue;
+    const q = entry.quote;
+    if (market !== "total" || q.side == null) {
+      main.push(q);
+      continue;
+    }
+    // Saved totals support either lean. Only collapse an exact pair and
+    // never attach a single direction's American price to both sides.
+    if (q.side !== "over" && q.side !== "under") continue;
+    if (!quotes.some(other => other.market === market && !other.isAlternate &&
+        other.book?.trim().toLowerCase() === key && other.line === q.line && other.fetchedAt === q.fetchedAt &&
+        other.side === (q.side === "over" ? "under" : "over"))) continue;
+    const neutral = { ...q };
+    delete neutral.side;
+    delete neutral.oddsAmerican;
+    main.push(neutral);
+  }
   return main.concat(alternates);
 }

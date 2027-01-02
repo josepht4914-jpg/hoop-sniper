@@ -11,7 +11,7 @@ import { rosterSnapshot } from "./activeRoster";
 
 import prisma from "../../db";
 import { lastRosterSyncCompletedAt } from "./nbaRosters";
-import { readStatsTable, toFloat } from "./nbaStatsFeed";
+import { readStatsTableShape, toFloat } from "./nbaStatsFeed";
 
 const STATS_URL = "https://stats.nba.com/stats/leaguegamelog";
 
@@ -167,7 +167,7 @@ export async function ingestPlayerGameLogs(opts: {
       perBucket[seasonType].reason = "parse";
       continue;
     }
-    const dash = readStatsTable(json, "LeagueGameLog");
+    const dash = readStatsTableShape(json, "LeagueGameLog");
     const bucket = perBucket[seasonType];
     bucket.rows = dash?.rowSet.length ?? 0;
     rowsFetched += bucket.rows;
@@ -239,7 +239,7 @@ export async function ingestPlayerGameLogs(opts: {
   const gameIdByRaw = new Map<string, string>();
   for (const g of games) {
     const raw = g.externalId.replace(/^nbagame_|^nba_/, "");
-    gameIdByRaw.set(raw, g.id);
+    if (!gameIdByRaw.has(raw) || g.externalId.startsWith("nbagame_")) gameIdByRaw.set(raw, g.id);
   }
 
   const unmatchedPlayers = new Set<string>();

@@ -8,7 +8,7 @@ import { geminiMessage } from "../../src/services/ai/gemini";
 jest.mock("../../src/db", () => ({
   __esModule: true,
   default: {
-    game: { findUnique: jest.fn() },
+    game: { findUnique: jest.fn(), fields: { awayScore: "away" } },
     playerGameLog: { findMany: jest.fn() },
     playerStats: { findFirst: jest.fn() },
     expertPick: { findMany: jest.fn() },
@@ -134,14 +134,32 @@ it("applies a single deadline across model fallback and rejects truncated respon
   for (const call of fetch.mock.calls) expect(call[1].signal).toBeInstanceOf(AbortSignal);
 });
 
-it("tries the next provider on a false claim and persists only the verified response", async () => {
+it.each(["The model projects 77 points.", "His season average is 77.7 points.", "He averages 77 this season."])(
+  "tries the next provider on an unsupported claim and persists only the verified response (%s)", async claim => {
   process.env.GEMINI_API_KEY = process.env.ANTHROPIC_API_KEY = "mock";
   jest.spyOn(console, "warn").mockImplementation(() => {});
   (global.fetch as jest.Mock)
-    .mockResolvedValueOnce(Response.json({candidates: [{content:{parts:[{text:"The model projects 77 points."}]}}]}))
+    .mockResolvedValueOnce(Response.json({candidates: [{content:{parts:[{text:claim}]}}]}))
     .mockResolvedValueOnce(Response.json({content:[{type:"text",text:"The model projects 10 points."}]}));
-  const res = await request("provider-recovery");
+  const res = await request("provider-recovery-" + claim.length);
   expect(res).toMatchObject({ok:true, entry:{provider:"claude",analysis:"The model projects 10 points."}});
   expect(persist).toHaveBeenCalledTimes(1);
   expect(persist.mock.calls[0][0].create).toMatchObject({provider:"claude", analysis:"The model projects 10 points."});
 });
+
+it.each(["future-report", "unknown-book", "missing-clock", "future-quote", "live", "invalid-band"])(
+  "rejects %s before any analysis work or cache write", async reason => {
+    const row = structuredClone(game);
+    const report = row.matchupAnalyses[0];
+    const projection = report.playerProjections[0].projections[0];
+    const after = new Date(now + 200000);
+    if (reason === "future-report") report.generatedAt = after;
+    if (reason === "unknown-book") projection.bookLine.book = "unknown";
+    if (reason === "missing-clock") projection.bookLine.capturedAt = "";
+    if (reason === "future-quote") projection.bookLine.capturedAt = after.toISOString();
+    if (reason === "live") Object.assign(projection.bookLine, { isPregame: false });
+    if (reason === "invalid-band") projection.low = 11;
+    find.mockResolvedValue(row);
+    expect(await request("bad-" + reason)).toMatchObject({ ok: false });
+    for (const call of [stored, logs, persist, experts, global.fetch]) expect(call).not.toHaveBeenCalled();
+  });

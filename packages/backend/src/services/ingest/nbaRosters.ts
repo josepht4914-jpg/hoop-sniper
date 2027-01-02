@@ -103,15 +103,19 @@ export async function ingestNbaRosters(
   const now = Date.now();
   for (const { t, official, backup: feed } of feeds) {
     let backup = feed;
+    const prior = previous?.exclusions?.find(row => currentExclusion(row, t.id, now));
     if (official) {
       const extra = singleEspnExtra(official, feed);
       if (extra) exclusions.push({ teamId: t.id, espnId: extra.id, confirmed: now });
-    } else {
-      const prior = previous?.exclusions?.find(row => currentExclusion(row, t.id, now));
-      if (prior) {
-        backup = feed.filter(p => p.id !== prior.espnId);
+      // A temporary ESPN outage or omission cannot undo a recent waiver.
+      // Keep the original expiry only while the NBA player IDs still match.
+      else if (prior && previous?.players.filter(p => p.teamId === t.id).length === official.length &&
+          official.every(p => old.get(p.externalId)?.teamId === t.id)) {
         exclusions.push(prior);
       }
+    } else if (prior) {
+      backup = feed.filter(p => p.id !== prior.espnId);
+      exclusions.push(prior);
     }
     const photos = uniqueNames(backup, p => p.displayName);
     // ESPN ids live in a different namespace. An ESPN-only team can

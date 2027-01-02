@@ -880,6 +880,13 @@ async function fetchBettingProsProps(opts: {
 // to tell Claude the specific matchup so it doesn't transcribe picks
 // from yesterday's BOS-ATL or last-week's BOS-NYK alongside tonight's
 // BOS-PHI Game 6.
+export function supportedPra(label: unknown, text: string): boolean {
+  if (typeof label !== "string" || !label.trim() || !text.toLowerCase().includes(label.toLowerCase())) return false;
+  const short = label.toLowerCase().replace(/points|pts/g, "p").replace(/rebounds|rebs?/g, "r")
+    .replace(/assists|asts?/g, "a").replace(/[\s+&.,/-]/g, "");
+  return short === "pra";
+}
+
 function buildExtractSystemPrompt(opts: {
   homeAbbr: string;
   homeName: string;
@@ -888,6 +895,7 @@ function buildExtractSystemPrompt(opts: {
   gameDateIso: string;
 }): string {
   const dateLabel = new Date(opts.gameDateIso).toLocaleDateString("en-US", {
+    timeZone: "America/Chicago",
     weekday: "long",
     month: "long",
     day: "numeric",
@@ -919,10 +927,10 @@ Output: a JSON array of picks. Each item:
 
 SHORTHAND NOTATION — common in betting writeups, must be recognized as picks:
 - "o10.5" / "u10.5" → side="over"/"under", line=10.5
-- "OVER 23.5" / "OVER 23.5 Pts+Reb" → side="over", line=23.5
+- "OVER 23.5" → side="over", line=23.5
 - "26+ Points" / "26+ pts" → side="over", line=25.5 (the "+" suffix means "at least N", which equals "over (N-1).5")
-- "Pts+Reb" / "P+R" / "PR" → stat="pra" (treat any combination of points/rebounds/assists totals as "pra")
-- "P+R+A" / "PRA" → stat="pra"
+- Omit two-stat combinations such as Pts+Reb, P+R, PR, P+A, PA, R+A and RA entirely.
+- "P+R+A" / "PRA" → stat="pra" only for all three stats. Include statText with the exact combined market label from the source.
 - "3PM" / "Threes Made" / "3-pointers" → stat="threes"
 - "Reb" / "TRB" / "Total Rebounds" → stat="rebounds"
 - "Ast" / "AST" / "Assists" → stat="assists"
@@ -1251,6 +1259,7 @@ async function extractPicks(
     const o = p as Record<string, unknown>;
     if (typeof o.playerName !== "string" || o.playerName.length === 0) continue;
     const stat = o.stat;
+    if (stat === "pra" && !supportedPra(o.statText, text)) continue;
     if (
       stat !== "points" &&
       stat !== "rebounds" &&

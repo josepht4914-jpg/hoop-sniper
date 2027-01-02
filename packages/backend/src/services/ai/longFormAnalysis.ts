@@ -122,7 +122,7 @@ export async function generateLongFormAnalysis(pick: SelectedPick): Promise<{
     return { ok, flagged: allFlags };
   };
 
-  if (hasGeminiApiKey()) {
+  if (hasGeminiApiKey() && Date.now() < +pick.gameDate) {
     try {
       const res = await geminiMessage(userPrompt, {
         system: SYSTEM_PROMPT,
@@ -145,7 +145,7 @@ export async function generateLongFormAnalysis(pick: SelectedPick): Promise<{
     }
   }
 
-  if (hasClaudeApiKey()) {
+  if (hasClaudeApiKey() && Date.now() < +pick.gameDate) {
     try {
       const res = await claudeMessage(userPrompt, {
         model: "claude-haiku-4-5-20251001",
@@ -380,25 +380,30 @@ export function detectSeasonAvgHallucination(
   prose: string,
   expectedSeasonAvg: number | null,
 ): { flagged: string[] } {
-  if (expectedSeasonAvg == null) return { flagged: [] };
   const sentences = prose.split(/(?<=[.!?])\s+/);
+  if (expectedSeasonAvg == null || !Number.isFinite(expectedSeasonAvg)) {
+    // No season evidence. Still permit e.g. a numerical recent-game average.
+    const season = /\bseason(?:[\s-]+long)?\b/i;
+    const average = /\b(?:averag(?:e[sd]?|ing)|avg|pace|per game|ppg|rpg|apg)\b/i;
+    return { flagged: sentences.filter(s => /\d/.test(s) && season.test(s) && average.test(s))
+      .map(s => "No season average available for " + s.trim().slice(0, 200)) };
+  }
   const flagged: string[] = [];
   // Match phrases like "season average of 26.8", "season-long 26.8",
   // "season pace of 26.8", "his season 26.8", etc. Decimal-only.
-  const re = /\b(season(?:[\s-]?(?:long|pace|average|avg))?\b[^.]*?)(\d+\.\d)\b/gi;
+  const claims = [
+    /\bseason(?:[\s-]long)?[\s-]+(?:average|avg|pace|ppg|rpg|apg)\b[^\d.]{0,30}(\d{1,3}(?:\.\d+)?)\b/i,
+    /\b(?:averag(?:es?|ed|ing)|posting)\s+(\d{1,3}(?:\.\d+)?)\b[^.]{0,45}\bseason\b/i,
+    /\b(\d{1,3}(?:\.\d+)?)\s+(?:ppg|rpg|apg|points per game|pra)\b[^.]{0,38}\bseason\b/i,
+    /\bseason\b[^.]{0,30}?\b(\d{1,3}\.\d+)\b/i,
+  ];
+  const tolerance = Math.max(1.5, expectedSeasonAvg * 0.10);
   for (const sentence of sentences) {
-    let m: RegExpExecArray | null;
-    re.lastIndex = 0;
-    while ((m = re.exec(sentence)) !== null) {
-      const claimed = parseFloat(m[2]);
-      if (!Number.isFinite(claimed)) continue;
-      const tolerance = Math.max(1.5, expectedSeasonAvg * 0.10);
-      if (Math.abs(claimed - expectedSeasonAvg) > tolerance) {
-        flagged.push(
-          `Claimed "${m[2]}" near "season" but expected ~${expectedSeasonAvg.toFixed(1)} ` +
-            `(${Math.abs(claimed - expectedSeasonAvg).toFixed(1)} off): "${sentence.trim().slice(0, 200)}"`,
-        );
-        break; // one flag per sentence is enough
+    for (const pattern of claims) {
+      const number = pattern.exec(sentence)?.[1];
+      if (number && Math.abs(Number(number) - expectedSeasonAvg) > tolerance) {
+        flagged.push("Unsupported season average " + number + " in " + sentence.trim().slice(0, 200));
+        break;
       }
     }
   }

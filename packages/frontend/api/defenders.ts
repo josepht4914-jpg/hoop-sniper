@@ -148,7 +148,7 @@ let retryAfter = 0;
 
 function cached<T>(limit: number, ttl: number) {
   const saved = new Map<string, { expires: number; data: Promise<T> }>();
-  return (key: string, load: () => Promise<T>) => {
+  const get = (key: string, load: () => Promise<T>) => {
     const hit = saved.get(key);
     if (hit && hit.expires > Date.now()) return hit.data;
     if (saved.size >= limit) saved.delete(saved.keys().next().value!);
@@ -157,6 +157,11 @@ function cached<T>(limit: number, ttl: number) {
     data.catch(() => { if (saved.get(key)?.data === data) saved.delete(key); });
     return data;
   };
+  const peek = (key: string) => {
+    const hit = saved.get(key);
+    return hit && hit.expires > Date.now() ? hit.data : undefined;
+  };
+  return Object.assign(get, { peek });
 }
 const rosterCache = cached<Identities>(2, 6 * 3_600_000);
 const playerCache = cached<DefenderFeed>(120, 15 * 60_000);
@@ -209,7 +214,10 @@ export default async function defenders(req: Request, res: Response) {
   const selected = season(year - Number(params.has("previous")));
   try {
     let result: DefenderFeed | null;
-    if (Date.now() >= retryAfter) {
+    const fresh = playerCache.peek(selected + "/" + id);
+    if (fresh) {
+      result = await fresh;
+    } else if (Date.now() >= retryAfter) {
       try {
         result = await load(id, selected, season(year));
       } catch {

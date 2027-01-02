@@ -151,6 +151,18 @@ test("does not infer regulation length from truncated quarter totals", () => {
   expect(box.pace).toBeUndefined();
 });
 
+test("incomplete linescores still require a full team's minutes and allow overtime", () => {
+  const data = summary();
+  data.header.competitions[0].competitors[0].linescores.pop();
+  data.boxscore.players[0].statistics[0].athletes[0].stats[2] = "12";
+  expect(parsePostgameBox(data, game)).toBeNull();
+  const extra = summary(true);
+  extra.header.competitions[0].competitors[0].linescores.pop();
+  const box = parsePostgameBox(extra, game);
+  expect(box).not.toBeNull();
+  expect(box?.overtime).toBeUndefined();
+});
+
 test("requires a matching final game, Eastern date, participants, winner and scores", () => {
   const data = summary();
   const comp = data.header.competitions[0];

@@ -85,6 +85,27 @@ it("uses the actual UTC tip for both ends of a bounded schedule and accepts veri
   expect(write).toHaveBeenCalledTimes(1);
 });
 
+it.each([109, 110])("revokes late grades after an earlier tip, previous home score %i", async homeScore => {
+  const externalId = "nba_" + feed.gameId;
+  const { write, fetchImpl } = setupSchedule({ ...current, externalId, homeScore, date: new Date(+tip + 600000) });
+  await ingestNbaSchedule({ fetchImpl });
+  const change = write.mock.calls[0][0];
+  expect(change.where).toEqual({ externalId });
+  expect(change.update.propPredictions.updateMany.data).toMatchObject({ leaning: "void", reconciledAt: null });
+  expect(change.update.predictions.updateMany).toContainEqual({
+    where: { reconciledAt: { not: null }, predictedAt: { gte: tip } },
+    data: { actualTotal: null, actualHomeMargin: null, actualHomeWon: null, reconciledAt: null },
+  });
+});
+
+it("applies a narrow final poll to the stored tip when the feed has only a date", async () => {
+  const { write, fetchImpl } = setupSchedule(current, [{ ...feed, gameDateTimeUTC: "" }]);
+  await ingestNbaSchedule({ fetchImpl, since: tip, until: tip, includeUpcoming: false });
+  expect(write.mock.calls[0][0].update).toMatchObject({ date: tip, homeScore: 110 });
+  await ingestNbaSchedule({ fetchImpl, until: new Date(+tip - 1), includeUpcoming: false });
+  expect(write).toHaveBeenCalledTimes(1);
+});
+
 it("quarantines mismatched team IDs instead of attaching a correction to the wrong teams", async () => {
   const {write, fetchImpl} = setupSchedule({...current,homeTeamId:"Z"});
   expect(await ingestNbaSchedule({fetchImpl})).toMatchObject({gamesUpserted:0,skipReasons:{unresolvedTeam:1}});

@@ -114,6 +114,13 @@ describe("frozen walk-forward guardrails", () => {
     expect(correctedForecast("winner", 1, 0)).toBe(1);
   });
 
+  test.each([601, NaN, Infinity])("an invalid candidate cannot shrink the holdout (%s)", value => {
+    const rows = samples().map((g, i) => ({ ...g, challenger: i === 100 ? value : 16 }));
+    expect(assessCalibration(rows, now)[0]).toMatchObject({
+      paired: true, status: "rejected", games: rows.length, adjustment: 0,
+    });
+  });
+
   test("compares pregame role changes as pairs without imposing an additive adjustment", () => {
     const rows = samples().map((g, i) => ({ ...g, challenger: i % 2 === 0 ? 16 : 17 }));
     expect(assessCalibration(rows, now)[0]).toMatchObject({

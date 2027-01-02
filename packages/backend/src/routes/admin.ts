@@ -1,5 +1,5 @@
 import { FastifyInstance } from "fastify";
-import { marketPair } from "../services/analytics/marketPair";
+import { forecastMatchesTip, identifiedBook, marketPair, verifiedPropQuote } from "../services/analytics/marketPair";
 import { requireAdminToken } from "../services/auth/adminToken";
 import prisma from "../db";
 import { ingestPlayerGameLogs } from "../services/ingest/nbaPlayerGameLogs";
@@ -25,6 +25,7 @@ interface SavedProp {
 }
 
 interface SelectedProp {
+  dnp?: boolean;
   leaning: ReturnType<typeof recordedPropLean>;
   playerId: string;
   name: string;
@@ -56,10 +57,8 @@ function selectPlayerProps(
     metadata.set(p.playerId, p);
     if (!Array.isArray(p.projections)) continue;
     for (const sp of p.projections) {
-      const quote = sp?.bookLine;
-      if (!quote || !Number.isFinite(quote.value) || quote.value <= 0 ||
-          !(Date.parse(quote.capturedAt) < +tip) ||
-          !validProjection(sp.stat, sp.low, sp.mid, sp.high)) continue;
+      const quote = verifiedPropQuote(sp?.bookLine, Date.now(), +tip);
+      if (!quote || !validProjection(sp.stat, sp.low, sp.mid, sp.high)) continue;
       selections.set(p.playerId + "::" + sp.stat, {
         playerId: p.playerId, name: p.name, teamAbbr: p.teamAbbr ?? null, stat: sp.stat,
         low: sp.low, mid: sp.mid, high: sp.high, line: quote.value, book: quote.book,
@@ -296,14 +295,14 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       where: { gameId: { in: gameIds }, bookLine: { gt: 0 } },
       select: {
         gameId: true, playerId: true, stat: true, bookLine: true, bookLineSource: true,
-        predictedAt: true, predictedLow: true, predictedMid: true, predictedHigh: true, leaning: true,
+        predictedAt: true, predictedLow: true, predictedMid: true, predictedHigh: true, leaning: true, dnp: true, reconciledAt: true,
         player: { select: { firstName: true, lastName: true } },
       },
     });
     const lockedByGame = new Map<string, SelectedProp[]>();
     for (const p of propPredictions) {
       const tip = gameTipoffById.get(p.gameId);
-      if (!tip || !(p.predictedAt < tip) || p.bookLine == null ||
+      if (!tip || p.leaning === "void" || !(p.predictedAt < tip) || !identifiedBook(p.bookLineSource) || p.bookLine == null ||
           !Number.isFinite(p.bookLine) || p.bookLine <= 0 ||
           !validProjection(p.stat, p.predictedLow, p.predictedMid, p.predictedHigh)) continue;
       const rows = lockedByGame.get(p.gameId) ?? [];
@@ -311,7 +310,8 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
         playerId: p.playerId, stat: p.stat,
         name: [p.player.firstName, p.player.lastName].join(" ").trim(), teamAbbr: null,
         low: p.predictedLow, mid: p.predictedMid, high: p.predictedHigh,
-        line: p.bookLine, book: p.bookLineSource ?? "unknown",
+        dnp: p.dnp === true && !!p.reconciledAt,
+        line: p.bookLine, book: p.bookLineSource,
         leaning: recordedPropLean(p.leaning, p.predictedMid, p.bookLine),
       });
       lockedByGame.set(p.gameId, rows);
@@ -326,10 +326,14 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       const actualHomeMargin = homeScore - awayScore;
       const actualHomeWon = homeScore > awayScore;
 
-      const pred = g.predictions.find(p => p.predictedAt < g.date);
-      const analysis = g.matchupAnalyses.find(a => a.generatedAt < g.date);
+      // A moved tip invalidates the accompanying legacy rows as well.
+      // Those tables do not carry an independent issuedTip.
+      const report = g.matchupAnalyses[0];
+      const moved = report && !forecastMatchesTip(report, g, +asOf);
+      const analysis = !moved && report && report.generatedAt < g.date ? report : undefined;
+      const pred = moved ? undefined : g.predictions.find(p => p.predictedAt < g.date);
       const pair = pred && marketPair(pred, analysis, g.date, asOf);
-      const totalRow = pair && pair.totalBook && pair.total != null &&
+      const totalRow = pair && identifiedBook(pair.totalBook) && pair.total != null &&
           Number.isFinite(pair.total) && pair.total > 0 && Number.isFinite(pair.projectedTotal)
         ? buildTotalRow(pair.projectedTotal, actualTotal, pair.total)
         : null;
@@ -337,7 +341,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       const spreadRow = margin != null && Number.isFinite(margin)
         ? buildSpreadRow(
             margin, actualHomeMargin, g.homeTeam.abbreviation, g.awayTeam.abbreviation,
-            pair?.homeSpread, pair?.spreadBook,
+            pair?.homeSpread, pair && identifiedBook(pair.spreadBook) ? pair.spreadBook : null,
           )
         : null;
       // The prediction table stores raw training probabilities. Grade only
@@ -355,7 +359,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
         : null;
 
       const players = selectPlayerProps(
-        lockedByGame.get(g.id) ?? [], analysis?.playerProjections, g.date,
+        moved ? [] : lockedByGame.get(g.id) ?? [], analysis?.playerProjections, g.date,
       ).map(p => {
         const log = logByGamePlayer.get(g.id + "::" + p.playerId);
         const cfg = STAT_GRADING[p.stat];
@@ -367,7 +371,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
           stat: p.stat, statLabel: cfg.label, modelLow: p.low, modelMid: p.mid,
           modelHigh: p.high, modelLeaning: lean, hadRealLine: true,
         };
-        if (!log) return { ...base, actualPoints: null, hit: null, gradedAgainstBaseline: null };
+        if (!log) return { ...base, actualPoints: null, hit: p.dnp ? "dnp" : null, gradedAgainstBaseline: null };
         const actual = actualForStat(p.stat, log);
         if (!(log.minutes > 0)) {
           return { ...base, actualPoints: actual, hit: "dnp", gradedAgainstBaseline: null };
@@ -418,7 +422,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
         // Preserve the historical line for inspection without claiming
         // that a revised model made a pick when the line was available.
         unpairedSpread: !spreadRow?.ats && pred?.bookSpreadHome != null &&
-          Number.isFinite(pred.bookSpreadHome) && pred.bookSpreadBook
+          Number.isFinite(pred.bookSpreadHome) && identifiedBook(pred.bookSpreadBook)
           ? { line: pred.bookSpreadHome, book: pred.bookSpreadBook }
           : null,
         moneyline: moneylineRow,
@@ -583,7 +587,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     },
   );
 
-  // POST /api/admin/best-bets/recompute-snapshot — force-overwrite
+  // POST /api/admin/best-bets/recompute-snapshot — refresh open picks on
   // today's daily_best_bet_snapshots row with a freshly-computed
   // ranking. Use when injury news drops late and the 2pm scheduler's
   // snapshot is now wrong. Does NOT fire socials/email — just refreshes

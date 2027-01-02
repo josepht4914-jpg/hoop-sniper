@@ -34,6 +34,7 @@
 import type { PrismaClient } from "@prisma/client";
 import { ridgeFit } from "./ridgeRegression";
 import { effectHistory, eligibleEffectGame, playedForSide } from "./effectHistory";
+import { forecastTeam } from "./forecastRoster";
 
 // How many recent days of game logs to include. Longer = more
 // samples per pair, but rosters change so very old data can mislead.
@@ -261,20 +262,11 @@ export async function recomputeTeammateOutEffects(
 
       // Stable feature index — every rotation player gets a column.
       const featureIds = [...rotationPlayerIds];
-      const featureIndex = new Map<string, number>();
-      featureIds.forEach((id, i) => featureIndex.set(id, i));
       const P = featureIds.length;
       if (P === 0) {
         result.teamsProcessed++;
         continue;
       }
-
-      // Track per-(beneficiary, teammate) raw out-game count so we can
-      // emit the existing TeammateOutEffect.samples field with the same
-      // semantic (how many games beneficiary played without teammate).
-      // This drives downstream MIN_SAMPLES gates and is also surfaced
-      // in factor-detail strings.
-      const outGameCount = new Map<string, number>(); // `${benef}::${out}` → n
 
       // For each beneficiary on this team, fit one regression per stat.
       const rowsToWrite: Array<{
@@ -294,8 +286,9 @@ export async function recomputeTeammateOutEffects(
       for (const benefId of rotationPlayerIds) {
         // Collect rows for this beneficiary: games they played + features.
         const yByStat: Record<string, number[]> = { points: [], rebounds: [], assists: [], threes: [] };
-        const xRows: number[][] = [];
+        const xRows: (number | null)[][] = [];
         const wRows: number[] = [];
+        const support = featureIds.map(() => ({ inWeight: 0, outWeight: 0, samples: 0 }));
         for (const g of gameRecords) {
           const stat = g.playedStats.get(benefId);
           if (!stat) continue; // beneficiary didn't play this game
@@ -303,22 +296,26 @@ export async function recomputeTeammateOutEffects(
           yByStat.rebounds.push(stat.rebounds);
           yByStat.assists.push(stat.assists);
           yByStat.threes.push(stat.threesMade);
-          const feat = new Array(P).fill(0);
-          for (const oid of g.outIds) {
-            if (oid === benefId) continue;
-            const idx = featureIndex.get(oid);
-            if (idx !== undefined) feat[idx] = 1;
-          }
-          xRows.push(feat);
+          xRows.push(featureIds.map((id, j) => {
+            if (g.playedStats.has(id)) {
+              support[j].inWeight += g.weight;
+              return 0;
+            }
+            if (!g.outIds.has(id)) return null; // outside the inferred roster window
+            support[j].outWeight += g.weight;
+            support[j].samples++;
+            return 1;
+          }));
           wRows.push(g.weight);
-          // Track out-counts for sample reporting.
-          for (const oid of g.outIds) {
-            if (oid === benefId) continue;
-            const k = `${benefId}::${oid}`;
-            outGameCount.set(k, (outGameCount.get(k) ?? 0) + 1);
-          }
         }
         if (xRows.length < MIN_GAMES_FOR_FIT) continue;
+
+        // For an unknown status use the pair's weighted absence rate.
+        // With a free intercept this gives pre-arrival games zero centered
+        // contrast while keeping them usable for established teammates.
+        // A pair that never played together has no comparison group.
+        const absenceRate = support.map(({ inWeight, outWeight }) =>
+          inWeight > 0 ? outWeight / (inWeight + outWeight) : 0);
 
         // Apply per-row recency weight by sqrt-scaling features and y
         // (weighted least squares trick: multiply both sides by sqrt(w)
@@ -338,7 +335,9 @@ export async function recomputeTeammateOutEffects(
           // Row layout: [sqrt(w), x1*sqrt(w), x2*sqrt(w), ...]
           const row = new Array(P + 1);
           row[0] = sw;
-          for (let j = 0; j < P; j++) row[j + 1] = xi[j] * sw;
+          for (let j = 0; j < P; j++) {
+            row[j + 1] = support[j].inWeight > 0 ? (xi[j] ?? absenceRate[j]) * sw : 0;
+          }
           xWeighted.push(row);
         }
 
@@ -372,8 +371,8 @@ export async function recomputeTeammateOutEffects(
           for (let j = 0; j < P; j++) {
             const outId = featureIds[j];
             if (outId === benefId) continue;
-            const sampleCount = outGameCount.get(`${benefId}::${outId}`) ?? 0;
-            if (sampleCount < MIN_OUT_FOR_EMIT) continue;
+            const { samples: sampleCount, inWeight } = support[j];
+            if (!inWeight || sampleCount < MIN_OUT_FOR_EMIT) continue;
             const rawCoef = fit.coefs[j + 1];
             // Bayesian shrinkage on top of ridge — the ridge penalty
             // already pulled coefs toward zero by sample size, but a
@@ -437,13 +436,17 @@ export async function recomputeTeammateOutEffects(
 export async function loadEffectsForBeneficiary(
   prisma: PrismaClient,
   beneficiaryId: string,
-  asOf?: Date,
+  asOf: Date,
+  teamId: string,
 ): Promise<Map<string, Map<string, { delta: number; samples: number }>>> {
   const out = new Map<string, Map<string, { delta: number; samples: number }>>();
   const rows = await prisma.teammateOutEffect.findMany({
     where: {
       beneficiaryId,
-      ...(asOf ? { computedAt: { lte: asOf } } : {}),
+      computedAt: { lte: asOf },
+      // A transfer can happen between fits. An absent former teammate
+      // must not count as a returning player or disable the cold start.
+      outTeammate: forecastTeam(teamId, asOf),
     },
     select: {
       outTeammateId: true,

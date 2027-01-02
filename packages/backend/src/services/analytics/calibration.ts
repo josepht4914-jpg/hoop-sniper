@@ -1173,7 +1173,8 @@ export interface CalibrationSummary {
   rollingTotalMae: number;
   rollingMarginMae: number;
   rollingBrier: number;
-  rollingWinPct: number; // % of games where the team we picked won
+  rollingPickCount: number;
+  rollingWinPct: number | null;
   totalOffsetActive: number;
   marginScaleActive: number;
   winProbBlendActive: number;
@@ -1212,7 +1213,7 @@ export interface CalibrationSummary {
     actualTotal: number;
     predictedMargin: number;
     actualMargin: number;
-    pickedWinner: boolean;
+    pickedWinner: boolean | null;
   }>;
 }
 
@@ -1233,12 +1234,16 @@ export async function getCalibrationSummary(
   let marginAbsErr = 0;
   let brierSum = 0;
   let correctPicks = 0;
+  let rollingPickCount = 0;
   for (const r of valid) {
     totalAbsErr += Math.abs(r.predictedTotal - (r.actualTotal ?? 0));
     marginAbsErr += Math.abs(r.predictedHomeMargin - (r.actualHomeMargin ?? 0));
     const o = r.actualHomeWon ? 1 : 0;
     brierSum += (r.predictedHomeWinProb - o) ** 2;
-    const modelPickedHome = r.predictedHomeWinProb >= 0.5;
+    // A coin flip is still a probability forecast, but makes no winner pick.
+    if (r.predictedHomeWinProb === 0.5) continue;
+    rollingPickCount++;
+    const modelPickedHome = r.predictedHomeWinProb > 0.5;
     if (modelPickedHome === r.actualHomeWon) correctPicks++;
   }
   const n = valid.length || 1;
@@ -1257,7 +1262,8 @@ export async function getCalibrationSummary(
     rollingTotalMae: totalAbsErr / n,
     rollingMarginMae: marginAbsErr / n,
     rollingBrier: brierSum / n,
-    rollingWinPct: valid.length ? correctPicks / valid.length : 0,
+    rollingPickCount,
+    rollingWinPct: rollingPickCount ? correctPicks / rollingPickCount : null,
     totalOffsetActive: NEUTRAL_CORRECTIONS.totalOffset,
     marginScaleActive: NEUTRAL_CORRECTIONS.marginScale,
     winProbBlendActive: NEUTRAL_CORRECTIONS.winProbBlend,
@@ -1295,8 +1301,8 @@ export async function getCalibrationSummary(
       actualTotal: r.actualTotal ?? 0,
       predictedMargin: r.predictedHomeMargin,
       actualMargin: r.actualHomeMargin ?? 0,
-      pickedWinner:
-        (r.predictedHomeWinProb >= 0.5 ? true : false) === r.actualHomeWon,
+      pickedWinner: r.predictedHomeWinProb === 0.5 ? null :
+        (r.predictedHomeWinProb > 0.5) === r.actualHomeWon,
     })),
   };
 }

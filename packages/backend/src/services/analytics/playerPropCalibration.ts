@@ -17,12 +17,13 @@
 //      factor doesn't."
 //
 // Data-leakage guarantee: like calibration.ts, a row is written only
-// the first time we see it (gameId+playerId+stat is unique). Once
-// reconciledAt is set, the row is never updated again. So no actual
-// outcome can ever leak back into a frozen prediction.
+// the first time we see it (gameId+playerId+stat is unique). Corrections
+// only replace the grade. Inputs remain frozen.
 
 import { PLAYER_PROJECTION_VERSION } from "./projectionVersion";
 import type { PrismaClient, Prisma } from "@prisma/client";
+
+const DIAGNOSTIC_WINDOW_MS = 60 * 86_400_000;
 
 export type StatKind = "points" | "rebounds" | "assists" | "threes" | "pra";
 
@@ -327,13 +328,8 @@ export interface ReconcileResult {
 // has no PlayerGameLog row for that player (DNP / late scratch / log
 // not yet ingested) by leaving reconciledAt null until logs catch up.
 //
-// Skipped vs DNP distinction: if the game has a finished score AND has
-// game logs for OTHER players on the same team, we treat the missing
-// log as a true DNP (suspended, late scratch, healthy DNP). Those
-// rows reconcile with `dnp: true` and don't count in accuracy
-// calculations. If the game has no logs at all (ingestion not run
-// yet), we leave the row pending.
-//
+// Treat missing players as DNP only with evidence of a complete box.
+// Partial feeds remain pending. Explicit zero-minute logs still count as DNP.
 // IMPORTANT: stale-reconcile bug fix.
 // We ALSO re-grade predictions whose `reconciledAt` is already set
 // when the underlying PlayerGameLog has been updated AFTER the
@@ -351,11 +347,14 @@ export async function reconcilePlayerPropPredictions(
 ): Promise<ReconcileResult> {
   // Pass 1: classic — pick up unreconciled rows.
   const unreconciled = await prisma.playerPropPrediction.findMany({
-    where: { reconciledAt: null },
+    where: { reconciledAt: null, leaning: { not: "void" }, game: {
+      date: { gte: new Date(Date.now() - DIAGNOSTIC_WINDOW_MS), lt: new Date() },
+      homeScore: { not: null }, awayScore: { not: null },
+    } },
     select: { id: true, gameId: true, playerId: true, stat: true, bookLine: true },
   });
-  // Let Postgres compare timestamps before transferring a fortnight
-  // of graded props and their logs to the worker on every scheduled batch.
+  // Compare the full diagnostic window in Postgres. Updated feed timestamps
+  // alone must not transfer every unchanged prop and re-read all its logs.
   // Missing logs still use the original DNP / pending handling below.
   const recentlyReconciled = await prisma.$queryRaw<Array<{
     id: string; gameId: string; playerId: string; stat: string;
@@ -367,9 +366,23 @@ export async function reconcilePlayerPropPredictions(
            p.dnp, p.hit_over AS "hitOver"
     FROM player_prop_predictions p
     LEFT JOIN player_game_logs l ON l.game_id = p.game_id AND l.player_id = p.player_id
-    WHERE p.reconciled_at >= ${new Date(Date.now() - 14 * 86_400_000)}
-      AND ((p.dnp IS NOT TRUE AND (l.id IS NULL OR l.fetched_at > p.reconciled_at))
-           OR (p.dnp IS TRUE AND l.minutes > 0))
+    CROSS JOIN LATERAL (SELECT CASE p.stat
+      WHEN 'points' THEN l.points
+      WHEN 'rebounds' THEN l.rebounds
+      WHEN 'assists' THEN l.assists
+      WHEN 'threes' THEN l.threes_made
+      WHEN 'pra' THEN l.points + l.rebounds + l.assists
+    END AS value) measured
+    WHERE p.leaning <> 'void' AND p.reconciled_at >= ${new Date(Date.now() - DIAGNOSTIC_WINDOW_MS)}
+      AND ((p.dnp IS TRUE AND l.minutes > 0)
+        OR (p.dnp IS NOT TRUE AND (l.id IS NULL OR (
+          l.fetched_at > p.reconciled_at AND (
+            l.minutes <= 0 OR p.actual_value IS DISTINCT FROM measured.value OR
+            p.hit_over IS DISTINCT FROM CASE
+              WHEN p.book_line IS NULL OR measured.value = p.book_line THEN NULL
+              ELSE measured.value > p.book_line END
+          )
+        ))))
   `;
   // Merge: pass-1 rows are always processed; pass-2 rows are only
   // processed if the log evidence shows they're stale. We track which
@@ -461,6 +474,9 @@ export async function reconcilePlayerPropPredictions(
       stillPending += rows.length;
       continue;
     }
+    // Rounded player minutes can be slightly below the regulation total.
+    const complete = logs.reduce((n, l) => n + l.minutes, 0) >= 465 &&
+      logs.reduce((n, l) => n + l.points, 0) === game.homeScore + game.awayScore;
     const logByPlayer = new Map(logs.map((l) => [l.playerId, l]));
     for (const row of rows) {
       const log = logByPlayer.get(row.playerId);
@@ -483,9 +499,11 @@ export async function reconcilePlayerPropPredictions(
         stillPending++;
         continue;
       }
+      if (!log && !complete) {
+        stillPending++;
+        continue;
+      }
       if (!log || !(log.minutes > 0)) {
-        // True DNP — game is final, other players appeared, this one
-        // didn't. Reconcile with dnp=true; bias calc will skip these.
         await prisma.playerPropPrediction.update({
           where: { id: row.id },
           select: { id: true },
@@ -633,7 +651,7 @@ export async function getPlayerPropAccuracySummary(
   const since = sinceWindow > DISPLAY_RESET_DATE ? sinceWindow : DISPLAY_RESET_DATE;
   const rows = await prisma.playerPropPrediction.findMany({
     where: {
-      reconciledAt: { not: null },
+      reconciledAt: { not: null }, leaning: { not: "void" },
       predictedAt: { gte: since },
     },
     select: {
@@ -1269,13 +1287,13 @@ async function trainCorrections(prisma: PrismaClient, cutoff: number): Promise<F
   // Diagnostic fits use only factors from the current model version.
   // Grouping older or partially stamped rows into this cohort would confound
   // model changes with observed performance.
-  const since = new Date(cutoff - 60 * 86_400_000);
+  const since = new Date(cutoff - DIAGNOSTIC_WINDOW_MS);
   const rows = await prisma.playerPropPrediction.findMany({
     where: {
       reconciledAt: { not: null, gte: since, lt: new Date(cutoff) },
       // These records never contribute to deriveFactorCorrections.
       // Avoid transferring large, redundant PRA factor arrays.
-      stat: { not: "pra" },
+      stat: { not: "pra" }, leaning: { not: "void" },
       actualValue: { not: null },
       OR: [{ dnp: false }, { dnp: null }],
     },

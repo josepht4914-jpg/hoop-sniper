@@ -57,3 +57,15 @@ it("does not cache a history response across an in-flight rating rebuild", async
   expect((await app.inject({url})).headers["x-cache"]).toBe("HIT");
   expect(lookup).toHaveBeenCalledTimes(2);
 });
+
+it("never displays a corrected score alongside a stale Elo win", async () => {
+  seed();
+  jest.mocked(prisma.game.findMany).mockResolvedValueOnce([{
+    id: "g3", season: "2025-26", homeTeam: home, awayTeam: away, homeScore: 100, awayScore: 110,
+  }] as never);
+  const url = "/api/elo/DEN-id/history?limit=1";
+  const raced = await app.inject({ url });
+  expect(raced.json().data.history).toEqual([]);
+  expect(raced.headers["cache-control"]).toBe("no-store");
+  expect((await app.inject({ url })).json().data.history).toHaveLength(1);
+});

@@ -2,7 +2,7 @@ import { identifiedBook } from "../analytics/marketPair";
 // A pregame fallback for a sleeping database. Only public ESPN aggregates,
 // completed box scores and reported availability are inputs. There are no
 // synthetic betting lines, prices, probabilities, or database reads here.
-import { dayKey, type Basis } from "./slateInputs";
+import { checkpoint, dayKey, type Basis } from "./slateInputs";
 import { parseTeamTotals, teamContext } from "./teamContext";
 import { confirmedOut, rotationCandidates } from "./rotation";
 export interface PublicGame {
@@ -38,10 +38,10 @@ function cached<T>(
 ) {
   type Entry = { expires: number; promise: Promise<T> };
   const stores = new WeakMap<typeof fetch, Map<string, Entry>>();
-  return (key: string, request: typeof fetch): Promise<T> => {
+  return (key: string, request: typeof fetch, cacheKey = key): Promise<T> => {
     const store = stores.get(request) ?? new Map<string, Entry>();
     stores.set(request, store);
-    const hit = store.get(key);
+    const hit = store.get(cacheKey);
     if (hit && hit.expires > Date.now()) return hit.promise;
     if (store.size >= 128) store.delete(store.keys().next().value!);
     const promise = load(key, async url => {
@@ -49,8 +49,8 @@ function cached<T>(
       requireFeed(res.ok);
       return row(await res.json());
     });
-    store.set(key, { expires: Date.now() + ttl, promise });
-    const evict = () => { if (store.get(key)?.promise === promise) store.delete(key); };
+    store.set(cacheKey, { expires: Date.now() + ttl, promise });
+    const evict = () => { if (store.get(cacheKey)?.promise === promise) store.delete(cacheKey); };
     promise.then(value => { if (cacheable && !cacheable(value)) evict(); }, evict);
     return promise;
   };
@@ -95,7 +95,7 @@ function gamePrices(data: Row, home: string, away: string) {
   }
 }
 
-const preview = cached(60_000, async (id, read) => {
+const loadPreview = cached(60_000, async (id, read) => {
   const data = await read(summaryUrl(id));
   const header = row(data.header);
   const comp = rows(header.competitions)[0];
@@ -139,6 +139,13 @@ const preview = cached(60_000, async (id, read) => {
     quote: parseSpread(data, home.teamId, away.teamId) };
 }, data => !!data.sides);
 
+// The last call before a lineup deadline must not satisfy the first
+// availability check after it, even within the same one-minute cache TTL.
+function preview(game: Pick<PublicGame, "id" | "tip">, request: typeof fetch, now = Date.now()) {
+  const tip = Date.parse(game.tip);
+  return loadPreview(game.id, request, [game.id, tip, checkpoint(tip - now)].join(":"));
+}
+
 // A shared scheduled preview can supply both availability and a spread.
 // Never re-label a cached quote with a later observation time.
 export async function publicSpread(
@@ -146,7 +153,7 @@ export async function publicSpread(
 ) {
   const tip = Date.parse(game.tip);
   if (!isId(game.id) || !(tip > Date.now())) return;
-  const match = await preview(game.id, request);
+  const match = await preview(game, request);
   if (match.tip !== tip || Date.now() >= tip || match.home.code !== game.home ||
       match.away.code !== game.away || ![2, 3].includes(Number(match.type))) return;
   return match.quote;
@@ -154,7 +161,7 @@ export async function publicSpread(
 
 export async function publicPrices(game: Pick<PublicGame, "id"|"tip"|"home"|"away">) {
   if (!isId(game.id) || Date.parse(game.tip) <= Date.now()) return;
-  const p = await preview(game.id, fetch);
+  const p = await preview(game, fetch);
   if (p.tip === Date.parse(game.tip) && p.tip > Date.now() && p.home.code === game.home &&
       p.away.code === game.away && [2,3].includes(Number(p.type))) return p.prices;
 }
@@ -162,7 +169,7 @@ export async function publicPrices(game: Pick<PublicGame, "id"|"tip"|"home"|"awa
 async function pregame(game: PublicGame, opts: Options) {
   const tip = Date.parse(game.tip);
   requireFeed(isId(game.id) && tip > +(opts.now ?? new Date()) && game.homeId !== game.awayId);
-  const data = await preview(game.id, opts.fetchImpl ?? fetch);
+  const data = await preview(game, opts.fetchImpl ?? fetch, opts.now?.getTime());
   requireFeed(data.sides);
   const [home, away] = data.sides;
   requireFeed(data.tip === tip && home.teamId === game.homeId && away.teamId === game.awayId &&

@@ -10,6 +10,25 @@ const slateDate = "2037-01-03";
 const empty = { data: [], gameBets: [], totalQualifying: 0, totalQualifyingGames: 0 };
 beforeEach(() => { compute.mockReset().mockResolvedValue({ ...empty }); });
 
+test("an operator refresh retains started picks and rejects a concurrent publication", async () => {
+  const computedAt = new Date(+now - 60000);
+  const locked = { gameId: "moved", gameDate: now.toISOString() };
+  const open = { gameId: "open", gameDate: new Date(+now + 3600000).toISOString() };
+  const board = { ...empty, data: [locked, open], gameBets: [locked] };
+  const updateMany = jest.fn().mockResolvedValueOnce({ count: 1 }).mockResolvedValue({ count: 0 });
+  const db = { dailyBestBetSnapshot: {
+    findUnique: async () => ({ source: "scheduler", computedAt, payload: board }), updateMany,
+  } } as unknown as PrismaClient;
+  const refreshed = await writeSnapshot(db, "admin-recompute", { now });
+  expect(compute).toHaveBeenCalledWith(db, now, new Map([["moved", +now]]));
+  expect(refreshed.result).toMatchObject({ data: [locked], gameBets: [locked] });
+  expect(updateMany.mock.calls[0][0]).toMatchObject({
+    where: { slateDate, computedAt, source: "scheduler" },
+    data: { source: "admin-recompute", pickCount: 1, gameBetCount: 1 },
+  });
+  await expect(writeSnapshot(db, "admin-recompute", { now })).rejects.toThrow(/changed/);
+});
+
 test("a stale relation mapping switches once, without mistaking it for a missing table", async () => {
   const findUnique = jest.fn().mockRejectedValue({ code: "P2021" });
   const query = jest.fn().mockResolvedValue([{ source: "scheduler", computedAt: now, payload: empty }]);

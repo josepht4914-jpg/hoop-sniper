@@ -371,12 +371,16 @@ describe("forward-only review archive", () => {
     expect(props()[1].adjusted).toBeUndefined();
     now += 60_000;
     quote(15); // Same quote with a newer download time.
+    quote(21, firstPrice + 1); // A delayed price must not flip the pick.
     quote(16, firstPrice);
     quote(16, firstPrice - 1);
     quote(16, now + 1);
     quote(16, now, 19);
     quote(16, now, 18, false);
     expect(props()).toHaveLength(2);
+    expect(props()[1]).toMatchObject({
+      generated: captured, observed: iso(now), captured: iso(now), line: 15, pick: "over",
+    });
     await worker.close();
     // Simulate a previous decision that has since expired. Repricing
     // must not remove or recalculate it.
@@ -386,6 +390,10 @@ describe("forward-only review archive", () => {
     await writeFile(path, JSON.stringify(saved));
     worker = new ModelReview(opts);
     await worker.restore();
+    quote(21, now - 1);
+    expect(props()).toHaveLength(2);
+    expect(props()[1]).toMatchObject({ observed: iso(now), line: 15, pick: "over" });
+    now += 60_000;
     quote(21);
     now = tip + 4 * hour;
     await worker.tick(feed(now, score), []);

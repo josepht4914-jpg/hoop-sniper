@@ -262,10 +262,17 @@ export class ModelReview {
         if (
           !old.generated || !r.model.startsWith("Matchup ") || !r.name ||
           r.predicted !== old.predicted || !r.book || r.line == null || r.line <= 0 ||
-          !r.observed || Date.parse(r.observed) <= Date.parse(old.observed ?? old.captured) ||
-          (r.book === old.book && r.line === old.line)
+          !r.observed || Date.parse(r.observed) <= Date.parse(old.observed ?? old.captured)
         )
           return;
+        if (r.book === old.book && r.line === old.line) {
+          // Keep the latest verified quote clock without creating another
+          // pick. Otherwise a delayed intermediate price could replace it.
+          old.observed = r.observed;
+          old.captured = r.captured;
+          this.dirty.add(g.id);
+          return;
+        }
         g.rows.push({
           ...old, captured: r.captured, observed: r.observed, book: r.book, line: r.line, side: r.side,
         });

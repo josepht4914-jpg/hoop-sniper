@@ -2,7 +2,7 @@ import type { PrismaClient, Prisma } from "@prisma/client";
 import { eloFairProbability, runEloBackfill, type RunEloOptions } from "../../src/services/analytics/eloEngine";
 import { regressToMean } from "../../src/services/analytics/elo";
 
-const game = (id: string, date: string, homeTeamId: string, awayTeamId: string, season: string) => ({
+const game = (id: string, date: string, homeTeamId: string, awayTeamId: string, season: string | null) => ({
   id, date: new Date(date), homeTeamId, awayTeamId, season,
   homeScore: 109, awayScore: 102, externalId: "nbagame_002" + id,
 });
@@ -14,7 +14,7 @@ const games = [
 
 type History = Prisma.EloHistoryCreateManyInput;
 type Rating = Prisma.EloRatingCreateManyInput;
-type Seed = { history: History[]; ratings: Rating[] };
+type Seed = { history: History[]; ratings: Rating[]; schedule?: typeof games };
 
 async function replay(
   input: typeof games, opts: RunEloOptions, seed: Seed = { history: [], ratings: [] },
@@ -22,8 +22,10 @@ async function replay(
 ) {
   const history: History[] = [];
   const ratings: Rating[] = [];
+  const byId = new Map([...(seed.schedule ?? []), ...input].map(g => [g.id, g]));
+  const schedule = [...byId.values()];
   const client = {
-    game: { findMany: async (query: { where: { id?: unknown } }) => query.where.id ? games : input },
+    game: { findMany: async (query: { where: { id?: unknown } }) => query.where.id ? schedule : input },
     team: { findMany: async () => [] },
     player: { findMany: async () => currentRoster },
     injuryReport: { findMany: async () => games.map(g => ({
@@ -31,8 +33,13 @@ async function replay(
     })) },
     eloHistory: {
       findMany: async () => seed.history.map((h) => ({
-        ...h, game: games.find((g) => g.id === h.gameId),
+        ...h, game: byId.get(h.gameId),
       })),
+      findFirst: async ({ where }: { where: { teamId: string; gameDate: { lt: Date } } }) => {
+        const row = [...seed.history].reverse().find(h => h.teamId === where.teamId &&
+          +h.gameDate < +where.gameDate.lt && byId.get(h.gameId)?.season);
+        return row ? { game: byId.get(row.gameId) } : null;
+      },
       deleteMany: async () => ({}),
       createMany: async ({ data }: { data: History[] }) => history.push(...data),
     },
@@ -44,7 +51,7 @@ async function replay(
     $transaction: (queries: Promise<unknown>[]) => Promise.all(queries),
   } as unknown as PrismaClient;
   const result = await runEloBackfill(client, opts);
-  return { result, history, ratings };
+  return { result, history, ratings, schedule };
 }
 
 describe("chronological Elo replay", () => {
@@ -58,6 +65,15 @@ describe("chronological Elo replay", () => {
     expect(incremental.history[1].preRating).toBe(regressToMean(seed.history[1].postRating));
     const bounded = await replay(games.slice(2), { reset: false, sinceDate: games[2].date }, seed);
     expect(bounded.history).toEqual(incremental.history);
+  });
+
+  it("retains the last known season when the newest seed game has no season", async () => {
+    const schedule = [games[0], { ...games[1], season: null }, games[2]];
+    const full = await replay(schedule, {});
+    const seed = await replay(schedule.slice(0, 2), {});
+    const incremental = await replay(schedule.slice(2), { reset: false, sinceDate: games[2].date }, seed);
+    expect(incremental.history).toEqual(full.history.slice(-2));
+    expect(incremental.history[0].preRating).toBe(regressToMean(seed.history[2].postRating));
   });
 
   it("a later trade or impact revision cannot rewrite historical ratings in any replay mode", async () => {

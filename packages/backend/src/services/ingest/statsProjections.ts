@@ -25,6 +25,7 @@
 //   5. Upsert StatsProjection rows for points / rebounds / assists /
 //      threes, with projectedMinutes captured alongside
 
+import { stopOnDatabaseOutage } from "../observability/databaseAvailability";
 import type { PrismaClient } from "@prisma/client";
 import { rosterSnapshot } from "./activeRoster";
 
@@ -58,9 +59,9 @@ function extractTeam(rowHtml: string): string | null {
 }
 
 // Pull the opponent team abbreviation out of the matchup cell.
-// Format examples: "vs ORL", "@ ORL", "ORL". Strip the "vs"/"@"
-// prefix and return the bare abbreviation.
-function extractOpponent(rowHtml: string): string | null {
+// Preserve the venue when present so consecutive games between the same
+// teams can be distinguished. A bare abbreviation has no venue evidence.
+function extractOpponent(rowHtml: string) {
   // Find the second <td>: "<td ...>vs ORL</td>" or similar.
   const tdMatches = [...rowHtml.matchAll(/<td[^>]*>([^<]+)<\/td>/g)];
   if (tdMatches.length < 1) return null;
@@ -68,8 +69,8 @@ function extractOpponent(rowHtml: string): string | null {
   // (which is the first cell). So index 0 is the matchup since we're
   // already inside the row's content after the player cell.
   const cell = tdMatches[0][1].trim();
-  const m = cell.match(/^(?:(?:vs\.?|at|@)\s*)?([A-Z]{2,4})$/);
-  return m ? m[1] : null;
+  const m = cell.match(/^(?:(vs\.?|at|@)\s*)?([A-Z]{2,4})$/);
+  return m ? { code: m[2], home: m[1] ? m[1].startsWith("vs") : null } : null;
 }
 
 // Pull each <td class="center">VALUE</td> in column order. Returns
@@ -181,21 +182,9 @@ export async function ingestStatsProjections(
       awayTeam: { select: { id: true, abbreviation: true } },
     },
   });
-  const gameByPair = new Map<string, string>(); // "ABBR1::ABBR2" → gameId
-  const teams = new Map<string, string>();
-  const gameTimes = new Map<string, number>();
-  for (const g of games) {
-    const a = g.awayTeam.abbreviation;
-    const h = g.homeTeam.abbreviation;
-    teams.set(a, g.awayTeam.id);
-    teams.set(h, g.homeTeam.id);
-    if (gameByPair.has(`${a}::${h}`)) continue;
-    gameByPair.set(`${a}::${h}`, g.id);
-    gameByPair.set(`${h}::${a}`, g.id); // accept either orientation
-    gameTimes.set(g.id, g.date.getTime());
-  }
 
   // 5. Walk each parsed row and upsert StatsProjection entries.
+  let invalidLayouts = 0;
   for (const rowMatch of rowMatches) {
     const rowHtml = rowMatch[1];
     result.rowsParsed++;
@@ -207,23 +196,27 @@ export async function ingestStatsProjections(
     const team = extractTeam(rowHtml);
     const opponent = extractOpponent(rowHtml);
 
-    // Resolve player.
-    const player = team ? playerByTeam.get(teams.get(team) + ":" + canonName(playerNameRaw)) : null;
+    if (!team || !opponent) continue;
+    const matches = games.filter(({ homeTeam: home, awayTeam: away }) =>
+      (opponent.home !== false && home.abbreviation === team && away.abbreviation === opponent.code) ||
+      (opponent.home !== true && away.abbreviation === team && home.abbreviation === opponent.code));
+    if (matches.length !== 1) continue;
+    const game = matches[0];
+    const gameId = game.id;
+    result.rowsResolvedGame++;
+    if (+game.date <= Date.now()) continue;
+    const club = game.homeTeam.abbreviation === team ? game.homeTeam : game.awayTeam;
+    const player = playerByTeam.get(club.id + ":" + canonName(playerNameRaw));
     if (player) result.rowsResolvedPlayer++;
-
-    // Resolve game by (team, opponent) pair.
-    let gameId: string | null = null;
-    if (team && opponent) {
-      gameId = gameByPair.get(`${team}::${opponent}`) ?? null;
-    }
-    if (gameId) result.rowsResolvedGame++;
-
-    // Skip if we couldn't resolve to a game — without that we can't
-    // attach the projection anywhere meaningful.
-    if (!gameId || (gameTimes.get(gameId) ?? 0) <= Date.now()) continue;
 
     // Parse the stat columns.
     const center = extractCenterCells(rowHtml);
+    // An empty cell preserves its index. A missing or extra cell can shift
+    // every later projection, including minutes and the derived PRA.
+    if (center.length !== 11) {
+      invalidLayouts++;
+      continue;
+    }
     // Indexes: 0=PTS, 1=REB, 2=AST, 3=BLK, 4=STL, 5=FG%, 6=FT%, 7=3PM, 8=GP, 9=MIN, 10=TO
     const pts = center[0];
     const reb = center[1];
@@ -258,7 +251,7 @@ export async function ingestStatsProjections(
       continue;
     }
     for (const u of upserts) {
-      if ((gameTimes.get(gameId) ?? 0) <= Date.now()) break;
+      if (+game.date <= Date.now()) break;
       try {
         await prisma.statsProjection.upsert({
           select: { id: true },
@@ -288,6 +281,7 @@ export async function ingestStatsProjections(
         });
         result.projectionsWritten++;
       } catch (e) {
+        stopOnDatabaseOutage(e);
         result.errors.push(
           `upsert ${playerNameRaw} ${u.stat}: ${(e as Error).message}`,
         );
@@ -295,6 +289,7 @@ export async function ingestStatsProjections(
     }
   }
 
+  if (invalidLayouts) result.errors.push(`Skipped ${invalidLayouts} FantasyPros rows with unexpected stat columns`);
   if (result.rowsParsed && !result.rowsResolvedGame) {
     result.errors.push("No matching pregame team pairs found in the daily feed.");
   }

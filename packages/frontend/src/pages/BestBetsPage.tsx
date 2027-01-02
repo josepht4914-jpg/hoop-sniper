@@ -641,6 +641,7 @@ function BestBetCard({ bet, rank }: { bet: BestBet; rank: number }): JSX.Element
       )}
       {chartOpen && (
         <PlayerStatChartModal
+          before={Number.isFinite(Date.parse(bet.gameDate)) ? new Date(bet.gameDate).toISOString() : undefined}
           target={{
             playerId: bet.playerId,
             playerName: bet.playerName,

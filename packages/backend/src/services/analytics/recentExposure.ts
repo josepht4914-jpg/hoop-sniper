@@ -75,18 +75,9 @@ const EMPTY_CONTEXT: RecentBaselineContext = {
   defenderPresence: new Map(),
 };
 
-export async function loadRecentBaselineContext(
-  prisma: PrismaClient,
-  playerId: string,
-  windowSize = DEFAULT_WINDOW,
-  // Upper bound — only games BEFORE this date are considered. Same
-  // back-test leakage concern as scenarioBaseline: without an explicit
-  // upper bound, a future-game projection in a replay path could
-  // include the predicted game's own data. In live production this is
-  // just `new Date()` (now), so prod is unchanged. Caller passes the
-  // game.date when projecting a specific game.
-  asOf: Date = new Date(),
-): Promise<RecentBaselineContext> {
+async function recentGames(
+  prisma: PrismaClient, playerId: string, windowSize: number, asOf: Date,
+): Promise<RecentBaselineGame[]> {
   const logs = await prisma.playerGameLog.findMany({
     where: {
       playerId,
@@ -107,14 +98,8 @@ export async function loadRecentBaselineContext(
     orderBy: { game: { date: "desc" } },
     take: windowSize,
   });
-  if (logs.length === 0) return { ...EMPTY_CONTEXT, playerId };
+  if (logs.length === 0) return [];
 
-  // To know which side of the matchup the shooter was on, we look up
-  // the player's CURRENT team. Edge case: a player traded mid-window
-  // would be misclassified as opponent for pre-trade games. Acceptable
-  // for now — trades within a 7-game window are rare, and the worst-
-  // case is an exposure miss (no double-counting catch), not a wrong
-  // adjustment.
   const player = await prisma.player.findUnique({
     where: { id: playerId },
     select: { teamId: true },
@@ -123,7 +108,7 @@ export async function loadRecentBaselineContext(
 
   // Without player-at-game roster history, omit unmatched games from
   // contextual adjustments. Never assume a traded player was on the road.
-  const games: RecentBaselineGame[] = logs.filter(l => shooterTeamId && (
+  return logs.filter(l => shooterTeamId && (
     shooterTeamId === l.game.homeTeamId || shooterTeamId === l.game.awayTeamId
   )).map((l) => {
     const isHome = shooterTeamId === l.game.homeTeamId;
@@ -135,6 +120,28 @@ export async function loadRecentBaselineContext(
       shooterTeamId,
     };
   });
+}
+
+export async function loadRecentBaselineContext(
+  prisma: PrismaClient,
+  playerId: string,
+  windowSize = DEFAULT_WINDOW,
+  // Upper bound — only games BEFORE this date are considered. Same
+  // back-test leakage concern as scenarioBaseline: without an explicit
+  // upper bound, a future-game projection in a replay path could
+  // include the predicted game's own data. In live production this is
+  // just `new Date()` (now), so prod is unchanged. Caller passes the
+  // game.date when projecting a specific game.
+  asOf: Date = new Date(),
+  selected?: readonly RecentBaselineGame[],
+): Promise<RecentBaselineContext> {
+  const cutoff = new Date(Math.min(+asOf, Date.now()));
+  // Reuse the exact seven appearances whose minutes passed the baseline
+  // filter. This also saves the log and roster lookups for every shooter.
+  const games = selected
+    ? selected.slice(0, windowSize).filter(g => g.date < cutoff && g.shooterTeamId).map(g => ({ ...g }))
+    : await recentGames(prisma, playerId, windowSize, cutoff);
+  const shooterTeamId = games[0]?.shooterTeamId;
   if (!games.length) return { ...EMPTY_CONTEXT, playerId };
   const gameIds = games.map((g) => g.gameId);
   const opponentByGame = new Map(games.map(g => [g.gameId, g.opponentTeamId]));

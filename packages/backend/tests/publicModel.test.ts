@@ -288,3 +288,14 @@ test("keeps a new rotation player with a confirmed appearance and gives the prio
   noMinutes.preview.lastFiveGames = [];
   expect(await projectPublicGame(game, noMinutes.opts)).toEqual([]);
 });
+
+test("a cached pregame preview cannot mask an out designation at the lineup check", async () => {
+  const { opts, preview, request } = fixture();
+  const lineup = Date.parse(game.tip) - 30 * 60000;
+  expect(await getGameAvailability(game, { ...opts, now: new Date(lineup - 20000) })).toEqual([]);
+  preview.injuries[0].injuries.push(flag("3", "Out"));
+  const updated = { ...opts, now: new Date(lineup) };
+  await Promise.all([getGameAvailability(game, updated), getGameAvailability(game, updated)]);
+  expect(await getGameAvailability(game, updated)).toMatchObject([{ status:"Out" }]);
+  expect(request).toHaveBeenCalledTimes(2);
+});

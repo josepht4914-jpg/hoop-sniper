@@ -1,3 +1,4 @@
+import { stopOnDatabaseOutage } from "../observability/databaseAvailability";
 import { PrismaClient, Prisma } from "@prisma/client";
 import prisma from "../../db";
 
@@ -57,6 +58,7 @@ export interface PbpIngestResult {
     noCoords: number;
     unknownPlayer: number;
     unknownTeam: number;
+    invalidShot: number;
   };
 }
 
@@ -117,6 +119,8 @@ export async function ingestGamePlayByPlay(
   // the user's missing-shot games were stuck on this single bug.
   const nbaGameId = game.externalId.replace(/^(nbagame_|nba_)/, "");
 
+  if (!/^\d{10}$/.test(nbaGameId)) throw new Error("Invalid NBA game identifier");
+
   // Same browser-impersonation headers as nbaStats.ts — NBA's CDN
   // started 403-ing the bot-shaped UAs in May 2026.
   const res = await fetchImpl(PBP_URL(nbaGameId), {
@@ -132,6 +136,9 @@ export async function ingestGamePlayByPlay(
     throw new Error(`PBP fetch failed for ${nbaGameId}: ${res.status}`);
   }
   const json = (await res.json()) as RawPlayByPlay;
+  if (json.game?.gameId != null && json.game.gameId !== nbaGameId) {
+    throw new Error("Play-by-play belongs to a different game");
+  }
   const actions = json.game?.actions ?? [];
 
   // A backfill visits many games. Resolve only the distinct shooters whose
@@ -141,7 +148,7 @@ export async function ingestGamePlayByPlay(
     return type === "2pt" || type === "3pt";
   });
   const shots = attempts.filter((a): a is RawAction & { xLegacy: number; yLegacy: number } =>
-    typeof a.xLegacy === "number" && typeof a.yLegacy === "number");
+    Number.isFinite(a.xLegacy) && Number.isFinite(a.yLegacy));
   const shooterIds = new Set(shots.map(a => a.personId).filter(Number.isFinite));
   const [players, homeTeam, awayTeam] = await Promise.all([
     shooterIds.size ? prisma.player.findMany({
@@ -163,7 +170,7 @@ export async function ingestGamePlayByPlay(
     if (Number.isFinite(nbaId)) teamByNbaId.set(nbaId, t.id);
   }
 
-  const skip = { noCoords: attempts.length - shots.length, unknownPlayer: 0, unknownTeam: 0 };
+  const skip = { noCoords: attempts.length - shots.length, unknownPlayer: 0, unknownTeam: 0, invalidShot: 0 };
   const shotsFetched = attempts.length;
   let shotsWritten = 0;
 
@@ -184,16 +191,21 @@ export async function ingestGamePlayByPlay(
       skip.unknownPlayer++;
       continue;
     }
-    const teamId = a.teamId ? teamByNbaId.get(a.teamId) ?? null : null;
-    if (!teamId) {
-      // Allow-but-flag: some feed rows lack teamId — derive from player.
-      if (!playerEntry.teamId) {
-        skip.unknownTeam++;
-        continue;
-      }
+    // The feed's game-time club wins over the player's current assignment.
+    // A missing club can only fall back to a participant in this game.
+    const teamId = a.teamId == null ? playerEntry.teamId : teamByNbaId.get(a.teamId);
+    if (!teamId || (teamId !== game.homeTeamId && teamId !== game.awayTeamId)) {
+      skip.unknownTeam++;
+      continue;
     }
-    const made = (a.shotResult ?? "").toLowerCase() === "made";
-    const shotValue = a.shotValue ?? (type === "3pt" ? 3 : 2);
+    const outcome = typeof a.shotResult === "string" ? a.shotResult.toLowerCase() : undefined;
+    const shotValue = type === "3pt" ? 3 : 2;
+    if ((outcome !== "made" && outcome !== "missed") || !Number.isSafeInteger(a.actionNumber) ||
+        a.actionNumber < 0 || (a.shotValue != null && a.shotValue !== shotValue)) {
+      skip.invalidShot++;
+      continue;
+    }
+    const made = outcome === "made";
     const zone = deriveShotZone(a.xLegacy, a.yLegacy, shotValue);
     const externalId = `nba_shot_${nbaGameId}_${a.actionNumber}`;
     if (existingIds.has(externalId)) continue;
@@ -201,7 +213,7 @@ export async function ingestGamePlayByPlay(
       externalId,
       gameId: game.id,
       playerId: playerEntry.id,
-      teamId: teamId ?? playerEntry.teamId,
+      teamId,
       period: a.period ?? 1,
       timeRemaining: clockToMmSs(a.clock),
       x: a.xLegacy,
@@ -224,7 +236,7 @@ export async function ingestGamePlayByPlay(
     actionsSeen: actions.length,
     shotsFetched,
     shotsWritten,
-    shotsSkipped: skip.noCoords + skip.unknownPlayer + skip.unknownTeam,
+    shotsSkipped: skip.noCoords + skip.unknownPlayer + skip.unknownTeam + skip.invalidShot,
     skipReasons: skip,
   };
 }
@@ -270,20 +282,18 @@ export async function backfillMissingPlayByPlay(
   const skipIfHasShots = opts.skipIfHasShots ?? true;
   const maxGames = opts.maxGames ?? 200;
 
-  const games = await db.game.findMany({
+  // Filter before LIMIT so a run of complete games cannot hide a gap.
+  const todo = await db.game.findMany({
     where: {
-      homeScore: { not: null },
-      awayScore: { not: null },
-      ...(opts.since ? { date: { gte: opts.since } } : {}),
+      homeScore: { gt: 0 }, awayScore: { gt: 0 },
+      NOT: { homeScore: { equals: db.game.fields.awayScore } },
+      date: { ...(opts.since ? { gte: opts.since } : {}), lt: new Date() },
+      ...(skipIfHasShots ? { shots: { none: {} } } : {}),
     },
-    orderBy: { date: "desc" }, // newest-first — user sees latest games populated soonest
-    select: { id: true, _count: { select: { shots: true } } },
-    take: maxGames * 2, // oversample since we filter
+    orderBy: [{ date: "desc" }, { id: "desc" }],
+    select: { id: true },
+    take: maxGames,
   });
-
-  const todo = skipIfHasShots
-    ? games.filter((g) => g._count.shots === 0).slice(0, maxGames)
-    : games.slice(0, maxGames);
 
   let gamesIngested = 0;
   let gamesFailed = 0;
@@ -296,6 +306,7 @@ export async function backfillMissingPlayByPlay(
       gamesIngested++;
       shotsWritten += r.shotsWritten;
     } catch (err) {
+      stopOnDatabaseOutage(err);
       gamesFailed++;
       opts.logger?.warn?.({ gameId: g.id, err: (err as Error).message }, "PBP ingest failed");
     }

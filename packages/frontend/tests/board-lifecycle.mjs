@@ -15,6 +15,7 @@ const browser = await chromium.launch({ headless: true, executablePath: process.
 const start = Date.parse("2026-12-26T17:00:00Z");
 const minute = 60_000;
 const tick = d => new Date(start + d * minute).toISOString();
+const tip = new Date(start + 54 * minute + 15_000).toISOString();
 const prices = [
   {line:21,mid:24,version:"v36",observed: -3},
   {line:22,mid:24,version:"v36",observed: 12},
@@ -22,7 +23,7 @@ const prices = [
 ];
 const pick = i => {
   const {line,mid,version,observed} = prices[i];
-  return { gameId:"g", gameLabel:"DAL @ BOS", gameDate:tick(54), playerId:"p", playerName:"QA Player",
+  return { gameId:"g", gameLabel:"DAL @ BOS", gameDate:tip, playerId:"p", playerName:"QA Player",
     teamAbbr:"BOS", stat:"points", side:"over", bookLine:line, bookSource:"QA",
     modelLow:18, modelMid:mid, modelHigh:29, edge:mid-line, strengthTier:"moderate", score:2,
     expertAgree:0,expertDisagree:0,generatedAt:tick(i === 2 ? 40 : -4), observedAt:tick(observed),
@@ -115,6 +116,12 @@ try {
   await a.label(2).waitFor();
   const beforeTip = a.calls.board;
   await advance(6);
+  // The clock started one second past the minute. The pick must still
+  // be shareable at 17:54:14.999 and close at 17:54:15 without polling.
+  await context.clock.fastForward(13_999);
+  await a.page.getByRole("button",{name:"Share",exact:true}).waitFor();
+  assert.equal(await a.page.getByRole("region",{name:"Archived picks"}).count(),0);
+  await context.clock.fastForward(1);
   await a.page.getByRole("region",{name:"Archived picks"}).waitFor();
   assert.equal(await a.page.getByRole("button",{name:"Share",exact:true}).count(),0);
   assert.equal(a.calls.board,beforeTip,"local tip lock should require zero reads");

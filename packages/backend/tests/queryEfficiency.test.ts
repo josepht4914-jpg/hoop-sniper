@@ -104,7 +104,7 @@ test("one schedule read feeds two team contexts per game using bound values", as
   const client = {
     team: { findMany: async () => [homeTeam, awayTeam] }, game: { findMany }, $executeRaw: execute,
   } as unknown as PrismaClient;
-  expect(await recomputeTeamScheduleContext(client)).toEqual({ teamsProcessed: 2, rowsWritten: 4 });
+  expect(await recomputeTeamScheduleContext(client, { sinceDate: date })).toEqual({ teamsProcessed: 2, rowsWritten: 4 });
   expect(findMany).toHaveBeenCalledTimes(1);
   expect(execute).toHaveBeenCalledTimes(1);
   const values = execute.mock.calls[0][1].values;
@@ -112,6 +112,14 @@ test("one schedule read feeds two team contexts per game using bound values", as
   expect(values.slice(8, 11)).toEqual(["g2", "a", 0]);
   expect(values.slice(16, 19)).toEqual(["g1", "b", 99]);
   expect(values.slice(24, 27)).toEqual(["g2", "b", 0]);
+
+  await recomputeTeamScheduleContext(client, { sinceDate: games[1].date, through: games[1].date });
+  const limited = execute.mock.calls[1][1].values;
+  expect(limited).toHaveLength(16);
+  expect(limited.slice(0, 3)).toEqual(["g2", "a", 0]);
+  expect(limited.slice(8, 11)).toEqual(["g2", "b", 0]);
+  expect(findMany.mock.calls[1][0].where.date.lte).toEqual(games[1].date);
+  expect(+findMany.mock.calls[1][0].where.date.gte).toBeLessThan(+date);
 });
 
 test("injury dedup and clearance use the same latest report query", async () => {
@@ -122,7 +130,7 @@ test("injury dedup and clearance use the same latest report query", async () => 
     { id: "d", firstName: "D", lastName: "Test", team: awayTeam },
   ] as never);
   const reports = jest.spyOn(prisma, "$queryRaw").mockResolvedValue([
-    { id: "1", playerId: "a", status: "out", note: null },
+    { id: "1", playerId: "a", status: "out", note: null, reportedAt: new Date(Date.now() - 60_000) },
     { id: "2", playerId: "b", status: "out", note: null },
     { id: "3", playerId: "c", status: "active", note: null },
     { id: "4", playerId: "d", status: "out", note: null },
@@ -133,8 +141,8 @@ test("injury dedup and clearance use the same latest report query", async () => 
     injuries: [{ displayName: homeTeam.name, injuries: [{ athlete: { displayName: "A Test" }, status: "out" }] }],
   }) });
   expect(reports).toHaveBeenCalledTimes(1);
-  expect(result.injuriesTouched).toBe(1);
-  expect(touch).toHaveBeenCalledWith(expect.objectContaining({ where: { id: { in: ["1"] } } }));
+  expect(result.injuriesTouched).toBe(0);
+  expect(touch).not.toHaveBeenCalled();
   expect(result.injuriesCleared).toBe(1);
   expect(create.mock.calls[0][0].data).toMatchObject({ playerId: "b", status: "active" });
 });

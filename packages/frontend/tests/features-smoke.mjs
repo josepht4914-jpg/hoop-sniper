@@ -46,7 +46,7 @@ const projection = {
 };
 const quote = {book:"QA", market:"spread", team:"BOS", line:-5, fetchedAt:new Date(Date.now()-300_000).toISOString()};
 const propGames = [25,21,18,21,23].map((points,i) => ({
-  gameId:"p"+i, date:new Date(Date.UTC(2026,11,15-i,18)).toISOString(),
+  gameId:"p"+i, date:new Date(Date.now()-(i+1)*86400000).toISOString(),
   opponent:i === 0 ? "—" : "DAL", isHome:i === 0 ? null : true, minutes:31, points,
 }));
 const profileGames = Array.from({length:21}, (_,i) => ({
@@ -105,12 +105,15 @@ async function checkFeatures(width, height, touch) {
   const photos = [];
   const espn = id => "https://a.espncdn.com/i/headshots/nba/players/full/" + id + ".png";
   const nba = id => "https://cdn.nba.com/headshots/nba/latest/260x190/" + id + ".png";
+  let rosterDown = false;
   let withMatchup = false;
   let graded = false;
   let inboxReads = 0;
   let feedbackSent;
   let invalidFeedback = true;
+  let lineTip = game.date;
   let projected = projection;
+  let issued = new Date(Date.now() - 360_000).toISOString();
   let propLines = {alex:[{book:"Second", market:"player_points", playerName:"Alex East",
     playerId:"alex", line:25, fetchedAt:capturedAt}]};
   let totals = [{book:"QA",market:"total",line:221.1,fetchedAt:capturedAt}];
@@ -145,12 +148,12 @@ async function checkFeatures(width, height, touch) {
     if (path === "games/upcoming") return data([game]);
     if (path === "games/calibration") return data({reconciledCount:0, rollingSampleSize:0});
     if (path === "games/qa/matchup") return gameDown ? failure() : data({
-      game, generatedAt:projected.markets && new Date(Date.now()-60_000).toISOString(), summary: "Recovered matchup fixture.", homeMismatchScore: 0.11, awayMismatchScore: 0.24,
+      game, generatedAt:issued, summary: "Recovered matchup fixture.", homeMismatchScore: 0.11, awayMismatchScore: 0.24,
       homeOffenseTendencies: [], awayOffenseTendencies: [], homeDefenseTendencies: [],
       awayDefenseTendencies: [], playerProjections: [projectionPlayer], modelProjection: projected,
     });
     if (path === "games/qa/lines") return linesDown ? failure() : data({
-      gameId:"qa", homeTeam:"BOS", awayTeam:"DAL", spread:spreads, total:totals, h2h:[], playerProps:propLines,
+      gameId:"qa", tip:lineTip, homeTeam:"BOS", awayTeam:"DAL", spread:spreads, total:totals, h2h:[], playerProps:propLines,
       fetchedAt: new Date().toISOString(), errors:[],
     });
     if (path === "games/best-bets") return json({data:[pick], gameBets:[], totalQualifying:1, totalQualifyingGames:0});
@@ -164,9 +167,12 @@ async function checkFeatures(width, height, touch) {
       const limit = url.searchParams.get("limit");
       if (limit === "10") return data({games:[null]});
       if (limit === "20") return data({games:[propGames[1],{...propGames[0],minutes:0}]});
-      return data({games:propGames});
+      // An older API may ignore the cutoff. The chart must independently
+      // hide this game as well as any later result.
+      return data({games:[{...propGames[0], gameId:"target", date:game.date, points:55}, ...propGames]});
     }
     if (path === "players") {
+      if (rosterDown) return failure();
       const search = url.searchParams.get("search") ?? "";
       const directory = url.searchParams.get("directory") === "1";
       const source = directory ? [...players, { id:"espn_206", firstName:"New", lastName:"Arrival",
@@ -268,6 +274,7 @@ async function checkFeatures(width, height, touch) {
   await activate(page.getByRole("button", {name:/Take Under 25\.0/i}));
   const propChart = page.getByRole("dialog");
   await propChart.getByText(/4 of 4 decided games/).waitFor();
+  assert.ok(calls.some(c => c.includes("recent-games?") && new URL(c,baseURL).searchParams.get("before") === game.date));
   assert.match(await propChart.innerText(), /Under 25\.0.*1 push/s);
   await activate(propChart.getByRole("button", {name:"Close"}));
   propLines = {};
@@ -278,8 +285,31 @@ async function checkFeatures(width, height, touch) {
     await page.evaluate(() => sessionStorage.clear());
     await visit("/games/qa");
   };
+  const validIssue = issued;
+  for (const invalid of [undefined, "bad timestamp", "2026-01-01", new Date(Date.now() + 1800000).toISOString()]) {
+    issued = invalid;
+    await revisit();
+    await page.getByText(/Forecast time unverified/).waitFor();
+    assert.doesNotMatch(await page.locator("main").innerText(), /Take (BOS|DAL|Over|Under)/i);
+  }
+  issued = validIssue;
+  // A newer lines response can know about a moved tip before the cached forecast does.
+  const shareText = async () => {
+    await page.evaluate(() => Object.defineProperty(navigator, "share", {
+      configurable: true, value: async ({ text }) => { window.__shared = text; },
+    }));
+    await activate(page.getByRole("button", { name: "Share", exact: true }).first());
+    return page.evaluate(() => window.__shared);
+  };
+  lineTip = new Date(Date.now() - 60000).toISOString();
+  await revisit();
+  await page.getByText(/Forecast time unverified/).waitFor();
+  assert.doesNotMatch(await page.locator("main").innerText(), /Take (BOS|DAL|Over|Under)/i);
+  assert.doesNotMatch(await shareText(), /favors|win probability|projected total/i);
+  lineTip = game.date;
   await revisit();
   await page.getByText(/Take DAL \+5\.0/i).first().waitFor();
+  assert.match(await shareText(), /model favors Boston Celtics/i);
   assert.match(await page.locator("main").innerText(), /Model BOS −1\.0 · best edge \+4\.0 pts/i);
   // If the live sheet disappears, only the saved pregame quote applies.
   await page.getByRole("button", {name:/Take Over 21\.0/i}).waitFor();
@@ -299,6 +329,7 @@ async function checkFeatures(width, height, touch) {
   // Opening home -1 would pick BOS on a +3 margin. The quote captured
   // with this forecast is -7, yielding the opposite side.
   spreads = [{ ...quote, line: -1 }];
+  issued = new Date(Date.now()-60_000).toISOString();
   projected = { ...projected, impliedMargin:3,
     markets: { observedAt: capturedAt, spreadBook: "Paired", homeSpread: -7 } };
   await revisit();
@@ -306,11 +337,13 @@ async function checkFeatures(width, height, touch) {
   assert.doesNotMatch(await page.locator("main").innerText(), /Take BOS/i);
   const originalGame = { ...game };
   Object.assign(game, { isFinal: true, homeScore: 112, awayScore: 110, date: new Date(Date.now() - 10_000).toISOString() });
+  lineTip = game.date;
   await revisit();
   await page.getByText(/Closed · Pregame comparison only/).first().waitFor();
   await page.getByText(/Pregame DAL \+7\.0/i).first().waitFor();
   assert.doesNotMatch(await page.locator("main").innerText(), /Take (BOS|DAL|Over|Under)/i);
   Object.assign(game, originalGame);
+  lineTip = game.date;
   console.log("Game retries, signed spreads, exact totals, saved, live and closed quotes passed");
   await visit("/best-bets");
   const prop = page.locator(".lfg-bet-row").first();
@@ -479,6 +512,14 @@ async function checkFeatures(width, height, touch) {
   await text("Got it. Thanks.");
   assert.equal(feedbackSent.email, "fixture@example.test");
   assert.equal(feedbackSent.message, "Fixture only. No network submission.");
+  if (width === 390 || width === 1280) {
+    await activate(page.locator(".fb-close"));
+    await page.waitForTimeout(400);
+    await activate(button("Send feedback"));
+    await message.fill("Keep my second draft.");
+    await page.waitForTimeout(1600);
+    assert.equal(await message.inputValue(), "Keep my second draft.");
+  }
   await visit("/feedback");
   const guestInbox = "Operator access is required to view submissions.";
   await text(guestInbox);
@@ -487,7 +528,12 @@ async function checkFeatures(width, height, touch) {
   assert.equal(inboxReads,0);
   await activate(unlockLink);
   await button("Unlock").waitFor();
+  rosterDown = true;
   await visit("/matchups");
+  const retryRoster = button("Retry head-to-head");
+  await retryRoster.waitFor();
+  rosterDown = false;
+  await activate(retryRoster);
   for (const name of ["East","West"]) {
     await page.getByRole("combobox").first().fill(name);
     await activate(page.getByRole("option").filter({hasText:name}).first());

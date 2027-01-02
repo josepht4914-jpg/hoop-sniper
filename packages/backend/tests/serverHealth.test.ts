@@ -19,6 +19,18 @@ describe("public API failure responses", () => {
     await app.close();
     jest.restoreAllMocks();
   });
+  test("a quota denial on feedback stops subsequent public writes across routes", async () => {
+    const denied = new Prisma.PrismaClientInitializationError("quota exceeded", "6", "P1001");
+    const create = jest.spyOn(prisma.feedback, "create").mockRejectedValue(denied);
+    for (const url of ["/api/feedback", "/api/feedback", "/api/subscribers/identify",
+      "/api/analytics/estimate", "/api/players/p/game-shots/fetch"]) {
+      const res = await app.inject({ method: "POST", url, payload: { message: "valid feedback" } });
+      expect(res.statusCode).toBe(503);
+      expect(Number(res.headers["retry-after"])).toBeGreaterThan(3500);
+    }
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
   test("health requires a successful database probe and retries only after the cooldown", async () => {
     const now = Date.now();
     const clock = jest.spyOn(Date, "now").mockReturnValue(now);

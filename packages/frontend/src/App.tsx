@@ -134,7 +134,10 @@ function PrimaryNav() {
   // the visible nav surface.
   const visibleLinks = NAV_LINKS.filter((l) => !l.adminOnly || isAdmin);
   return (
-    <nav className={"lfg-nav" + (isAdmin ? " with-operator" : "")} aria-label="Primary">
+    <nav className={"lfg-nav" + (isAdmin ? " with-operator" : "")} aria-label="Primary"
+      onBlur={event => {
+        if (open && event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+      }}>
       <NavLink to="/" className="lfg-nav-brand" aria-label="Hoop Sniper home">
         <Logo size={26} />
         <span>Hoop Sniper</span>

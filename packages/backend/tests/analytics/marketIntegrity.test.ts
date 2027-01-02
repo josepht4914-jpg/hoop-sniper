@@ -6,7 +6,7 @@ import {
   getSourceAccuracy,
   getSourceWeights,
 } from "../../src/services/consensus/expertSourceAccuracy";
-import { agreementForLeaning, loadExpertAgreement } from "../../src/services/consensus/expertConsensus";
+import { agreementForLeaning, loadExpertAgreement, supportedPra } from "../../src/services/consensus/expertConsensus";
 import { computeBestBets } from "../../src/services/bestBets/computeBestBets";
 import { getOrComputeSnapshot, writeSnapshot } from "../../src/services/bestBets/bestBetsSnapshot";
 import {
@@ -276,7 +276,7 @@ function marketDb(predictions: unknown[] = [], analyses: unknown[] = []) {
     expertPick: { findMany: async () => [], groupBy: async () => [] },
     $queryRaw: async () => [],
     matchupPrediction: { findMany: async () => predictions },
-    dailyBestBetSnapshot: { upsert },
+    dailyBestBetSnapshot: { upsert, findUnique: async () => null, createMany: async () => ({ count: 1 }) },
   });
   return { db, games, upsert };
 }
@@ -290,12 +290,13 @@ it.each([
   expect(games.mock.calls[0][0].where.date).toEqual({ gte: new Date(start), lt: new Date(end) });
 });
 it("uses one time for scheduler calculation, key and saved timestamp", async () => {
-  const { db, games, upsert } = marketDb();
+  const { db, games } = marketDb();
+  const create = jest.fn().mockResolvedValue({ count: 1 });
+  db.dailyBestBetSnapshot.createMany = create;
   const asOf = new Date("2026-12-22T19:00Z");
   await writeSnapshot(db, "scheduler", { now: asOf });
   expect(games.mock.calls[0][0].where.date.gte).toEqual(new Date("2026-12-22T06:00Z"));
-  expect(upsert.mock.calls[0][0].create.computedAt).toEqual(asOf);
-  expect(upsert.mock.calls[0][0].update.computedAt).toEqual(asOf);
+  expect(create.mock.calls[0][0].data[0].computedAt).toEqual(asOf);
 });
 const forecast = {
   gameId: "g",
@@ -414,6 +415,10 @@ it("binds quote to exact event, roster, home/away name and original timestamp", 
         betTypeID: "ou",
         sideID: "over",
         byBookmaker: { fixture: { overUnder: val, odds: "-110" } },
+      },
+      u: {
+        periodID: "game", statID: "points", statEntityID: "all", betTypeID: "ou", sideID: "under",
+        byBookmaker: { fixture: { overUnder: "219.5" } },
       },
       t: {
         periodID: "game",
@@ -562,6 +567,23 @@ it("refuses to lock model training rows for a missing or already scored game", a
     expect(createMany).not.toHaveBeenCalled();
   }
 });
+it("defers an absent player until the rest of the box accounts for the final", async () => {
+  const update = jest.fn();
+  const logs = Array.from({length: 10}, (_, i) => ({ ...box, playerId: "other" + i, points: i ? 22 : 21, minutes: 48 }));
+  const db = dbAs({
+    game: { findUnique: async () => final },
+    playerPropPrediction: { findMany: async () => [vote], update },
+    playerGameLog: { findMany: async () => logs },
+    $queryRaw: async () => [],
+  });
+  const last = logs.pop()!;
+  expect((await reconcilePlayerPropPredictions(db)).pending).toBe(1);
+  expect(update).not.toHaveBeenCalled();
+  logs.push(last);
+  await reconcilePlayerPropPredictions(db);
+  expect(update.mock.calls[0][0].data).toMatchObject({ dnp: true, hitOver: null });
+});
+
 it("handles late game logs, short appearances and unchanged pushes without grading tied games", async () => {
   async function gradeProp(
     score: typeof final,
@@ -784,6 +806,29 @@ const revisedAnalysis = {
   }],
 };
 
+it("does not grade a moved game's old lines, winners, or player picks", async () => {
+  const report = { ...revisedAnalysis, modelProjection: { issuedTip: tip.toISOString(), homeWinProb: 0.73 } };
+  const score = { ...final, matchupAnalyses: [report] };
+  expect(await resultRow({}, score, [originalProp])).toMatchObject({
+    total: null, spread: null, unpairedSpread: null, moneyline: null, hadPrediction: false, players: [],
+  });
+});
+
+it("requires real book names for every graded market", async () => {
+  expect(await resultRow({ bookSpreadBook: "unknown", bookTotalBook: "book" }, final,
+    [{ ...originalProp, bookLineSource: null }])).toMatchObject({
+    spread: { ats: null }, total: null, players: [],
+  });
+});
+
+it("does not grade an explicitly in-play prop with a pre-tip timestamp", async () => {
+  const report = JSON.parse(JSON.stringify(revisedAnalysis));
+  report.generatedAt = revisedAnalysis.generatedAt;
+  report.playerProjections[0].projections[0].bookLine.isPregame = false;
+  const row = await resultRow({}, { ...final, matchupAnalyses: [report] }, []);
+  expect(row.players).toEqual([]);
+});
+
 it("grades a locked player quote with the model forecast captured alongside it", async () => {
   const score = { ...final, matchupAnalyses: [revisedAnalysis] };
   const { players } = await resultRow({}, score, [originalProp]);
@@ -793,6 +838,8 @@ it("grades a locked player quote with the model forecast captured alongside it",
     actualPoints: 23, hit: "above", teamAbbr: "BOS",
     gradedAgainstBaseline: { line: 21, lean: "under", result: "lost", lineBook: "First" },
   });
+  const rescheduled = await resultRow({}, score, [{ ...originalProp, leaning: "void" }]);
+  expect(rescheduled.players[0]).toMatchObject({ modelMid: 24, gradedAgainstBaseline: { lineBook: "Later" } });
   const unlocked = await resultRow({}, score, [{ ...originalProp, predictedAt: past }]);
   expect(unlocked.players[0]).toMatchObject({
     modelMid: 24, gradedAgainstBaseline: { line: 22, lean: "over", result: "won", lineBook: "Later" },
@@ -999,4 +1046,12 @@ it("clears source weights after committed grades even if the next batch cannot b
   await expect(reconcileExpertPicks(db)).rejects.toThrow("second batch");
   expect((await getSourceWeights(db)).A).toBeCloseTo(1.5);
   expect(query).toHaveBeenCalledTimes(2);
+});
+
+
+it("requires direct three-stat evidence for a PRA pick", () => {
+  const title = "Over 23.5 Pts+Reb";
+  expect(supportedPra("Pts+Reb", title)).toBe(false);
+  expect(supportedPra("PRA", title)).toBe(false);
+  expect(supportedPra("Pts + Reb + Ast", "Over 24 Pts + Reb + Ast")).toBe(true);
 });

@@ -3,6 +3,17 @@
 export function readStatsTable(
   json: unknown,
   name: string,
+) {
+  const table = readStatsTableShape(json, name);
+  // Column lookups by name are ambiguous even if every row is well-formed.
+  return table && new Set(table.headers).size === table.headers.length ? table : null;
+}
+
+// Game logs classify duplicate and missing columns together, separately
+// from a malformed table. That reader validates both before decoding rows.
+export function readStatsTableShape(
+  json: unknown,
+  name: string,
 ): { headers: string[]; rowSet: unknown[][] } | null {
   if (!json || typeof json !== "object" || !("resultSets" in json) || !Array.isArray(json.resultSets)) {
     return null;

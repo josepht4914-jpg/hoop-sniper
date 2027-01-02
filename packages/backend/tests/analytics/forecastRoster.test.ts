@@ -3,6 +3,7 @@ import { activePlayers, rosterSnapshot } from "../../src/services/ingest/activeR
 import { forecastRoster, marketPlayers } from "../../src/services/analytics/forecastRoster";
 import { buildTeamContext } from "../../src/services/analytics/matchupAnalyzer";
 import { liveTeamMissing } from "../../src/services/analytics/eloEngine";
+import { loadEffectsForBeneficiary } from "../../src/services/analytics/teammateOutEffects";
 
 jest.mock("../../src/services/ingest/activeRoster", () => ({ activePlayers: jest.fn(), rosterSnapshot: jest.fn() }));
 const active = jest.mocked(activePlayers);
@@ -27,6 +28,21 @@ test("pregame matching keeps traded IDs on the right side and never filters a re
   expect(active).not.toHaveBeenCalled();
   active.mockReturnValue({});
   expect(forecastRoster(game)).toEqual(original);
+});
+
+test("a former teammate cannot trigger a return effect between model fits", async () => {
+  const findMany = jest.fn().mockResolvedValue([]);
+  const db = { teammateOutEffect: { findMany } } as unknown as PrismaClient;
+  await loadEffectsForBeneficiary(db, "scorer", game.date, "A");
+  expect(findMany.mock.calls[0][0].where).toEqual({
+    beneficiaryId: "scorer", computedAt: { lte: game.date },
+    outTeammate: { teamId: "A", id: { in: ["two-way"] } },
+  });
+  const past = new Date(now - 1);
+  await loadEffectsForBeneficiary(db, "scorer", past, "A");
+  expect(findMany.mock.calls[1][0].where).toEqual({
+    beneficiaryId: "scorer", computedAt: { lte: past }, outTeammate: { teamId: "A" },
+  });
 });
 
 test("a waived player with recent shots and high impact cannot displace a rostered contributor", async () => {

@@ -422,3 +422,18 @@ test("sequential feed and Best Bets visitors share even a memory-only board unti
     expect(read).toHaveBeenCalledTimes(3);
   } finally { clock.mockRestore(); await app.close(); }
 });
+
+test("a public injury fallback cannot erase the last model timestamp", async () => {
+  const { service, t, deps } = fixture();
+  t.now = tip - 4 * h;
+  await service.acceptModels([model(t.now)]);
+  deps.availability.mockResolvedValue([{ name: "Three", team: "NY", status: "Out" }]);
+  t.now = tip - 3 * h;
+  const old = model(tip - 5 * h);
+  old.players = old.players.map(p => ({ ...p, pts: 0 }));
+  await service.acceptModels([old]);
+  expect(service.read()?.games[0].source).toBe("public");
+  t.now = tip - h / 2;
+  await service.tick();
+  expect(service.read()?.games[0]).toMatchObject({ phase: "lineup", source: "public", players });
+});

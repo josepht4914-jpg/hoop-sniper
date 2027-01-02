@@ -25,6 +25,7 @@ const STAT_LABEL: Record<StatKind, string> = {
 
 export function PlayerStatChartModal({
   target,
+  before,
   onClose,
 }: {
   target: {
@@ -34,6 +35,7 @@ export function PlayerStatChartModal({
     line: number;
     side: "over" | "under";
   };
+  before?: string;
   onClose: () => void;
 }) {
   const [games, setGames] = useState<PlayerRecentGame[] | null>(null);
@@ -46,13 +48,14 @@ export function PlayerStatChartModal({
     setLoading(true);
     setGames(null);
     setErr(null);
-    fetchPlayerRecentGames(target.playerId, windowSize)
+    fetchPlayerRecentGames(target.playerId, windowSize, 0, before)
       .then((r) => {
         const recent = r?.data?.games;
         if (!Array.isArray(recent) || recent.some(g => !g || typeof g !== "object")) {
           throw new Error("Recent game data is unavailable.");
         }
-        if (!cancelled) setGames(recent);
+        // Also enforce the cutoff if an older API is still serving traffic.
+        if (!cancelled) setGames(before ? recent.filter(g => Date.parse(g.date) < Date.parse(before)) : recent);
       })
       .catch((e) => {
         if (!cancelled) setErr((e as Error).message);
@@ -63,7 +66,7 @@ export function PlayerStatChartModal({
     return () => {
       cancelled = true;
     };
-  }, [target.playerId, windowSize]);
+  }, [target.playerId, windowSize, before]);
 
   // Close on Escape key.
   useEffect(() => {
@@ -152,7 +155,7 @@ export function PlayerStatChartModal({
                 marginTop: 4,
               }}
             >
-              {STAT_LABEL[target.stat]} · pick:{" "}
+              {before && "Before tip · "}{STAT_LABEL[target.stat]} · pick:{" "}
               <strong
                 style={{
                   color: target.side === "over" ? "var(--success)" : "var(--danger)",

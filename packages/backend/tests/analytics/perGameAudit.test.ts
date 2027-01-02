@@ -144,3 +144,17 @@ test.each(["from=2026-02-30","from=2026-04-02&to=2026-03-02"])("rejects invalid 
     expect((await app.inject({method:"GET",url:"/api/"+path+query})).statusCode).toBe(400);
   }
 });
+
+test("archived charts exclude the forecast game before paging or counting", async () => {
+  const { query } = mockData([log]);
+  const cutoff = new Date("2025-02-01T23:00:00.000Z");
+  const path = "/api/players/p/recent-games?limit=5&before=";
+  const response = await app.inject({ url: path + cutoff.toISOString() });
+  expect(response.statusCode).toBe(200);
+  expect(query.mock.calls[0][0]).toMatchObject({ where: { game: { date: { lt: cutoff } } }, take: 5 });
+  expect(prisma.playerGameLog.count).toHaveBeenCalledWith(expect.objectContaining({
+    where: expect.objectContaining({ game: expect.objectContaining({ date: { lt: cutoff } }) }),
+  }));
+  expect((await app.inject({ url: path + "invalid" })).statusCode).toBe(400);
+  expect(query).toHaveBeenCalledTimes(1);
+});

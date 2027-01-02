@@ -1,3 +1,4 @@
+import { stopOnDatabaseOutage } from "../services/observability/databaseAvailability";
 import { forecastPublication } from "../services/analytics/publishForecast";
 import { forecastMatchesTip } from "../services/analytics/marketPair";
 import type { AccuracyLedger } from "../services/analytics/accuracy";
@@ -24,7 +25,7 @@ const LINES_TTL_MS = 5 * 60_000;
 // writes evict these immediately. Keep a time bound when the scheduler is off.
 const upcomingCache = new Map<string, { expiresAt: number; payload: unknown }>();
 const pendingSlates = new Map<string, Promise<unknown>>();
-const matchupCache = new Map<string, { expiresAt: number; payload: unknown }>();
+const matchupCache = new Map<string, { expiresAt: number; payload: unknown; frozen: boolean }>();
 let generation = 0;
 export function clearGameCaches() {
   generation++;
@@ -129,8 +130,8 @@ export async function gamesRoutes(
     // Older builds could create a forecast after the game started.
     // Do not surface those summaries as if they were pregame records.
     for (const game of rows) {
-      // Keep this compact query free of model JSON. Conservatively suppress
-      // a pregame preview if the game changed after the report was issued.
+      // Compare the small model summary's issued tip even after the rescheduled
+      // game starts. Keep player projections and breakdowns out of this query.
       game.matchupAnalyses = game.matchupAnalyses.filter((a) =>
         a.generatedAt < game.date && forecastMatchesTip(a, game));
     }
@@ -143,7 +144,7 @@ export async function gamesRoutes(
     // function of recent H2H state; cheap (one indexed query for the
     // playoff teams' last 30 days).
     const seriesContexts = await computeSeriesContexts(prisma, rows).catch(
-      () => new Map(),
+      error => { stopOnDatabaseOutage(error); return new Map(); },
     );
 
     const payload = {
@@ -199,12 +200,14 @@ export async function gamesRoutes(
 
     const forced = refresh === "1" || refresh === "true";
     const hit = matchupCache.get(id);
-    if (!forced && hit && hit.expiresAt > Date.now()) return hit.payload;
+    if (hit && (hit.frozen || !forced) && hit.expiresAt > Date.now()) return hit.payload;
     let version = generation;
-    const remember = <T>(payload: T, tip: number) => {
-      if (generation === version && tip > Date.now()) {
+    const remember = <T>(payload: T, tip: number, frozen = false) => {
+      if (generation === version && (frozen || tip > Date.now())) {
         if (matchupCache.size >= 48) matchupCache.delete(matchupCache.keys().next().value!);
-        matchupCache.set(id, { expiresAt: Math.min(tip, Date.now() + 10 * 60_000), payload });
+        // Final games have no mutable forecast. Bound score staleness even without invalidation.
+        const expiresAt = frozen ? Date.now() + 60_000 : Math.min(tip, Date.now() + 10 * 60_000);
+        matchupCache.set(id, { expiresAt, payload, frozen });
       }
       return payload;
     };
@@ -256,7 +259,7 @@ export async function gamesRoutes(
         if (!cached || cached.generatedAt >= game.date || !forecastMatchesTip(cached, game)) {
           return reply.code(404).send({ error: true, message: noForecast, statusCode: 404 });
         }
-        return { data: { ...cached, game: gameMeta }, cached: true };
+        return remember({ data: { ...cached, game: gameMeta }, cached: true }, +game.date, !!gameMeta?.isFinal);
       }
       const cachedProjectionList = Array.isArray(cached?.playerProjections)
         ? (cached?.playerProjections as Array<Record<string, unknown>>)
@@ -535,6 +538,7 @@ export async function gamesRoutes(
           take: 1,
           select: {
             generatedAt: true,
+            modelProjection: true,
             homeMismatchScore: true,
             awayMismatchScore: true,
             summary: true,

@@ -192,6 +192,10 @@ export async function eloRoutes(app: FastifyInstance): Promise<void> {
         const selfScore = r.isHome ? g.homeScore : g.awayScore;
         const oppScore = r.isHome ? g.awayScore : g.homeScore;
         const mov = r.marginOfVictory; // signed from this team's perspective
+        // A correction can reach the scoreboard before the Elo rebuild.
+        if (selfScore == null || oppScore == null || selfScore - oppScore !== mov ||
+            r.won !== (mov > 0) || mov === 0 ||
+            (r.isHome ? g.homeTeam.id : g.awayTeam.id) !== teamId) return null;
         const absMov = Math.abs(mov);
         // The persisted Elo history retains pregame ratings, but not the
         // lineup/rest adjustments. Label this as a venue-only estimate.
@@ -243,7 +247,7 @@ export async function eloRoutes(app: FastifyInstance): Promise<void> {
     // also cache for 5 min via Cache-Control. So the second click on
     // the same team in a session = instant from browser cache; even
     // a hard-refresh hits the in-memory hot path on the server.
-    if (revision === eloRevision()) {
+    if (revision === eloRevision() && decorated.length === rows.length) {
       if (eloHistoryCache.size >= 256) {
         const oldest = eloHistoryCache.keys().next().value;
         if (oldest !== undefined) eloHistoryCache.delete(oldest);

@@ -1568,10 +1568,22 @@ export async function getLinesForGame(gameId: string): Promise<GameLines | null>
   // The SGO decision depends on the OddsAPI outcome, so it chains off
   // that promise — but everything else (Underdog etc.) has no such
   // dependency and runs concurrently with OddsAPI instead of behind it.
+  const sameStart = (start?: string) =>
+    !!start && Math.abs(Date.parse(start) - +game.date) < 60_000;
+  const homeName = game.homeTeam.name;
+  const awayName = game.awayTeam.name;
+  const isFixture = (g: OddsApiGame) => sameStart(g.commence_time) && (
+    (g.home_team === homeName && g.away_team === awayName) ||
+    (g.home_team === awayName && g.away_team === homeName));
   const oddsPromise = fetchOddsApiLines();
   const sgoPromise = oddsPromise.then((odds) => {
     const oddsExhausted = odds.errors.some((e) => /quota|exhausted|429/i.test(e));
-    const oddsGotData = (odds.games?.length ?? 0) > 0;
+    const event = odds.games.find(isFixture);
+    const oddsGotData = event?.bookmakers.some(b => b.markets.some(m =>
+      m.outcomes.some(o => o.point != null && Number.isFinite(o.point) && (
+        (m.key === "totals" && o.point > 0 && o.name === "Over" &&
+          m.outcomes.some(other => other.name === "Under" && other.point === o.point)) ||
+        (m.key === "spreads" && (o.name === homeName || o.name === awayName))))));
     const useSgoFallback = enableSgoForce || oddsExhausted || !oddsGotData;
     return useSgoFallback
       ? fetchSportsGameOddsNba()
@@ -1588,6 +1600,7 @@ export async function getLinesForGame(gameId: string): Promise<GameLines | null>
       ? fetchDraftKingsPlayerProps()
       : Promise.resolve({ lines: [], errors: [] as string[] }),
   ]);
+  if (Date.now() >= +game.date) return result;
   errors.push(...sgoResult.errors);
   errors.push(...udResult.errors);
   errors.push(...ppResult.errors);
@@ -1603,8 +1616,6 @@ export async function getLinesForGame(gameId: string): Promise<GameLines | null>
   const home = game.homeTeam.abbreviation;
   const away = game.awayTeam.abbreviation;
   const ourTag = gameTagFor(home, away);
-  const sameStart = (start?: string) =>
-    !!start && Math.abs(Date.parse(start) - +game.date) < 60_000;
   const addPlayerLine = (line: BookLine) => {
     if (!line.playerName || !line.book?.trim() || line.line == null || !Number.isFinite(line.line) ||
         line.line <= 0 || !(Date.parse(line.fetchedAt) < +game.date)) return;
@@ -1636,16 +1647,7 @@ export async function getLinesForGame(gameId: string): Promise<GameLines | null>
   errors.push(...oddsResult.errors);
 
   if (oddsResult.games.length > 0) {
-    const homeName = game.homeTeam.name;
-    const awayName = game.awayTeam.name;
-    // OddsAPI uses full team names ("Boston Celtics"). Match by either side
-    // since their home/away may not perfectly match ours (rarely off, but
-    // safer to compare both ways).
-    const matched = oddsResult.games.find(
-      (g) => sameStart(g.commence_time) && (
-        (g.home_team === homeName && g.away_team === awayName) ||
-        (g.home_team === awayName && g.away_team === homeName)),
-    );
+    const matched = oddsResult.games.find(isFixture);
     if (matched) {
       const fetched = new Date(oddsApiCache?.fetchedAt ?? Date.now()).toISOString();
       // Preserve both sides for the same-book consistency check below.
@@ -1663,7 +1665,9 @@ export async function getLinesForGame(gameId: string): Promise<GameLines | null>
               const teamAbbr = isHome ? game.homeTeam.abbreviation : game.awayTeam.abbreviation;
               spreads.push({ book: bm.title, market: "spread", team: teamAbbr, line: oc.point, fetchedAt: fetched });
             } else if (mk.key === "totals" && oc.point != null && Number.isFinite(oc.point) && oc.point > 0) {
-              totals.push({ book: bm.title, market: "total", line: oc.point, fetchedAt: fetched });
+              if (oc.name !== "Over" && oc.name !== "Under") continue;
+              totals.push({ book: bm.title, market: "total", side: oc.name === "Over" ? "over" : "under",
+                line: oc.point, fetchedAt: fetched });
             } else if (mk.key === "h2h" && parseAmerican(oc.price) != null) {
               const teamName = oc.name;
               if (teamName !== homeName && teamName !== awayName) continue;
@@ -1695,6 +1699,7 @@ export async function getLinesForGame(gameId: string): Promise<GameLines | null>
       // only works on paid plans; on free tier it returns 422 silently.
       // When it works, this is the most reliable player-props source we
       // have because Cloudflare doesn't block the OddsAPI gateway.
+      if (Date.now() >= +game.date) return { ...result, total: [], spread: [], h2h: [], playerProps: {} };
       const ppResult2 = await fetchOddsApiPlayerProps(matched.id);
       errors.push(...ppResult2.errors);
       for (const l of ppResult2.lines) addPlayerLine(l);
@@ -1703,6 +1708,7 @@ export async function getLinesForGame(gameId: string): Promise<GameLines | null>
     }
   }
 
+  if (Date.now() >= +game.date) return { ...result, total: [], spread: [], h2h: [], playerProps: {} };
   result.spread = consistentGameQuotes(result.spread, "spread", home, away);
   result.total = consistentGameQuotes(result.total, "total", home, away);
 

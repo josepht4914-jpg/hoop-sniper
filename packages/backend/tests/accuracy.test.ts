@@ -82,6 +82,20 @@ test("observes public forecasts once, preserves the spread's own model and never
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
+test("the observation clock determines whether a cached spread qualifies at the 24-hour boundary", async () => {
+  const opens = tip - 24 * 3_600_000;
+  let now = opens;
+  const quote = jest.fn(async () => ({ book: "A", homeLine: -4, observed: now - 30_000 }));
+  const store = new AccuracyLedger({ now: () => now, quote });
+  await store.observe(board(now));
+  expect(store.read()?.games[0].experimental).toBeUndefined();
+  now += 30_000;
+  await store.observe(board(now));
+  expect(store.read()?.games[0].experimental).toMatchObject({
+    observed: iso(opens), captured: iso(now), homeLine: -4,
+  });
+});
+
 test("a stale feed, expired quote, clock rollover, wrong tip or team cannot generate a hit", async () => {
   let now = tip - 3600000;
   const quote = jest.fn(async () => ({ book: "A", homeLine: -4, observed: now - 61_000 }));

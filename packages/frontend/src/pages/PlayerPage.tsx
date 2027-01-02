@@ -652,34 +652,34 @@ function Hero({
               alignItems: "baseline",
             }}
           >
-            <HeroStat label="PTS" value={fmt1(summary?.ppg)} loading={recentLoading} accent />
-            <HeroStat label="REB" value={fmt1(summary?.rpg)} loading={recentLoading} />
-            <HeroStat label="AST" value={fmt1(summary?.apg)} loading={recentLoading} />
+            <HeroStat label="PTS" value={fmt1(summary?.windowSize ? summary.ppg : null)} loading={recentLoading} accent />
+            <HeroStat label="REB" value={fmt1(summary?.windowSize ? summary.rpg : null)} loading={recentLoading} />
+            <HeroStat label="AST" value={fmt1(summary?.windowSize ? summary.apg : null)} loading={recentLoading} />
             <HeroStat
               label="STL"
-              value={fmt1(summary?.spg)}
+              value={fmt1(summary?.windowSize ? summary.spg : null)}
               loading={recentLoading}
               note={summary ? heroSampleNote(summary.coverage.steals, summary.windowSize) : undefined}
             />
             <HeroStat
               label="BLK"
-              value={fmt1(summary?.bpg)}
+              value={fmt1(summary?.windowSize ? summary.bpg : null)}
               loading={recentLoading}
               note={summary ? heroSampleNote(summary.coverage.blocks, summary.windowSize) : undefined}
             />
             <HeroStat
               label="TO"
-              value={fmt1(summary?.topg)}
+              value={fmt1(summary?.windowSize ? summary.topg : null)}
               loading={recentLoading}
               note={summary ? heroSampleNote(summary.coverage.turnovers, summary.windowSize) : undefined}
             />
             <HeroStat
               label="PF"
-              value={fmt1(summary?.pfpg)}
+              value={fmt1(summary?.windowSize ? summary.pfpg : null)}
               loading={recentLoading}
               note={summary ? heroSampleNote(summary.coverage.personalFouls, summary.windowSize) : undefined}
             />
-            <HeroStat label="MIN" value={fmt1(summary?.mpg)} loading={recentLoading} />
+            <HeroStat label="MIN" value={fmt1(summary?.windowSize ? summary.mpg : null)} loading={recentLoading} />
             <HeroStat
               label="TS%"
               value={fmtPct(summary?.truShootingPct)}

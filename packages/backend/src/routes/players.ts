@@ -1,3 +1,4 @@
+import { stopOnDatabaseOutage } from "../services/observability/databaseAvailability";
 import { rosterPage, rosterSnapshot } from "../services/ingest/activeRoster";
 import { lineupDates, loadLineups } from "./lineupData";
 import { priorFinals, hasDecidedScore } from "../services/analytics/scoreEligibility";
@@ -356,6 +357,7 @@ export async function playerRoutes(app: FastifyInstance): Promise<void> {
     try {
       await ingestGamePlayByPlay(gameId);
     } catch (e) {
+      stopOnDatabaseOutage(e);
       // Log the raw error server-side (includes ENOTFOUND, 404, 502
       // etc.) but don't leak the upstream stack to the client. A generic
       // "not available right now" hint is enough for the UI to render
@@ -379,10 +381,19 @@ export async function playerRoutes(app: FastifyInstance): Promise<void> {
   // user can verify the model's lean against actual recent production
   // (points / rebounds / assists / threes / minutes for each game). Defaults
   // to the last 5; capped at 20.
-  app.get<{ Params: { id: string }; Querystring: { limit?: string; offset?: string } }>(
+  app.get<{ Params: { id: string }; Querystring: { limit?: string; offset?: string; before?: string } }>(
     "/:id/recent-games",
     async (request, reply) => {
       const { id } = request.params;
+      // Archived picks must never use the target game or later results in
+      // their comparison chart. Apply the same cutoff before count and LIMIT.
+      const before = request.query.before;
+      const bound = before === undefined ? Date.now() : Date.parse(before);
+      if (before !== undefined && (typeof before !== "string" || !Number.isFinite(bound) ||
+          new Date(bound).toISOString() !== before)) {
+        return reply.code(400).send({ error: true, message: "Invalid history cutoff", statusCode: 400 });
+      }
+      const cutoff = new Date(Math.min(bound, Date.now()));
       // Cap at 100 per page — enough to cover full season + playoffs
       // if anyone wants a giant page size, but the frontend pages by
       // 20 by default with Prev/Next navigation.
@@ -403,7 +414,7 @@ export async function playerRoutes(app: FastifyInstance): Promise<void> {
       const filter = {
         playerId: id,
         minutes: { gt: 0 },
-        game: priorFinals(new Date()),
+        game: priorFinals(cutoff),
       };
       const total = await prisma.playerGameLog.count({ where: filter });
       const logs = await prisma.playerGameLog.findMany({

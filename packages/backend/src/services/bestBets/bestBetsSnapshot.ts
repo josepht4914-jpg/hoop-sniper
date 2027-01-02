@@ -6,7 +6,7 @@ import {
   type BestBetsResult,
 } from "./computeBestBets";
 import {
-  missingSnapshotTable, publishSnapshot, readSnapshot, saveProvisional, type StoredBoard,
+  missingSnapshotTable, storeBoard, readSnapshot, saveProvisional, type StoredBoard,
 } from "./snapshotStore";
 
 type SnapshotSource = "scheduler" | "route-fallback" | "admin-recompute";
@@ -111,6 +111,7 @@ function savedBoard(payload: unknown): BestBetsResult | null {
 async function readBoard(
   prisma: PrismaClient, opts: ReadOptions, slateDate: string, now: Date,
 ): Promise<SnapshotResult> {
+  const generation = pending.get(prisma);
   let previous: BestBetsResult | undefined;
   let computedAt: Date | undefined;
   let existing: StoredBoard | null;
@@ -148,19 +149,9 @@ async function readBoard(
     }
   }
 
-  // A postponement may keep its game ID. Require fresh evidence after
-  // the last archived tip across both markets before re-opening it.
-  const archivedTips = new Map<string, number>();
-  if (previous) for (const row of [...previous.data, ...previous.gameBets]) {
-    const tip = Date.parse(row.gameDate);
-    if (tip <= +now) archivedTips.set(row.gameId, Math.max(tip, archivedTips.get(row.gameId) ?? 0));
-  }
-  const live = await computeBestBets(prisma, now, archivedTips);
-  if (previous) {
-    live.data = freezeStarted(previous.data, live.data, now, 25);
-    live.gameBets = freezeStarted(previous.gameBets, live.gameBets, now, 10);
-    live.totalQualifying = Math.max(live.totalQualifying, live.data.length);
-    live.totalQualifyingGames = Math.max(live.totalQualifyingGames, live.gameBets.length);
+  const live = await refreshBoard(prisma, now, previous);
+  if (generation !== pending.get(prisma)) {
+    throw Object.assign(new Error("Board changed during refresh."), { statusCode: 503 });
   }
   try {
     const data = {
@@ -176,7 +167,12 @@ async function readBoard(
       const latest = await readSnapshot(prisma, slateDate);
       // The competing write may be newer than our replay cutoff.
       const saved = latest && latest.computedAt <= now ? savedBoard(latest.payload) : null;
-      if (latest && saved) return {
+      // An older in-flight insert can win the unique key after invalidation.
+      // Never cache it as the winning board. Retry the guarded update just once.
+      if (latest?.source === "route-fallback" && latest.computedAt <= now &&
+          (published.get(prisma) ?? 0) >= +latest.computedAt && generation === pending.get(prisma)) {
+        await saveProvisional(prisma, slateDate, data, latest.computedAt);
+      } else if (latest && saved) return {
         result: saved,
         source: latest.source as SnapshotSource, cached: true, slateDate,
       };
@@ -203,10 +199,25 @@ async function readBoard(
   };
 }
 
-// Authoritative write path used by the 2pm CT scheduler (and the
-// admin recompute endpoint). Always overwrites today's row — the
-// 2pm-fresh compute is more current than whatever the morning fallback
-// wrote against pre-noon NBA data.
+async function refreshBoard(prisma: PrismaClient, now: Date, previous?: BestBetsResult) {
+  // A postponement may keep its game ID. Require fresh evidence after
+  // the last archived tip across both markets before re-opening it.
+  const archivedTips = new Map<string, number>();
+  if (previous) for (const row of [...previous.data, ...previous.gameBets]) {
+    const tip = Date.parse(row.gameDate);
+    if (tip <= +now) archivedTips.set(row.gameId, Math.max(tip, archivedTips.get(row.gameId) ?? 0));
+  }
+  const live = await computeBestBets(prisma, now, archivedTips);
+  if (previous) {
+    live.data = freezeStarted(previous.data, live.data, now, 25);
+    live.gameBets = freezeStarted(previous.gameBets, live.gameBets, now, 10);
+    live.totalQualifying = Math.max(live.totalQualifying, live.data.length);
+    live.totalQualifyingGames = Math.max(live.totalQualifyingGames, live.gameBets.length);
+  }
+  return live;
+}
+
+// Recompute only open picks. Started games retain their published records.
 export async function writeSnapshot(
   prisma: PrismaClient,
   source: SnapshotSource,
@@ -214,12 +225,25 @@ export async function writeSnapshot(
 ): Promise<{ result: BestBetsResult; slateDate: string; schemaMissing?: boolean }> {
   const now = opts.now ?? new Date();
   const slateDate = slateDateCT(now);
-  const result = await computeBestBets(prisma, now);
+  let existing: StoredBoard | null;
   try {
-    await publishSnapshot(prisma, slateDate, {
+    existing = await readSnapshot(prisma, slateDate);
+  } catch (err) {
+    if (!missingSnapshotTable(err)) throw err;
+    return { result: await computeBestBets(prisma, now), slateDate, schemaMissing: true };
+  }
+  const previous = existing ? savedBoard(existing.payload) : undefined;
+  if (previous === null || (existing && existing.computedAt > now)) {
+    throw new Error("Cannot replace an invalid or newer daily board");
+  }
+  const result = await refreshBoard(prisma, now, previous);
+  try {
+    const written = await storeBoard(prisma, slateDate, {
       payload: result, source, computedAt: now,
       pickCount: result.data.length, gameBetCount: result.gameBets.length,
-    });
+    }, existing ?? undefined);
+    if (!written) throw new Error("Daily board changed during refresh. Reload before retrying.");
+    invalidateProvisional(prisma);
     opts.logger?.info?.({
       bestBetsSnapshot: "wrote",
       slateDate,

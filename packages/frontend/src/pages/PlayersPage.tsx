@@ -28,6 +28,11 @@ export function PlayersPage() {
     return () => clearTimeout(handle);
   }, [search, debouncedSearch, backup]);
 
+  const retry = () => {
+    if (search === debouncedSearch) return feed.retry();
+    setPage(1);
+    setDebouncedSearch(search);
+  };
   const players = feed.value?.data ?? [];
   const totalPages = feed.value?.pagination?.totalPages ?? 1;
 
@@ -76,7 +81,7 @@ export function PlayersPage() {
       )}
       {backup ? (
         <>
-          <ModelNotice label="Hoop Sniper player profiles are" retry={feed.status === "unavailable" ? feed.retry : undefined} />
+          <ModelNotice label="Hoop Sniper player profiles are" retry={feed.status === "unavailable" ? retry : undefined} />
           <NbaDirectory query={search} />
         </>
       ) : feed.status === "loading" ? (

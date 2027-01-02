@@ -3,12 +3,13 @@ import { dirname } from "node:path";
 import { z } from "zod";
 import { getGameAvailability, projectPublicGame } from "./publicModel";
 import { PLAYER_PROJECTION_VERSION } from "../analytics/projectionVersion";
-import { dayKey, DaySchedule, Fixture, ModelGame, modelKey, Player, schedule, Snapshot, snapshot } from "./slateInputs";
+import { checkpoint, dayKey, DaySchedule, Fixture, ModelGame, modelKey, Player, schedule, Snapshot, snapshot } from "./slateInputs";
 
 const minute = 60_000, hour = 60 * minute;
 const persisted = z.object({
   updatedAt: z.string().datetime(),
   entries: z.array(z.object({
+    lastModelAt: z.string().datetime().optional(),
     forecast: snapshot, checkedAt: z.string().datetime(), flags: z.string().optional(),
   })).max(60),
 });
@@ -21,12 +22,15 @@ type Dependencies = {
   warn?: (issue: string) => void;
   file?: string;
 };
-export function checkpoint(remaining: number) {
-  if (remaining <= 0) return "locked";
-  if (remaining <= 30 * minute) return "lineup";
-  if (remaining <= 3 * hour) return "pregame";
-  return remaining <= 24 * hour ? "preview" : "early";
+export { checkpoint } from "./slateInputs";
+
+// A public fallback may temporarily displace a model after a lineup change.
+// Keep the accepted model timestamp across that transition and restarts.
+// Entries are discarded when the tip, teams or fixture identity changes.
+function lastModelTime(entry?: Entry) {
+  return entry?.forecast.source === "model" ? entry.forecast.generatedAt : entry?.lastModelAt;
 }
+
 function identity(p: { name: string; team: string }) {
   return p.team + "/" + p.name.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
     .replace(/[^a-z0-9]/g, "").replace(/(jr|sr|iii|ii|iv)$/, "");
@@ -205,8 +209,8 @@ export class SlateService {
     // re-label the old pregame model with a new tip or extend its lock.
     if (Date.parse(m.tip) !== Date.parse(game.tip) ||
         timestamp > now || timestamp >= Date.parse(game.tip) || now - timestamp > ageLimit) return;
-    const saved = this.entries.get(game.id)?.forecast;
-    if (saved?.source === "model" && timestamp < Date.parse(saved.generatedAt)) return;
+    const prior = lastModelTime(this.entries.get(game.id));
+    if (prior && timestamp < Date.parse(prior)) return;
     return m;
   }
 
@@ -251,6 +255,7 @@ export class SlateService {
       id: game.id, tip: game.tip, home: game.home, away: game.away, players,
       phase: stage === "early" ? "preview" : stage, generatedAt: generatedAt ?? checkedAt, source, projectionVersion,
     });
-    return { forecast, checkedAt, flags: key };
+    const lastModelAt = source === "model" ? forecast.generatedAt : lastModelTime(previous);
+    return { forecast, checkedAt, flags: key, lastModelAt };
   }
 }

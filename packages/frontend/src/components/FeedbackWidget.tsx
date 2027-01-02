@@ -61,6 +61,12 @@ export function FeedbackWidget() {
     return () => window.removeEventListener("keydown", onKey);
   }, [open]);
 
+  useEffect(() => {
+    if (!submitted || !open) return;
+    const timer = window.setTimeout(() => setOpen(false), 1600);
+    return () => window.clearTimeout(timer);
+  }, [submitted, open]);
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setErr(null);
@@ -105,7 +111,6 @@ export function FeedbackWidget() {
         rating: rating ?? null,
       });
       // Auto-close after 1.6s so the user sees the confirmation.
-      setTimeout(() => setOpen(false), 1600);
     } catch (caughtErr) {
       setErr((caughtErr as Error).message);
       setSubmitting(false);

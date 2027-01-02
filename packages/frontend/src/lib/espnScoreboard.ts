@@ -95,6 +95,9 @@ export async function loadScoreboard(signal: AbortSignal, offset: DayOffset = 0)
     if (early === null) throw new DOMException("Scoreboard connection dropped", "NetworkError");
     const response = early ?? await fetch(path, {
       signal, cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer",
+    }).catch(error => {
+      if (signal.aborted) throw error;
+      throw new DOMException("Scoreboard connection dropped", "NetworkError");
     });
     if (!response.ok) throw new Error("ESPN scoreboard unavailable");
     const games = parseScoreboard(await response.json(), day);

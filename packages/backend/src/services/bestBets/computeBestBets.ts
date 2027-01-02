@@ -357,7 +357,9 @@ export async function computeBestBets(
         const edgeRaw = mid - lineValue;
         const absEdge = Math.abs(edgeRaw);
         const strongThreshold = STRONG_EDGE[stat];
-        if (absEdge < strongThreshold) continue;
+        // The displayed decimal edge can land one binary ULP below a tier boundary.
+        const edgeRatioForTier = absEdge / strongThreshold + 1e-12;
+        if (edgeRatioForTier < 1) continue;
         const ms = sp.marketSignal as Record<string, unknown> | null | undefined;
         const sharpFor = ms?.sharpAgreement === true;
         if (ms?.sharpAgreement === false) continue;
@@ -394,7 +396,7 @@ export async function computeBestBets(
         // happens in the tier-resolution block below.
         const modelOnlyEligible =
           modelOnlyExpertSilent &&
-          absEdge / strongThreshold >= MODEL_ONLY_MODERATE_RATIO;
+          edgeRatioForTier >= MODEL_ONLY_MODERATE_RATIO;
         if (!sharpFor && !expertConfirms && !crossConfirms && !modelOnlyEligible) {
           continue;
         }
@@ -406,7 +408,7 @@ export async function computeBestBets(
 
         const confirmationCount =
           (sharpFor ? 1 : 0) + (expertConfirms || crossConfirms ? 1 : 0);
-        const edgeRatioForTier = absEdge / strongThreshold;
+
         // A source outage cannot promote an unconfirmed projection.
         const meetsStrongTier =
           edgeRatioForTier >= STRONG_EDGE_RATIO && confirmationCount >= 2 && qualityPass;
@@ -430,14 +432,15 @@ export async function computeBestBets(
         const edgeRatio = absEdge / strongThreshold;
         let score = edgeRatio;
         if (sharpFor) score += 0.5;
-        score += Math.min(1.2, expertAgree * 0.4);
+        // A source may contribute to consensus or a tier-specific bonus, once.
+        if (expertConfirms) score += Math.min(1.2, expertAgree * 0.4);
         if (!expertConfirms && crossHighSameW > 0) {
           score += Math.min(0.75, crossHighSameW * 0.25);
         }
-        if (crossMedSameW > 0) {
+        if (!expertConfirms && crossMedSameW > 0) {
           score += Math.min(0.45, crossMedSameW * 0.15);
         }
-        if ((expertConfirms || crossConfirms) && crossLowSame > crossLowOther) {
+        if (!expertConfirms && crossConfirms && crossLowSame > crossLowOther) {
           score += Math.min(0.3, crossLowSameW * 0.1);
         }
         const rationaleParts: string[] = [];
@@ -456,7 +459,7 @@ export async function computeBestBets(
             `${crossMedSame} aggregator source${crossMedSame > 1 ? "s" : ""} supporting the ${side}`,
           );
         }
-        if ((expertConfirms || crossConfirms) && crossLowSame > 0) {
+        if (!expertConfirms && crossConfirms && crossLowSame > 0) {
           rationaleParts.push(`${crossLowSame} crowd echo`);
         }
         const rationale = rationaleParts.join(" + ");

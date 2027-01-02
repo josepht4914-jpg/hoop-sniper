@@ -1,3 +1,4 @@
+import { instant } from "../lib/boardPayload";
 import { useCallback } from "react";
 import { Link } from "react-router-dom";
 import type { EloHistoryResponse, EloHistoryRow } from "../api";
@@ -33,7 +34,7 @@ type Board = { season: string; checked: string; stale: boolean; rows: Team[]; fo
 const teamId = (id: unknown) => typeof id === "string" && /^(?:[1-9]|[12]\d|30)$/.test(id);
 const code = (s: unknown) => typeof s === "string" && /^[A-Z]{2,4}$/.test(s);
 const count = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
-const time = (stamp: unknown) => typeof stamp === "string" && Number.isFinite(Date.parse(stamp));
+const time = (stamp: unknown) => Number.isFinite(instant(stamp));
 const validTeam = (t: unknown) =>
   isRow(t) &&
   teamId(t.teamId) &&
@@ -95,7 +96,10 @@ async function getRatings() {
 export function useSeasonRatings() {
   const clock = useMinuteClock();
   const bucket = Math.floor(+clock / 600000);
-  return useBoardFeed(useCallback(() => getRatings(), [bucket]));
+  const feed = useBoardFeed(useCallback(() => getRatings(), [bucket]));
+  if (!feed.value) return feed;
+  const age = Math.max(+clock, Date.now()) - instant(feed.value.checked);
+  return age > 3_600_000 || age < 0 ? { ...feed, value: { ...feed.value, stale: true } } : feed;
 }
 
 export async function seasonHistory(key: string): Promise<EloHistoryResponse> {

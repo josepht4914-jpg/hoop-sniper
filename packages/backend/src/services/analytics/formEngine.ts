@@ -4,6 +4,7 @@
 
 import { PrismaClient } from "@prisma/client";
 import { claudeMessage, hasClaudeApiKey } from "../ai/claude";
+import { priorFinals } from "./scoreEligibility";
 import { isEloFinal } from "./eloEngine";
 import {
   computeFormStats,
@@ -56,7 +57,7 @@ export async function buildTeamFormSummary(
         { OR: [{ homeTeamId: teamId }, { awayTeamId: teamId }] },
         { homeScore: { gte: 50 } },
         { awayScore: { gte: 50 } },
-        { date: { lt: asOf } },
+        priorFinals(asOf),
         { NOT: ["nbagame_001","nbagame_003","nba_001","nba_003","001","003"]
           .map(startsWith => ({ externalId: { startsWith } })) },
       ],
