@@ -34,7 +34,7 @@ test("team history does not fetch scoreboards until click, then only loads the c
     gameId: "g1", gameDate: date, delta: 3, marginOfVictory: 5, isHome: true,
     opponentRating: 1500, preRating: 1500, postRating: 1503, won: true,
   }] as never);
-  jest.spyOn(prisma.game, "findMany").mockResolvedValue([{ id: "g1", homeTeam, awayTeam }] as never);
+  jest.spyOn(prisma.game, "findMany").mockResolvedValue([{ id: "g1", homeTeam, awayTeam, homeScore: 105, awayScore: 100 }] as never);
   jest.spyOn(prisma.game, "findUnique").mockResolvedValue({ date, homeTeam, awayTeam } as never);
   const history = await app.inject({ url: "/api/elo/a/history" });
   expect(history.statusCode).toBe(200);

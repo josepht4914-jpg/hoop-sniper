@@ -91,8 +91,10 @@ it.each([109, 110])("revokes late grades after an earlier tip, previous home sco
   await ingestNbaSchedule({ fetchImpl });
   const change = write.mock.calls[0][0];
   expect(change.where).toEqual({ externalId });
-  expect(change.update.propPredictions.updateMany.data).toMatchObject({ leaning: "void", reconciledAt: null });
-  expect(change.update.predictions.updateMany).toContainEqual({
+  expect(change.update).toMatchObject({
+    propPredictions: { updateMany: { data: { leaning: "void", reconciledAt: null } } },
+  });
+  expect(change.update.predictions?.updateMany).toContainEqual({
     where: { reconciledAt: { not: null }, predictedAt: { gte: tip } },
     data: { actualTotal: null, actualHomeMargin: null, actualHomeWon: null, reconciledAt: null },
   });

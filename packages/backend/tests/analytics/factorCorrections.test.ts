@@ -323,7 +323,11 @@ describe("live correction reuse between batches", () => {
       },
       $queryRaw: async () => [],
       game: { findUnique: async () => ({ date: new Date(now - 8 * hour), homeScore: 101, awayScore: 99 }) },
-      playerGameLog: { findMany: async () => [{ playerId: "a", minutes: 34, points: 20 }] },
+      // The second player's status is explicit. An absent log in a partial box stays pending.
+      playerGameLog: { findMany: async () => [
+        { playerId: "a", minutes: 34, points: 20 },
+        { playerId: "b", minutes: 0, points: 0 },
+      ] },
     } as unknown as Parameters<typeof getFactorCorrections>[0];
     return { db, training, pending, update };
   }

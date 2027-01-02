@@ -139,7 +139,9 @@ it("caps disjoint defender samples to one game and preserves their shares", asyn
   const db = { defenderShooterEffect: { findMany: async () => candidates } } as unknown as PrismaClient;
   const { single, all } = await loadDefenderEffectsForShooter(db, "p", "A", new Set(), 32, 100);
   expect(single?.avgPossessionsPerGame).toBeCloseTo(60);
-  expect(all.map(d => d.avgPossessionsPerGame)).toEqual([30, 30]);
+  expect(all).toHaveLength(2);
+  for (const d of all) expect(d.avgPossessionsPerGame).toBeCloseTo(30, 10);
+  expect(all.reduce((sum, d) => sum + d.avgPossessionsPerGame, 0)).toBeLessThanOrEqual(60);
 });
 
 it("a defender-only scoring shift does not swallow teammate effects on other stats", () => {
