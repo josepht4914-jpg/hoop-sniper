@@ -6,7 +6,7 @@ import { NbaDirectory } from "../components/NbaDirectory";
 import { ModelNotice } from "../components/NbaShared";
 import { Link } from "react-router-dom";
 import { fetchPlayers, Player } from "../api";
-import { PlayerPhoto, playerPhotos } from "../components/PlayerAvatar";
+import { PlayerPhoto, playerPhotos, profileEspnId } from "../components/PlayerAvatar";
 import { teamColor } from "../lib/teamColors";
 import { DocumentHead } from "../components/DocumentHead";
 
@@ -222,7 +222,7 @@ function PlayerPhotoCard({ player }: { player: Player }) {
   const name = `${player.firstName} ${player.lastName}`;
   // The local archive can lag a full season. Use the same verified ID as
   // Projections and load archive queries only when explicitly requested.
-  const current = validNbaId(player.espnId);
+  const current = profileEspnId(player);
   const archive = `/players/${player.id}`;
   return (
     <div
@@ -254,7 +254,7 @@ function PlayerPhotoCard({ player }: { player: Player }) {
       }}
     >
       <Link
-        to={current ? `/nba/players/${player.espnId}` : archive}
+        to={current ? `/nba/players/${current}` : archive}
         style={{ flex: 1, color: "inherit", textDecoration: "none", outlineOffset: -3 }}
       >
         {/* Photo region — team-color gradient backdrop (matches NBA's

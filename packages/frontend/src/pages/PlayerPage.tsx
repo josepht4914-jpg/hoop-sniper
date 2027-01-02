@@ -1,6 +1,5 @@
 import { BackLink, useViewState } from "../components/NavigationHistory";
 import { useCallback, useEffect } from "react";
-import { validNbaId } from "../hooks/useNbaFeed";
 import { useBoardFeed } from "../hooks/useBoardFeed";
 import { FeedFailure } from "../components/FeedFailure";
 import { useParams, Link } from "react-router-dom";
@@ -17,7 +16,7 @@ import {
   RawShot,
 } from "../api";
 import { ShotChart } from "../components/ShotChart";
-import { PlayerAvatar, playerPhotos } from "../components/PlayerAvatar";
+import { PlayerAvatar, playerPhotos, profileEspnId } from "../components/PlayerAvatar";
 import { teamBadgeText, teamColor } from "../lib/teamColors";
 import { DocumentHead } from "../components/DocumentHead";
 import { ShareButton } from "../components/ShareButton";
@@ -127,6 +126,7 @@ function PlayerProfile({ id }: { id: string }) {
 
   const tColor = player.team ? teamColor(player.team.abbreviation) : "var(--accent)";
   const { headshotUrl } = playerPhotos(player);
+  const currentId = profileEspnId(player);
   const playerName = `${player.firstName} ${player.lastName}`;
 
   // Programmatic SEO copy — built from on-page numbers so the search
@@ -250,8 +250,8 @@ function PlayerProfile({ id }: { id: string }) {
 
       <p className="nba-source" style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem" }}>
         <span>Archived stats{summary.value?.data?.games?.[0] ? ` through ${gameDateLabel(summary.value.data.games[0])}` : ""}</span>
-        {validNbaId(player.espnId) && (
-          <Link to={`/nba/players/${player.espnId}`}>View current stats →</Link>
+        {currentId && (
+          <Link to={`/nba/players/${currentId}`}>View current stats →</Link>
         )}
       </p>
       {/* Single outer container so everything below reads as one card

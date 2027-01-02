@@ -4,6 +4,7 @@ import { JSDOM } from "jsdom";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { UpcomingGamesPage } from "../src/pages/UpcomingGamesPage";
+import { playerPhotos, profileEspnId } from "../src/components/PlayerAvatar";
 import { PlayerPage } from "../src/pages/PlayerPage";
 
 const dom = new JSDOM("<!DOCTYPE html><body></body>", { url: "https://test.invalid/" });
@@ -171,4 +172,20 @@ it("preserves active public comparisons when a delayed model roster recovers", a
   await act(async () => { fireEvent.click(view.getByText("Switch to head-to-head")); });
   expect(view.queryByText("18.7")).toBeNull();
   expect(view.getByText("Matchup Explorer")).toBeDefined();
+});
+
+it("resolves the verified display alias only for the exact NBA identity", () => {
+  const row = Object.freeze({ firstName: "Bobby", lastName: "Portis Jr.", externalId: "nba_player_1626171" });
+  expect(profileEspnId(row)).toBe("3064482");
+  expect(profileEspnId({ ...row, espnId: null })).toBe("3064482");
+  expect(playerPhotos(row)).toEqual({
+    headshotUrl: "https://a.espncdn.com/i/headshots/nba/players/full/3064482.png",
+    backupUrl: "https://cdn.nba.com/headshots/nba/latest/260x190/1626171.png",
+  });
+  expect(profileEspnId({ ...row, externalId: "nba_player_1626172" })).toBeUndefined();
+  expect(profileEspnId({ ...row, lastName: "Portis Sr." })).toBeUndefined();
+  expect(profileEspnId({ ...row, firstName: "Other" })).toBeUndefined();
+  expect(profileEspnId({ ...row, directoryOnly: true })).toBeUndefined();
+  expect(profileEspnId({ ...row, espnId: "3064482?" })).toBeUndefined();
+  expect(profileEspnId({ ...row, espnId: "456" })).toBe("456");
 });
