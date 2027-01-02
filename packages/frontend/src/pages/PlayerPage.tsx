@@ -1,5 +1,6 @@
 import { BackLink, useViewState } from "../components/NavigationHistory";
 import { useCallback, useEffect } from "react";
+import { validNbaId } from "../hooks/useNbaFeed";
 import { useBoardFeed } from "../hooks/useBoardFeed";
 import { FeedFailure } from "../components/FeedFailure";
 import { useParams, Link } from "react-router-dom";
@@ -30,7 +31,9 @@ function opponentLabel(game: PlayerRecentGame): string {
 }
 
 function gameDateLabel(game: PlayerRecentGame): string {
-  return new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" }).format(new Date(game.date));
+  return new Date(game.date).toLocaleDateString("en-US", {
+    timeZone: "America/New_York", month: "short", day: "numeric", year: "numeric",
+  });
 }
 
 type IsolatedGame = {
@@ -141,9 +144,9 @@ function PlayerProfile({ id }: { id: string }) {
     : "NBA player history";
   const statLine =
     seasonPpg != null && seasonRpg != null && seasonApg != null
-      ? ` Season averages: ${seasonPpg.toFixed(1)} PPG, ${seasonRpg.toFixed(1)} RPG, ${seasonApg.toFixed(1)} APG over ${gp} games.`
+      ? ` Archived averages of ${seasonPpg.toFixed(1)} PPG, ${seasonRpg.toFixed(1)} RPG, ${seasonApg.toFixed(1)} APG over ${gp} games.`
       : "";
-  const seoDescription = `${playerName} — ${teamLine}.${statLine} Hoop Sniper tracks shooting splits, shot chart, recent game logs, and on-off impact for every NBA player.`;
+  const seoDescription = `${playerName} — ${teamLine}.${statLine} Explore archived games, shot charts and on/off splits on Hoop Sniper.`;
 
   // Schema.org Person JSON-LD. Lets Google build a rich knowledge-
   // panel-style result for "<player name> stats" queries — pulling
@@ -211,7 +214,7 @@ function PlayerProfile({ id }: { id: string }) {
       }
     >
       <DocumentHead
-        title={`${playerName} — Stats, Shot Chart & Splits`}
+        title={`${playerName} — Archived Stats, Shot Chart & Splits`}
         description={seoDescription}
         canonical={`/players/${player.id}`}
         ogImage={headshotUrl ?? undefined}
@@ -245,6 +248,12 @@ function PlayerProfile({ id }: { id: string }) {
         />
       </div>
 
+      <p className="nba-source" style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem" }}>
+        <span>Archived stats{summary.value?.data?.games?.[0] ? ` through ${gameDateLabel(summary.value.data.games[0])}` : ""}</span>
+        {validNbaId(player.espnId) && (
+          <Link to={`/nba/players/${player.espnId}`}>View current stats →</Link>
+        )}
+      </p>
       {/* Single outer container so everything below reads as one card
           rather than three separate boxes. The team color streaks the
           top edge, bleeds into the hero gradient, and recurs as a
@@ -309,7 +318,7 @@ function PlayerProfile({ id }: { id: string }) {
               }}
             >
               <SectionHeader
-                title="Recent games"
+                title="Archived games"
                 sub={
                   recentLoading ? "Loading…" : paginationMeta != null && recentGames.length > 0
                     ? `Games ${page * RECENT_GAMES_PAGE_SIZE + 1}–${page * RECENT_GAMES_PAGE_SIZE + recentGames.length} of ${paginationMeta.total}${selectedGameId ? " · 1 isolated" : ""}`
@@ -1213,7 +1222,7 @@ function RecentGamesTable({
       >
         <thead>
           <tr style={{ color: "var(--text-muted)" }}>
-            <Th>Date</Th>
+            <Th>Date (ET)</Th>
             <Th>Opp</Th>
             <Th>W/L</Th>
             <Th right>MIN</Th>

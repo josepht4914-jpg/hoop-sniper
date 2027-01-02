@@ -230,7 +230,15 @@ try {
         min:29, stl:null, blk:null, pf:null, tov:null, fg:null, three:null, ft:null,
       })),
     }}));
-    await page.goto("/nba/players/111");
+    // A verified roster card should use the same current game log as a
+    // projection, even when this player also has a local stats archive.
+    await page.route(/\/api\/players\?/, route => route.fulfill({json:{
+      data:[{id:"mapped", firstName:"Alex", lastName:"Sample", espnId:"111"}],
+    }}));
+    await page.goto("/players");
+    await page.locator('a[href="/players/mapped"]').waitFor();
+    await activate(page.locator('a[href="/nba/players/111"]'));
+    await page.getByRole("link", {name:"← Players"}).waitFor();
     const windowChoice = page.getByRole("button", {name:"Last 5 games", exact:true});
     await activate(windowChoice);
     await activate(page.getByRole("button", {name:"Next 20 games"}));
@@ -244,6 +252,9 @@ try {
     assert.equal(await selected.locator("button.history-game").getAttribute("aria-pressed"), "true");
     assert.equal(await page.locator(".game-shots select").inputValue(), "901");
     await layout("restored-history");
+    await activate(page.getByRole("link", {name:"← Players"}));
+    await page.locator('a[href="/players/mapped"]').waitFor();
+    assert.ok(!requests.some(url => url.startsWith("/api/players/mapped")));
     await page.close();
     console.log("Database outage flows passed at " + width + "px");
   }
