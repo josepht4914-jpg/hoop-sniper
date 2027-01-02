@@ -1,14 +1,29 @@
 import { useState, type CSSProperties, type ReactNode } from "react";
 import type { Player } from "../api";
+import { validNbaId } from "../hooks/useNbaFeed";
 
 type Photos = { headshotUrl: string | null; backupUrl?: string | null };
 
-// A missing NBA photo can be a successful response containing a silhouette.
-// Use the server's verified ESPN ID first. Never look up a name from the card
-// or substitute an NBA ID for an ESPN ID.
-export function playerPhotos({ espnId, externalId }: Pick<Player, "espnId" | "externalId">): Photos {
-  const nba = nbaHeadshotUrl(externalId);
-  if (typeof espnId !== "string" || !/^[1-9]\d{0,11}$/.test(espnId)) return { headshotUrl: nba };
+type DisplayIdentity = Pick<Player, "espnId" | "externalId" | "directoryOnly" | "firstName" | "lastName">;
+
+// Display only. Never change team membership or model inputs based on a
+// spelling difference. Confirmed Jan 1, 2027 against the two profiles:
+// https://www.nba.com/player/1626171/bobby-portis-jr/profile
+// https://www.espn.com/nba/player/_/id/3064482/bobby-portis
+// ESPN omits "Jr." for this player. Do not strip suffixes league-wide.
+export function profileEspnId(player: DisplayIdentity): string | undefined {
+  if (player.espnId != null) return validNbaId(player.espnId) ? player.espnId : undefined;
+  if (!player.directoryOnly && player.externalId === "nba_player_1626171" &&
+      player.firstName === "Bobby" && player.lastName === "Portis Jr.") return "3064482";
+  return undefined;
+}
+
+// NBA can return a silhouette with HTTP 200. Prefer the verified ESPN
+// photo, with the NBA photo as a fallback. Never fetch IDs by name.
+export function playerPhotos(player: DisplayIdentity): Photos {
+  const nba = nbaHeadshotUrl(player.externalId);
+  const espnId = profileEspnId(player);
+  if (!espnId) return { headshotUrl: nba };
   return {
     headshotUrl: `https://a.espncdn.com/i/headshots/nba/players/full/${espnId}.png`,
     backupUrl: nba,
