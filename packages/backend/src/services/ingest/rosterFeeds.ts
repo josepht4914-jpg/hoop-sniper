@@ -87,6 +87,18 @@ function cellText(value: string) {
     .replace(/&(?:nbsp|#160);/gi, " ").replace(/\s+/g, " ").trim();
 }
 
+export function singleEspnExtra<T extends { displayName: string }>(
+  players: ReturnType<typeof nbaRoster>, backup: T[],
+) {
+  if (players.length < 16 || players.length + 1 !== backup.length) return;
+  const peers = uniqueNames(backup, p => p.displayName);
+  if (peers.size !== backup.length) return;
+  for (const p of players) {
+    if (!peers.delete(nameKey(p.firstName + " " + p.lastName))) return;
+  }
+  return peers.values().next().value ?? undefined;
+}
+
 // Parse only the roster table with the expected column layout. A changed
 // page, a partial table or the wrong club must not cause a roster change.
 export function teamTable(html: string, backup: { displayName: string }[]) {
@@ -111,9 +123,10 @@ export function teamTable(html: string, backup: { displayName: string }[]) {
     }
     const names = uniqueNames(players, p => p.firstName + " " + p.lastName);
     const overlap = [...names].filter(([key, p]) => p && peers.get(key)).length;
-    // An abridged page can still contain a dozen correct identities.
-    // Defer to the full ESPN roster in that case and flag unlinked cards.
-    if (players.length < backup.length || players.length > 24 || names.size !== players.length ||
+    // ESPN can retain a waived player. Accept a shorter table only for
+    // a full-sized club with exactly one surplus, unambiguous ESPN name.
+    const singleExtra = singleEspnExtra(players, backup);
+    if ((!singleExtra && players.length < backup.length) || players.length > 24 || names.size !== players.length ||
         new Set(players.map(p => p.externalId)).size !== players.length ||
         overlap < Math.max(12, Math.ceil(Math.max(backup.length, players.length) * 0.72))) return null;
     return players;

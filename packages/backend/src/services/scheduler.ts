@@ -285,7 +285,7 @@ export function startScheduler(
   // A first deployment may inherit a valid batch checkpoint without
   // a roster. Warm only this feed. A restart with a good file costs no
   // DB reads and normal updates stay inside the two Chicago batch slots.
-  let bootstrap = !!hooks.rosterFile && rosterSnapshot()?.directory === undefined;
+  let bootstrap = !!hooks.rosterFile && rosterSnapshot()?.exclusions === undefined;
   let nextBootstrap = 0;
   let bootAttempts = 0;
   async function refreshRoster() {

@@ -6,8 +6,8 @@ import { buildServer } from "../src/server";
 import type { DatabaseAvailability } from "../src/services/observability/databaseAvailability";
 import { NBA_TEAM_IDS } from "../src/services/ingest/nbaStats";
 import { ingestNbaRosters } from "../src/services/ingest/nbaRosters";
-import { activePlayers, rosterSnapshot, restoreRoster } from "../src/services/ingest/activeRoster";
-import { nbaRoster, uniqueNames, teamTable } from "../src/services/ingest/rosterFeeds";
+import { activePlayers, rosterSnapshot, restoreRoster, currentExclusion } from "../src/services/ingest/activeRoster";
+import { nbaRoster, uniqueNames, teamTable, singleEspnExtra } from "../src/services/ingest/rosterFeeds";
 
 const now = Date.parse("2027-01-01T18:00:00Z");
 const codes = "ATL BOS CLE NOP CHI DAL DEN GSW HOU LAC LAL MIA MIL MIN BKN NYK ORL IND PHI PHX POR SAC SAS OKC UTA MEM WAS DET TOR CHA".split(" ");
@@ -54,6 +54,21 @@ test("partial or swapped rosters cannot remove players and normalized name colli
   expect(uniqueNames(["René", "Rene"], s => s).get("rene")).toBeNull();
 });
 
+test.each([16, 17, 18])("a %i-player club can reject a single stale ESPN listing only with complete agreement", size => {
+  const players = Array.from({ length: size }, (_, i) => make(0, 100 + i));
+  const espn = players.map(p => ({ displayName: "Rene " + p.lastName }));
+  const stale = { displayName: "Waived Center" };
+  const feed = [stale, ...espn];
+  const official = teamTable(table(players), feed);
+  expect(official).toHaveLength(size);
+  expect(singleEspnExtra(official!, feed)).toBe(stale);
+  expect(teamTable(table(players), [...feed, { displayName: "Another Center" }])).toBeNull();
+  expect(teamTable(table(players.slice(0, 13)), feed)).toBeNull();
+  expect(teamTable(table(players), [espn[0], ...espn])).toBeNull();
+  expect(teamTable(table(players), [stale, { displayName: "Wrong Name" }, ...espn.slice(1)])).toBeNull();
+  expect(currentExclusion({ teamId: "a", espnId: "17", confirmed: now }, "b", now + 1)).toBe(false);
+});
+
 test("verified rosters retain zero-minute players, cache searches, update deltas and survive failed feeds", async () => {
   const dir = await mkdtemp(join(tmpdir(), "roster-"));
   const file = join(dir, "roster.json");
@@ -70,6 +85,7 @@ test("verified rosters retain zero-minute players, cache searches, update deltas
   const active = roster.map(ps => ps.slice());
   let fail = false;
   let withTable = false;
+  const extra: typeof active[number] = [];
   const request: typeof fetch = async url => {
     const path = new URL(String(url));
     if (path.hostname === "www.nba.com") {
@@ -86,7 +102,7 @@ test("verified rosters retain zero-minute players, cache searches, update deltas
     if (path.pathname.endsWith("/teams"))
       return Response.json({ sports: [{ leagues: [{ teams: teams.map((_, i) => ({ team: info(i) })) }] }] });
     const i = Number(path.pathname.split("/").at(-2)) - 1;
-    return Response.json({ team: info(i), athletes: active[i].map(p => ({
+    return Response.json({ team: info(i), athletes: active[i].concat(i === 1 ? extra : []).map(p => ({
       id: "7" + p.id.slice(1), displayName: "Rene " + p.lastName,
     })) });
   };
@@ -145,17 +161,52 @@ test("verified rosters retain zero-minute players, cache searches, update deltas
     expect(activePlayers("t1").id?.in).toContain("p9999");
     expect(activePlayers("t0").id?.in).not.toContain("p9999");
     expect(rosterSnapshot()?.directory).toEqual([]);
-    const verified = rosterSnapshot();
+    // A stale ESPN listing is already in the DB. NBA confirmation
+    // removes it from both the directory and the forecast pool.
+    const waived = make(1, 9988);
+    extra.push(waived);
+    const savedPlayers = active.flatMap((rows, i) => rows.map(p => ({ ...p, teamId: teams[i].id })));
+    read.mockResolvedValue([...savedPlayers, waived] as never);
+    await sync();
+    const confirmed = Date.now();
+    const exclusions = [{ teamId: "t1", espnId: "79988", confirmed }];
+    expect((await restoreRoster(file))?.exclusions).toEqual(exclusions);
     const writeCount = write.mock.calls.length;
+    withTable = false;
+    extra.pop();
+    clock.mockReturnValue(confirmed + 12 * 3600_000);
+    await sync();
+    expect(rosterSnapshot()?.exclusions).toEqual(exclusions);
+    extra.push(waived);
+    clock.mockReturnValue(confirmed + 24 * 3600_000);
+    await sync();
+    expect(rosterSnapshot()?.exclusions).toEqual(exclusions);
+    expect((await directory("P9988")).json().data).toEqual([]);
+    expect(activePlayers("t1").id?.in).not.toContain("p9988");
+    // Reboot from an ESPN-only checkpoint. Its newer checked timestamp
+    // must not extend the 36-hour age of the old NBA evidence.
+    clock.mockReturnValue(confirmed + 36 * 3600_000);
+    await restoreRoster(file);
+    await sync();
+    expect(rosterSnapshot()?.exclusions).toEqual([]);
+    expect(activePlayers("t1").id?.in).toContain("p9988");
+    withTable = true;
+    await sync();
+    expect(activePlayers("t1").id?.in).not.toContain("p9988");
+    active[1].push(extra.pop()!);
+    await sync();
+    expect(rosterSnapshot()?.exclusions).toEqual([]);
+    expect(activePlayers("t1").id?.in).toContain("p9988");
+    const verified = rosterSnapshot();
     fail = true;
     await expect(sync()).rejects.toThrow("Missing team roster");
     expect(rosterSnapshot()).toBe(verified);
     expect(write).toHaveBeenCalledTimes(writeCount);
     expect(await restoreRoster(file)).toEqual(verified);
-    clock.mockReturnValue(now + 37 * 3600_000);
+    clock.mockReturnValue(Date.now() + 37 * 3600_000);
     expect(rosterSnapshot()).toBeUndefined();
     expect((await search("9999")).statusCode).toBe(503);
-    expect(read).toHaveBeenCalledTimes(3);
+    expect(read).toHaveBeenCalledTimes(9);
   } finally {
     await app.close();
     await rm(dir, { recursive: true, force: true });
