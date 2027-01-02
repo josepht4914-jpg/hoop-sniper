@@ -1,5 +1,6 @@
 import { useViewState } from "../components/NavigationHistory";
 import { useCallback, useEffect, useId } from "react";
+import { validNbaId } from "../hooks/useNbaFeed";
 import { useBoardFeed } from "../hooks/useBoardFeed";
 import { NbaDirectory } from "../components/NbaDirectory";
 import { ModelNotice } from "../components/NbaShared";
@@ -33,14 +34,14 @@ export function PlayersPage() {
     setPage(1);
     setDebouncedSearch(search);
   };
-  const players = feed.value?.data ?? [];
+  const players = (feed.value?.data ?? []).filter(p => !p.directoryOnly || validNbaId(p.espnId));
   const totalPages = feed.value?.pagination?.totalPages ?? 1;
 
   return (
     <div>
       <DocumentHead
         title="NBA Players"
-        description="Browse current NBA rosters. Tap a card for shooting splits, recent game logs, shot charts, and projected props."
+        description="Browse NBA rosters and open a player’s latest game log, shooting splits and shot charts."
       />
       {/* Hero strip — matches the visual rhythm of the player page so
           the two views feel like the same product. */}
@@ -219,9 +220,12 @@ function PlayerGrid({ players }: { players: Player[] }) {
 function PlayerPhotoCard({ player }: { player: Player }) {
   const tColor = player.team ? teamColor(player.team.abbreviation) : "var(--text-muted)";
   const name = `${player.firstName} ${player.lastName}`;
+  // The local archive can lag a full season. Use the same verified ID as
+  // Projections and load archive queries only when explicitly requested.
+  const current = validNbaId(player.espnId);
+  const archive = `/players/${player.id}`;
   return (
-    <Link
-      to={player.directoryOnly ? `/nba/players/${player.espnId}` : `/players/${player.id}`}
+    <div
       style={
         {
           ["--team-color" as string]: tColor,
@@ -249,114 +253,131 @@ function PlayerPhotoCard({ player }: { player: Player }) {
         e.currentTarget.style.boxShadow = "";
       }}
     >
-      {/* Photo region — team-color gradient backdrop (matches NBA's
-          official trading-card look, where the photo sits on a
-          team-colored field). The headshot's PNG already has its own
-          subtle backdrop, so a stronger team color underneath shows
-          through the edges and around the silhouette. */}
-      <div
-        style={{
-          position: "relative",
-          aspectRatio: "1 / 1",
-          background: `linear-gradient(165deg, color-mix(in srgb, ${tColor} 70%, #ffffff) 0%, color-mix(in srgb, ${tColor} 90%, #000000) 100%)`,
-          overflow: "hidden",
-        }}
+      <Link
+        to={current ? `/nba/players/${player.espnId}` : archive}
+        style={{ flex: 1, color: "inherit", textDecoration: "none", outlineOffset: -3 }}
       >
-        <span
-          aria-hidden
+        {/* Photo region — team-color gradient backdrop (matches NBA's
+            official trading-card look, where the photo sits on a
+            team-colored field). The headshot's PNG already has its own
+            subtle backdrop, so a stronger team color underneath shows
+            through the edges and around the silhouette. */}
+        <div
           style={{
-            position: "absolute",
-            left: 0,
-            right: 0,
-            top: 0,
-            height: 4,
-            background: `linear-gradient(90deg, ${tColor} 0%, color-mix(in srgb, ${tColor} 35%, transparent) 100%)`,
-            zIndex: 2,
+            position: "relative",
+            aspectRatio: "1 / 1",
+            background: `linear-gradient(165deg, color-mix(in srgb, ${tColor} 70%, #ffffff) 0%, color-mix(in srgb, ${tColor} 90%, #000000) 100%)`,
+            overflow: "hidden",
           }}
-        />
-        {player.jersey != null && (
+        >
           <span
             aria-hidden
             style={{
               position: "absolute",
-              right: -4,
-              bottom: -22,
-              fontSize: "5.5rem",
-              fontWeight: 900,
-              color: "color-mix(in srgb, #ffffff 22%, transparent)",
-              letterSpacing: "-0.04em",
-              lineHeight: 1,
-              fontVariantNumeric: "tabular-nums",
-              pointerEvents: "none",
-              userSelect: "none",
-              zIndex: 1,
+              left: 0,
+              right: 0,
+              top: 0,
+              height: 4,
+              background: `linear-gradient(90deg, ${tColor} 0%, color-mix(in srgb, ${tColor} 35%, transparent) 100%)`,
+              zIndex: 2,
             }}
-          >
-            {player.jersey}
-          </span>
-        )}
-        <PlayerPhoto
-          name={name}
-          {...playerPhotos(player)}
-          style={{ position: "absolute", inset: 0, width: "100%", height: "100%",
-            objectFit: "cover", objectPosition: "center 18%", zIndex: 2 }}
-        >
-          <CardSilhouette name={name} />
-        </PlayerPhoto>
-      </div>
-
-      {/* Info strip — name + team/position chips. */}
-      <div
-        style={{
-          padding: "0.7rem 0.85rem 0.85rem",
-          borderTop: "1px solid var(--border-subtle)",
-          background: "var(--surface)",
-          display: "flex",
-          flexDirection: "column",
-          gap: 4,
-          minHeight: 70,
-        }}
-      >
-        <div
-          style={{
-            fontWeight: 700,
-            fontSize: "0.92rem",
-            lineHeight: 1.2,
-            color: "var(--text-primary)",
-            whiteSpace: "nowrap",
-            overflow: "hidden",
-            textOverflow: "ellipsis",
-          }}
-          title={`${player.firstName} ${player.lastName}`}
-        >
-          {player.firstName} {player.lastName}
-        </div>
-        <div
-          style={{
-            fontSize: "0.7rem",
-            color: "var(--text-muted)",
-            display: "flex",
-            alignItems: "center",
-            gap: "0.45rem",
-          }}
-        >
-          {player.team && (
+          />
+          {player.jersey != null && (
             <span
+              aria-hidden
               style={{
-                color: "var(--text-primary)",
-                fontWeight: 700,
-                letterSpacing: "0.04em",
+                position: "absolute",
+                right: -4,
+                bottom: -22,
+                fontSize: "5.5rem",
+                fontWeight: 900,
+                color: "color-mix(in srgb, #ffffff 22%, transparent)",
+                letterSpacing: "-0.04em",
+                lineHeight: 1,
+                fontVariantNumeric: "tabular-nums",
+                pointerEvents: "none",
+                userSelect: "none",
+                zIndex: 1,
               }}
             >
-              {player.team.abbreviation}
+              {player.jersey}
             </span>
           )}
-          {player.directoryOnly && <span>ESPN profile</span>}
-          {player.position && <span>{player.position}</span>}
-          {player.jersey != null && <span>#{player.jersey}</span>}
+          <PlayerPhoto
+            name={name}
+            {...playerPhotos(player)}
+            style={{ position: "absolute", inset: 0, width: "100%", height: "100%",
+              objectFit: "cover", objectPosition: "center 18%", zIndex: 2 }}
+          >
+            <CardSilhouette name={name} />
+          </PlayerPhoto>
         </div>
-      </div>
-    </Link>
+
+        {/* Info strip — name + team/position chips. */}
+        <div
+          style={{
+            padding: "0.7rem 0.85rem 0.85rem",
+            borderTop: "1px solid var(--border-subtle)",
+            background: "var(--surface)",
+            display: "flex",
+            flexDirection: "column",
+            gap: 4,
+            minHeight: 70,
+          }}
+        >
+          <div
+            style={{
+              fontWeight: 700,
+              fontSize: "0.92rem",
+              lineHeight: 1.2,
+              color: "var(--text-primary)",
+              whiteSpace: "nowrap",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+            }}
+            title={`${player.firstName} ${player.lastName}`}
+          >
+            {player.firstName} {player.lastName}
+          </div>
+          <div
+            style={{
+              fontSize: "0.7rem",
+              color: "var(--text-muted)",
+              display: "flex",
+              alignItems: "center",
+              gap: "0.45rem",
+            }}
+          >
+            {player.team && (
+              <span
+                style={{
+                  color: "var(--text-primary)",
+                  fontWeight: 700,
+                  letterSpacing: "0.04em",
+                }}
+              >
+                {player.team.abbreviation}
+              </span>
+            )}
+            {player.directoryOnly && <span>ESPN profile</span>}
+            {!current && <span>Archive</span>}
+            {player.position && <span>{player.position}</span>}
+            {player.jersey != null && <span>#{player.jersey}</span>}
+          </div>
+        </div>
+      </Link>
+      {current && !player.directoryOnly && (
+        <Link
+          to={archive}
+          aria-label={`Archived stats for ${name}`}
+          style={{ display: "flex", alignItems: "center", minHeight: 40, padding: "0 0.85rem",
+            borderTop: "1px solid var(--border-subtle)", fontSize: "0.78rem", fontWeight: 600,
+            color: "var(--text-secondary)", textDecoration: "none", outlineOffset: -3 }}
+        >
+          Archived stats →
+        </Link>
+      )}
+    </div>
   );
 }
 

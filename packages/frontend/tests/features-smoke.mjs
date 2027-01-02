@@ -398,7 +398,10 @@ async function checkFeatures(width, height, touch) {
   photos.length = 0;
   const beforeRoster = calls.length;
   await visit("/players");
-  const card = id => page.locator('a[href="/players/' + id + '"]');
+  const card = id => {
+    const espnId = {alex:"201", sam:"202", missing:"204"}[id];
+    return page.locator('a[href="' + (espnId ? "/nba/players/" + espnId : "/players/" + id) + '"]');
+  };
   const checkPhoto = async (parent, src) => {
     const image = parent.locator('img[src="' + src + '"]');
     await image.scrollIntoViewIfNeeded();
@@ -440,9 +443,12 @@ async function checkFeatures(width, height, touch) {
   assert.equal(await page.evaluate(() => document.activeElement.id), "main");
   assert.equal(new URL(page.url()).hash, "");
   assert.equal(await page.getByPlaceholder(/Search players/).inputValue(), "West");
-  await activate(page.locator('a[href="/players/sam"]'));
+  await card("sam").waitFor();
+  await activate(page.getByRole("link", { name:"Archived stats for Sam West" }));
   await page.getByRole("heading", {name:"Sam West",exact:true}).waitFor();
   await checkPhoto(page.locator("main"), nba(102));
+  await text("Archived stats through Dec 15, 2026");
+  assert.equal(await page.getByRole("link", {name:/View current stats/}).getAttribute("href"), "/nba/players/202");
   await page.locator(".lfg-shooting-split").last().waitFor();
   assert.doesNotMatch(await page.locator("main").innerText(), /null|NaN|@ —/);
   const chart = page.getByRole("img",{name:/Player shot chart/});
