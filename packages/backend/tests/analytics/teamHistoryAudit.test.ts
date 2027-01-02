@@ -47,7 +47,9 @@ it("uses the opponent's pregame rating at each game, ignores equal-time results,
     {player,playerId:"p",status:"out",reportedAt:new Date(+tip-200),note:null},
   ];
   const findMany = jest.fn(async ({where}) => {
-    const dates = where.date ?? where.AND.find((q:any) => q.date)?.date;
+    const cutoff = where.AND.find((q:any) => q.date);
+    expect(cutoff.NOT.homeScore.equals).toBeDefined();
+    const dates = cutoff.date;
     return [game(0),game(1),game(2),game(3,105,105)].filter(g=>dates?.lt?g.date<dates.lt:true);
   });
   const db = {
@@ -106,11 +108,12 @@ it("requires three comparable results this season, excluding exhibitions and tie
 });
 
 it("a 2-to-1 home sample cannot overshoot every observed margin or total under a venue shift", async () => {
+  jest.spyOn(Date, "now").mockReturnValue(+tip - 1);
   const {db, rosterLogQuery} = h2h([game(1),game(2),{...game(3,100,90),homeTeamId:"A",awayTeamId:"H"}]);
   const result = await computeH2HMonteCarloAnchor(db,"g0",0,210);
   expect(result).toMatchObject({venueMode:"venue-shift",samples:3,empiricalHomeMargin:10,empiricalTotal:210});
   expect(rosterLogQuery.mock.calls[1][0].where).toMatchObject({
-    minutes: { gt: 0 }, game: { date: { lt: tip }, homeScore: { gt: 0 }, awayScore: { gt: 0 }, NOT: expect.anything() },
+    minutes: { gt: 0 }, game: { date: { lt: new Date(+tip - 1) }, homeScore: { gt: 0 }, awayScore: { gt: 0 }, NOT: expect.anything() },
   });
 });
 

@@ -1,7 +1,7 @@
 import type { PrismaClient } from "@prisma/client";
 import { getSourceWeights } from "../../src/services/consensus/expertSourceAccuracy";
 import { computeBestBets } from "../../src/services/bestBets/computeBestBets";
-import { currentBoard, getOrComputeSnapshot } from "../../src/services/bestBets/bestBetsSnapshot";
+import { currentBoard, getOrComputeSnapshot, invalidateProvisional } from "../../src/services/bestBets/bestBetsSnapshot";
 import { bestRows, matchupRows } from "../../src/services/analytics/reviewPredictions";
 import { PLAYER_PROJECTION_VERSION } from "../../src/services/analytics/projectionVersion";
 
@@ -66,6 +66,20 @@ it("counts each source once for matching pre-tip player, stat and line and quote
   });
   expect(votes.mock.calls[0][0].orderBy).toEqual({ fetchedAt: "desc" });
 });
+
+it.each([[24.7, "lean"], [25.7, "moderate"], [27.7, "strong"]] as const)(
+  "classifies a decimal boundary %s without counting a crowd vote twice", async (mid, tier) => {
+    const { db, votes, game } = setup();
+    const prop = game.matchupAnalyses[0].playerProjections[0].projections[0];
+    prop.mid = mid;
+    prop.bookLine.value = 20.5;
+    votes.mockResolvedValue(["editorial", "crowd"].map(source => ({ ...vote, source, line: 20.5 })));
+    const [pick] = (await computeBestBets(db, now)).data;
+    expect(pick.strengthTier).toBe(tier);
+    expect(pick.rationale).not.toContain("crowd echo");
+    expect(pick.score).toBeCloseTo((mid - 20.5) / 4 + 0.5 + 0.8);
+  },
+);
 
 it("rejects player prices captured at tip", async () => {
   expect((await computeBestBets(setup(null, tip, tip).db, now)).data).toEqual([]);
@@ -353,3 +367,15 @@ it.each(["fresh", "old price", "old model", "unstamped", "other tip"])(
     }
   },
 );
+
+
+it("an invalidated fallback cannot insert an empty board after the refresh", async () => {
+  const { db, snapshot, games } = setup();
+  games.mockImplementationOnce(async () => {
+    invalidateProvisional(db);
+    return [];
+  });
+  await expect(getOrComputeSnapshot(db, { now })).rejects.toMatchObject({ statusCode: 503 });
+  expect(snapshot.createMany).not.toHaveBeenCalled();
+  expect((await getOrComputeSnapshot(db, { now })).result.data).toHaveLength(1);
+});

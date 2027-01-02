@@ -1,7 +1,9 @@
+import { consistentGameQuotes } from "../../src/services/lines/standardGameMarkets";
 import {
   applyContextFactorsToProjections,
   finalizePlayerMarkets,
   projectAllStats,
+  twoWayProp,
   type StatProjection,
 } from "../../src/services/analytics/matchupAnalyzer";
 
@@ -14,7 +16,58 @@ function stat(stat: StatProjection["stat"], mid: number, line: number): StatProj
   };
 }
 
+it("requires a matching second side before saving a directional offer for both leans", () => {
+  const first = { market: "player_points", line: 20, book: "A", side: "over",
+    playerName: "Sample", playerId: "P", gameTag: "BOS-DAL", fetchedAt: "2026-05-01T02:00:00Z" } as const;
+  const other = { ...first, side: "under" } as const;
+  expect(twoWayProp(first, [first, other])).toBe(true);
+  expect(twoWayProp(first, [first])).toBe(false);
+  for (const bad of [{ line: 21 }, { book: "B" }, { playerId: "Q" }, { isAlternate: true },
+    { fetchedAt: "2026-05-01T02:01:00Z" }]) {
+    expect(twoWayProp(first, [{ ...other, ...bad }])).toBe(false);
+  }
+});
+
 describe("finalizePlayerMarkets", () => {
+  it("counts a book only once across spelling variants and keeps its movement", () => {
+    const p = stat("points", 20, 24.5);
+    p.bookLine!.book = "FanDuel";
+    p.bookLines = [{ book: "FanDuel", line: 24.5 }, { book: " Fanduel ", line: 24.5 }];
+    finalizePlayerMarkets([p], new Map([["points", { value: 23.5, book: "fanduel", capturedAt: new Date() }]]));
+    expect(p.mid).toBe(20);
+    expect(p.marketSignal).toMatchObject({ bookCount: 1, movementDelta: 1 });
+  });
+
+  it("uses the final adjusted mid for a model-only lean", () => {
+    const p = stat("points", 18, 22);
+    p.baseline = 20;
+    p.leaning = "over";
+    delete p.bookLine;
+    delete p.bookLines;
+    finalizePlayerMarkets([p]);
+    expect(p.leaning).toBe("under");
+  });
+
+  it("recomputes a model-only PRA lean from the final component sum", () => {
+    const pra = stat("pra", 33, 30);
+    pra.baseline = 30;
+    pra.leaning = "over";
+    delete pra.bookLine;
+    delete pra.bookLines;
+    finalizePlayerMarkets([stat("points", 17, 17), stat("rebounds", 6, 6), stat("assists", 4, 4), pra]);
+    expect(pra.mid).toBe(27);
+    expect(pra.leaning).toBe("under");
+  });
+
+  it("enforces the market limit after rounding low-volume stats", () => {
+    for (const line of [0.1, 1.5]) {
+      const threes = stat("threes", 0.5, line);
+      finalizePlayerMarkets([threes]);
+      expect(threes.mid).toBe(0.5);
+      expect(threes.rawMid).toBeUndefined();
+    }
+  });
+
   it.each([
     [15.5, 22.5],
     [4.5, 1.5],
@@ -159,4 +212,16 @@ it("preserves the points adjustment cap when a correction amplifies a factor", (
   expect(points.mid).toBe(23.6);
   expect(points.low).toBe(19.4);
   expect(points.high).toBe(27.8);
+});
+
+it("saves only a matching pair of directional totals, without one-sided odds", () => {
+  const over = { book: "A", line: 221.5, side: "over", market: "total",
+    oddsAmerican: -110, fetchedAt: "2026-05-01T02:00:00Z" } as const;
+  const under = { ...over, side: "under" } as const;
+  expect(consistentGameQuotes([over], "total", "BOS", "NYK")).toEqual([]);
+  expect(consistentGameQuotes([over, { ...under, line: 222 }], "total", "BOS", "NYK")).toEqual([]);
+  const [both] = consistentGameQuotes([under, over], "total", "BOS", "NYK");
+  expect(both.line).toBe(221.5);
+  expect(both.side).toBeUndefined();
+  expect(both.oddsAmerican).toBeUndefined();
 });

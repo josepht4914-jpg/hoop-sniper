@@ -1,3 +1,4 @@
+import { instant } from "../lib/boardPayload";
 import { BackLink } from "../components/NavigationHistory";
 import { GameForecasts } from "../components/SeasonRatings";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -439,6 +440,33 @@ export function GameMatchupPage() {
   return id ? <GameDetail key={id} id={id} /> : <p>Game not found.</p>;
 }
 
+// A date alone or a device-local time cannot establish a pregame quote.
+function useMatchupClock(data?: MatchupFullResponse["data"], lines?: GameLines | null) {
+  const game = data?.game;
+  const tip = instant(game?.date);
+  const minute = useMinuteClock();
+  const [tipTick, setTipTick] = useState(0);
+  const asOf = Math.max(+minute, tipTick, Date.now());
+  // Also close non-minute-aligned fixtures exactly at tip without polling.
+  useEffect(() => {
+    if (!(tip > asOf && tip - asOf <= 60_000) || tip % 60_000 === 0) return;
+    const timer = window.setTimeout(() => setTipTick(tip), Math.max(0, tip - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [tip, asOf]);
+
+  // The sheets and forecasts have separate caches. An event ID can survive
+  // a reschedule, so check the fixture fields supplied by each response.
+  const matches = (code: string | undefined, expected: string) =>
+    code === undefined || (typeof code === "string" && code.trim().toUpperCase() === expected.trim().toUpperCase());
+  const issuedTip = data?.modelProjection?.issuedTip;
+  const generated = instant(data?.generatedAt);
+  const verified = !!game && generated <= asOf && generated < tip &&
+    (issuedTip === undefined || instant(issuedTip) === tip) &&
+    (!lines || (lines.gameId === game.id && (lines.tip === undefined || instant(lines.tip) === tip) &&
+      matches(lines.homeTeam, game.homeTeam.abbreviation) && matches(lines.awayTeam, game.awayTeam.abbreviation)));
+  return { tip, generated, asOf, verified, tipped: !!game?.isFinal || asOf >= tip };
+}
+
 function GameDetail({ id }: { id: string }) {
   useEffect(() => { track("pick_viewed", { gameId: id }); }, [id]);
   const [tendencyView, setTendencyView] = useState<"offense" | "defense">("offense");
@@ -446,6 +474,7 @@ function GameDetail({ id }: { id: string }) {
   const matchup = useBoardFeed(useCallback(() => fetchGameMatchup(id), [id]));
   const lines = useBoardFeed(useCallback(() => fetchGameLines(id), [id]));
   const data = matchup.value?.data;
+  const clock = useMatchupClock(data, lines.value?.data);
   const loading = matchup.status === "loading";
   const reason = matchup.status === "unavailable" && matchup.reason instanceof Error
     ? matchup.reason.message : "";
@@ -472,10 +501,12 @@ function GameDetail({ id }: { id: string }) {
       return `${awayTeam.name} at ${homeTeam.name} final: ${awayScore}-${homeScore}. ${winner} won. Full Hoop Sniper model breakdown — player projections, prop tendencies, and matchup grade.`;
     }
     const proj = data.modelProjection;
-    const projLine = proj
-      ? ` Model favors ${proj.favoriteName} (${(proj.favoriteWinProb * 100).toFixed(0)}% win prob), implied total ${proj.impliedTotal.toFixed(1)}.`
-      : "";
-    return `${awayTeam.name} at ${homeTeam.name} — Hoop Sniper projected score, player props, and key matchups.${projLine}`;
+    const title = `${awayTeam.name} at ${homeTeam.name} — Hoop Sniper matchup`;
+    if (!proj || !clock.verified || clock.tipped || lines.status === "loading") return title;
+    const outlook = proj.impliedMargin === 0
+      ? "The model projects an even game"
+      : `The model favors ${proj.favoriteName} (${(proj.favoriteWinProb * 100).toFixed(0)}% win probability)`;
+    return `${title}. ${outlook} with a projected total of ${proj.impliedTotal.toFixed(1)}.`;
   })();
 
   // Schema.org SportsEvent JSON-LD. Helps Google build a rich
@@ -593,7 +624,7 @@ function GameDetail({ id }: { id: string }) {
           ) : lines.status === "loading" ? (
             <p role="status">{lines.delayed ? "Line providers are taking longer than usual. You can read the analysis below." : "Checking available lines…"}</p>
           ) : (
-            <SportsbookCompare data={data} headerStats={headerStats} lines={lines.value.data} />
+            <SportsbookCompare data={data} headerStats={headerStats} lines={lines.value.data} clock={clock} />
           )}
 
           <SectionTitle label="Analysis" />
@@ -1409,7 +1440,8 @@ export function ModelAccuracyPanel({ injectedCal }: { injectedCal?: CalibrationS
     );
   }
 
-  const winPct = (cal.rollingWinPct * 100).toFixed(0);
+  const picks = cal.rollingPickCount ?? sampleSize;
+  const passes = sampleSize - picks;
   const isCalibrationActive =
     Math.abs(cal.totalOffsetActive) > 0.1 ||
     Math.abs(cal.marginScaleActive - 1) > 0.05 ||
@@ -1453,9 +1485,9 @@ export function ModelAccuracyPanel({ injectedCal }: { injectedCal?: CalibrationS
       >
         <AccuracyCell
           label="Picks correct"
-          info="Share of games where the raw model picked the winner. A small sample cannot establish predictive skill."
-          value={`${winPct}%`}
-          sub="Game winners"
+          info="Share of winner picks the raw model got right. A 50/50 forecast is a pass here and still counts toward probability error. Small samples cannot establish predictive skill."
+          value={cal.rollingWinPct == null ? "—" : `${(cal.rollingWinPct * 100).toFixed(0)}%`}
+          sub={`${picks} winner ${picks === 1 ? "pick" : "picks"} · ${passes} ${passes === 1 ? "pass" : "passes"}`}
         />
         <AccuracyCell
           label="Total MAE"
@@ -2343,14 +2375,18 @@ function pickBestValueClient(
   const avg =
     validLines.reduce((s, l) => s + (l.line ?? 0), 0) / validLines.length;
   const side: "over" | "under" = modelValue >= avg ? "over" : "under";
-  const sorted = [...validLines].sort((a, b) => {
+  // Some books publish only one side of a total or prop. Never recommend
+  // the other side at that price. Spreads already use the home-margin axis.
+  const sorted = validLines.filter(l => l.market === "spread" || l.side == null || l.side === side).sort((a, b) => {
     const la = a.line ?? 0;
     const lb = b.line ?? 0;
     return side === "over" ? la - lb : lb - la;
   });
+  if (!sorted.length) return null;
   const best = sorted[0];
   const edge =
     side === "over" ? modelValue - (best.line ?? 0) : (best.line ?? 0) - modelValue;
+  if (edge < 0) return null;
   return { best, side, edge, sorted };
 }
 
@@ -2382,10 +2418,12 @@ function SportsbookCompare({
   data,
   headerStats,
   lines,
+  clock,
 }: {
   data: MatchupFullResponse["data"];
   headerStats: HeaderStats | null;
   lines: GameLines | null;
+  clock: ReturnType<typeof useMatchupClock>;
 }) {
   // Prefer the structured player projections from the API; fall back to
   // text-parsing the summary only if the field is missing (cached pre-
@@ -2412,10 +2450,7 @@ function SportsbookCompare({
   const projectionById = useMemo(() => new Map(
     (structuredProjections ?? []).map(p => [p.playerId, p]),
   ), [structuredProjections]);
-  const tip = Date.parse(data.game?.date ?? "");
-  const now = useMinuteClock();
-  const asOf = Math.max(+now, Date.now());
-  const tipped = data.game?.isFinal || asOf >= tip;
+  const { tip, asOf, tipped, verified, generated } = clock;
   const pickPrefix = tipped ? "Pregame" : "Take";
   const homeAbbr = data.game?.homeTeam.abbreviation ?? "HOME";
   const awayAbbr = data.game?.awayTeam.abbreviation ?? "AWAY";
@@ -2442,13 +2477,13 @@ function SportsbookCompare({
   // Prefer the price captured with this forecast. An opening quote can
   // imply the opposite side after a model refresh. Never pair it at tip.
   const saved = data.modelProjection?.markets;
-  const generated = Date.parse(data.generatedAt ?? "");
-  const paired = saved && Date.parse(saved.observedAt) <= generated &&
-    generated < tip && generated <= asOf ? saved : undefined;
+  const paired = verified && saved && instant(saved.observedAt) <= generated ? saved : undefined;
   const identified = (book?: string) => typeof book === "string" &&
     !!book.trim() && book.trim() !== "book" && !/^(unknown|implied)$/i.test(book.trim());
-  const beforeTip = (l: BookLine) => !tipped && identified(l.book) && Date.parse(l.fetchedAt) < tip &&
-    Date.parse(l.fetchedAt) <= asOf && (!Number.isFinite(generated) || Date.parse(l.fetchedAt) >= generated);
+  const beforeTip = (l: BookLine) => {
+    const fetched = instant(l.fetchedAt);
+    return verified && !tipped && identified(l.book) && fetched < tip && fetched <= asOf && fetched >= generated;
+  };
   const pairedTotal = paired && identified(paired.totalBook) && Number.isFinite(paired.total) && paired.total! > 0;
   const pairedSpread = paired && identified(paired.spreadBook) && Number.isFinite(paired.homeSpread);
   const totals: BookLine[] = pairedTotal ? [{
@@ -2523,7 +2558,7 @@ function SportsbookCompare({
         // same axis as standard lines would mis-rank "best value".
         const standardLines = tipped ? [] : liveLines.filter(l =>
           !l.isAlternate && l.line != null && Number.isFinite(l.line) && l.line > 0 &&
-          identified(l.book) && Date.parse(l.fetchedAt) <= asOf && Date.parse(l.fetchedAt) < tip,
+          beforeTip(l),
         );
         const projsByStat = new Map<StatKind, StatCandidate["proj"]>();
         // Always seed points from the top-level projection (works even
@@ -2567,9 +2602,9 @@ function SportsbookCompare({
           const market = STAT_TO_MARKET[stat];
           let sLines = standardLines.filter((l) => l.market === market);
           const saved = sProj.bookLine;
-          const usable = saved && saved.isPregame === true &&
-            identified(saved.book) && Date.parse(saved.capturedAt) <= asOf && saved.value > 0 &&
-            Number.isFinite(saved.value) && Date.parse(saved.capturedAt) < tip ? saved : null;
+          const usable = verified && saved && saved.isPregame === true &&
+            identified(saved.book) && instant(saved.capturedAt) <= asOf && saved.value > 0 &&
+            Number.isFinite(saved.value) && instant(saved.capturedAt) < tip ? saved : null;
           if (sLines.length === 0 && usable) {
             sLines = [{book:usable.book, market, line:usable.value,
               playerName:p.name, fetchedAt:usable.capturedAt}];
@@ -2636,7 +2671,13 @@ function SportsbookCompare({
         // absolute terms — matches the chip's emphasis on edge size.
         return b.primary.edgeAbs - a.primary.edgeAbs;
       });
-  }, [players, projectionById, propLinesByPlayer, lines, tip, tipped]);
+  }, [players, projectionById, propLinesByPlayer, lines, tip, tipped, verified, generated, asOf]);
+
+  if (!verified) return (
+    <p role="status" className="nba-note">
+      Forecast time unverified. Picks are hidden until a pregame forecast is available.
+    </p>
+  );
 
   return (
     <section
@@ -3225,13 +3266,13 @@ function SportsbookCompare({
                             }}
                           >
                             <span>
-                              <span style={{ color: "var(--text-muted)" }}>Season</span>{" "}
+                              <span style={{ color: "var(--text-muted)" }}>Model baseline</span>{" "}
                               <strong style={{ color: "var(--text-primary)" }}>
                                 {primary.proj.baseline.toFixed(1)}
                               </strong>{" "}
                               {STAT_UNIT[primary.stat]}
                             </span>
-                            {primary.proj.last10 != null && primary.proj.last10 > 0 && (
+                            {primary.proj.last10 != null && Number.isFinite(primary.proj.last10) && (
                               <span>
                                 <span style={{ color: "var(--text-muted)" }}>Last 10</span>{" "}
                                 <strong style={{ color: "var(--text-primary)" }}>
@@ -3240,7 +3281,7 @@ function SportsbookCompare({
                                 {STAT_UNIT[primary.stat]}
                               </span>
                             )}
-                            {primary.proj.last5 != null && primary.proj.last5 > 0 && (
+                            {primary.proj.last5 != null && Number.isFinite(primary.proj.last5) && (
                               <span>
                                 <span style={{ color: "var(--text-muted)" }}>Last 5</span>{" "}
                                 <strong style={{ color: "var(--text-primary)" }}>
@@ -3249,7 +3290,7 @@ function SportsbookCompare({
                                 {STAT_UNIT[primary.stat]}
                               </span>
                             )}
-                            {primary.proj.last3 != null && primary.proj.last3 > 0 && (
+                            {primary.proj.last3 != null && Number.isFinite(primary.proj.last3) && (
                               <span>
                                 <span style={{ color: "var(--text-muted)" }}>Last 3</span>{" "}
                                 <strong style={{ color: "var(--text-primary)" }}>
@@ -3497,6 +3538,7 @@ function SportsbookCompare({
 
       {chartTarget && (
         <PlayerStatChartModal
+          before={new Date(tip).toISOString()}
           target={chartTarget}
           onClose={() => setChartTarget(null)}
         />

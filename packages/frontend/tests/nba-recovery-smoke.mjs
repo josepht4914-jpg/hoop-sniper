@@ -220,6 +220,30 @@ try {
     assert.equal(await page.getByRole("searchbox", {name:"Defender"}).inputValue(), "Alex");
     assert.equal(await season.inputValue(), "prior");
     assert.ok(!requests.some(url => /search=|\/players\/11[12]|\/games\/90[12]|\/elo\/2|\/matchups\?/.test(url)));
+    // A second-page chart and averaging window belong to this browser
+    // entry. Opening an opponent and returning must restore all three.
+    await page.route(/\/api\/gamelog\?id=111/, route => route.fulfill({ json: {
+      player:"111", season:2027, previous:null, checked:date,
+      games: Array.from({length:22}, (_,i) => ({
+        id: String(921-i), date:new Date(Date.now()-i*86400000).toISOString(),
+        at:"vs", team:"BOS", opponent:"ATL", result:"W", pts:12, reb:4, ast:1,
+        min:29, stl:null, blk:null, pf:null, tov:null, fg:null, three:null, ft:null,
+      })),
+    }}));
+    await page.goto("/nba/players/111");
+    const windowChoice = page.getByRole("button", {name:"Last 5 games", exact:true});
+    await activate(windowChoice);
+    await activate(page.getByRole("button", {name:"Next 20 games"}));
+    const selected = page.locator("tr").filter({has:page.locator('a[href="/nba/games/901"]')});
+    await activate(selected.locator("button.history-game"));
+    await activate(selected.getByRole("link"));
+    await page.getByRole("table", { name:"Boston Celtics box score" }).waitFor();
+    await page.goBack();
+    await page.getByText(/Games 21.22 of 22 loaded/).waitFor();
+    assert.equal(await windowChoice.getAttribute("aria-pressed"), "true");
+    assert.equal(await selected.locator("button.history-game").getAttribute("aria-pressed"), "true");
+    assert.equal(await page.locator(".game-shots select").inputValue(), "901");
+    await layout("restored-history");
     await page.close();
     console.log("Database outage flows passed at " + width + "px");
   }

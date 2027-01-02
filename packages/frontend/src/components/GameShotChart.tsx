@@ -1,4 +1,5 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useRef } from "react";
+import { useViewState } from "./NavigationHistory";
 import type { FieldGoal, ShotFeed, ShotLog } from "../../api/shots";
 import { useBoardFeed } from "../hooks/useBoardFeed";
 import { validNbaId } from "../hooks/useNbaFeed";
@@ -84,9 +85,9 @@ const filters: Record<string, (s: FieldGoal) => boolean> = {
   Made: s => s.made, Missed: s => !s.made,
 };
 
-function AttemptList({ log }: { log: ShotLog }) {
-  const [filter, setFilter] = useState("All");
-  const [selected, setSelected] = useState("");
+function AttemptList({ log, scope }: { log: ShotLog; scope: string }) {
+  const [filter, setFilter] = useViewState("filter:" + scope, "All");
+  const [selected, setSelected] = useViewState("attempt:" + scope, "");
   const list = useRef<HTMLDivElement>(null);
   const shots = log.attempts.filter(filters[filter]);
   const active = shots.find(s => s.id === selected) ?? shots[0];
@@ -147,7 +148,7 @@ function AttemptList({ log }: { log: ShotLog }) {
 export function GameShotChart({ player, games, selected, onSelect }: {
   player: string; games: RecentGames; selected?: string; onSelect?: (id: string) => void;
 }) {
-  const [choice, setChoice] = useState("");
+  const [choice, setChoice] = useViewState("chart:" + player, "");
   const game = games.find(g => g.id === (selected ?? choice)) ?? games[0];
   const feed = useBoardFeed(useCallback(() => getShots(game.id), [game.id]));
   const log = feed.value?.players[player];
@@ -167,7 +168,7 @@ export function GameShotChart({ player, games, selected, onSelect }: {
       </div>
       {feed.status === "loading" && <p role="status">Loading shot locations…</p>}
       {feed.status === "unavailable" && <FeedFailure label="this game’s shot log" retry={feed.retry} />}
-      {feed.status === "ready" && (log?.attempts.length ? <AttemptList key={game.id} log={log} /> :
+      {feed.status === "ready" && (log?.attempts.length ? <AttemptList key={game.id} log={log} scope={player + ":" + game.id} /> :
         <p>{log?.fg === "0-0" ? "No field goals attempted in this game." :
           "No shot log is available for this player in this game."}</p>)}
     </section>

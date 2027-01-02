@@ -258,7 +258,7 @@ function Breakdown({ r, g }: { r: Row; g: Detail }) {
         <p>
           {r.book}{" "}
           {r.odds ? g.away + " " + fmt(r.odds.away, true) + " · " + g.home + " " + fmt(r.odds.home, true) : line(r, g)}{" "}
-          · Line saved {date(r.odds?.observed ?? r.observed ?? r.captured)}
+          · {r.odds?.observed || r.observed ? "Line saved " + date(r.odds?.observed ?? r.observed!) : "Quote time unavailable"}
         </p>
       )}
       {w && (

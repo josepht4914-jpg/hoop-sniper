@@ -35,6 +35,19 @@ test("the edge serves one shared snapshot, forwards no credentials and expires o
   assert.equal(fetch.mock.callCount(), 1);
   clock.mock.mockImplementation(() => start + 31_000);
   fetch.mock.mockImplementation(async () => { throw new Error("internal"); });
+  const game = { id:"12", tip:new Date(start + 90_000).toISOString(), home:"BOS", away:"OKC",
+    generatedAt:new Date(start).toISOString(), phase:"preview", source:"public" };
+  const player = { team:"BOS", name:"Test", pts:1, reb:2, ast:3 };
+  for (const bad of [
+    { ...game, players:[{ ...player, basis:{ games:1 } }] },
+    { ...game, generatedAt:new Date(start + 40_000).toISOString(), players:[player] },
+  ]) {
+    fetch.mock.mockImplementation(async () => Response.json({ ...payload, games:[bad] }));
+    const fallback = await request();
+    assert.equal(fallback.headers["X-Slate-Stale"], "1");
+    assert.deepEqual(JSON.parse(fallback.body), payload);
+  }
+  fetch.mock.mockImplementation(async () => { throw new Error("internal"); });
   const last = await request();
   assert.equal(last.headers["X-Slate-Stale"], "1");
   assert.deepEqual(JSON.parse(last.body), payload);

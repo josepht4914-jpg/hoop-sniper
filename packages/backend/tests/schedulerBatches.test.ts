@@ -3,7 +3,7 @@ import { ingestNbaRosters } from "../src/services/ingest/nbaRosters";
 import fs from "node:fs";
 import files from "node:fs/promises";
 import { PLAYER_PROJECTION_VERSION } from "../src/services/analytics/projectionVersion";
-import type { PrismaClient } from "@prisma/client";
+import { Prisma, type PrismaClient } from "@prisma/client";
 import { batchSlot, startScheduler } from "../src/services/scheduler";
 import { refreshMatchup, type ScheduledGame } from "../src/services/scheduledMatchups";
 import * as nba from "../src/services/ingest/nbaStats";
@@ -262,6 +262,41 @@ test("a prolonged outage backs off, then performs one recovery in the current sl
   await jest.advanceTimersByTimeAsync(60 * minute);
   expect(f.schedule).toHaveBeenCalledTimes(1);
   job.cancel();
+});
+
+test("a stalled startup probe releases the batch lock and a later tick can recover", async () => {
+  const f = fixture([]);
+  f.query.mockReturnValueOnce(new Promise(() => {}));
+  const job = f.launch();
+  await jest.advanceTimersByTimeAsync(5 * minute);
+  expect(job.flags.eloInFlight).toBe(false);
+  expect(f.query).toHaveBeenCalledTimes(1);
+  expect(f.schedule).not.toHaveBeenCalled();
+  await jest.advanceTimersByTimeAsync(minute);
+  job.cancel();
+  expect(f.query).toHaveBeenCalledTimes(2);
+  expect(f.schedule).toHaveBeenCalledTimes(1);
+});
+
+test("a quota denial during publication defers simultaneous finals without replaying the batch", async () => {
+  const past = game("past", "DAL", "CLE", start - 30 * minute);
+  const f = fixture([past, game("future", "BOS", "NYK")]);
+  const job = f.launch();
+  await jest.advanceTimersByTimeAsync(119 * minute);
+  f.status.set("bos", "out");
+  f.afterRefresh.mockRejectedValueOnce(new Prisma.PrismaClientInitializationError(
+    "Your project has exceeded the data transfer quota.", "6", "P1001"));
+  // T-180 and T+150 coincide. No final pass may run during the denial.
+  await jest.advanceTimersByTimeAsync(60 * minute);
+  expect(f.afterRefresh).toHaveBeenCalledTimes(2);
+  expect(f.schedule).toHaveBeenCalledTimes(1);
+  expect(f.query).toHaveBeenCalledTimes(1);
+  await jest.advanceTimersByTimeAsync(minute);
+  job.cancel();
+  expect(f.query).toHaveBeenCalledTimes(2);
+  expect(f.schedule).toHaveBeenCalledTimes(2);
+  expect(f.schedule.mock.calls[1][0]).toEqual({ since: past.date, until: past.date, includeUpcoming: false });
+  expect(ingestPlayerGameLogs).toHaveBeenCalledTimes(1);
 });
 
 test("an explicit database quota failure waits an hour instead of probing every five minutes", async () => {

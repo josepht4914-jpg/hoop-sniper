@@ -185,7 +185,10 @@ export async function ingestNbaSchedule(
         skip.outOfDateRange++;
         continue;
       }
-      if (ts < sinceMs || ts > untilMs) {
+      // A date-only Eastern schedule entry can precede its UTC tip by a day.
+      // Restore the known tip before applying the exact score-poll window.
+      const padding = hasTip ? 0 : 36 * 3600_000;
+      if (ts < sinceMs - padding || ts > untilMs + padding) {
         skip.outOfDateRange++;
         continue;
       }
@@ -288,7 +291,7 @@ export async function ingestNbaSchedule(
   // without the diff that was ~1,300 serial upserts per tick against
   // rows that hadn't moved.
   const existingGames = await prisma.game.findMany({
-    where: { externalId: { in: games.map((g) => `nbagame_${g.gameId}`) } },
+    where: { externalId: { in: games.flatMap(g => [`nbagame_${g.gameId}`, `nba_${g.gameId}`]) } },
     select: {
       externalId: true,
       homeTeamId: true,
@@ -310,8 +313,11 @@ export async function ingestNbaSchedule(
       continue;
     }
     const scores = finalScore(g.gameStatus, g.homeTeam.score, g.awayTeam.score);
-    const externalId = `nbagame_${g.gameId}`;
-    const existing = existingByExt.get(externalId);
+    // A legacy game already owns its logs, picks and Elo history. Keep
+    // that identity rather than inserting a second copy of the same final.
+    const canonical = `nbagame_${g.gameId}`;
+    const existing = existingByExt.get(canonical) ?? existingByExt.get(`nba_${g.gameId}`);
+    const externalId = existing?.externalId ?? canonical;
     // An external ID also anchors picks, logs and historical ratings.
     // Don't attach new scores to old participants or silently relabel
     // those dependent rows if the feed changes the pairing or venue.
@@ -320,6 +326,10 @@ export async function ingestNbaSchedule(
       continue;
     }
     const tipTime = !g.hasTip && existing ? existing.date : g.tip;
+    if (+tipTime < sinceMs || +tipTime > untilMs) {
+      skip.outOfDateRange++;
+      continue;
+    }
     const season = seasonYear === "unknown" && existing ? existing.season : seasonYear;
     // Fix (May 2026 review): NEVER overwrite a non-null score with null.
     // Previously the upsert wrote `homeScore: hasScores ? g.homeTeam.score
@@ -368,6 +378,28 @@ export async function ingestNbaSchedule(
             reconciledAt: new Date(),
           },
         },
+      };
+    }
+    if (existing && +tipTime !== +existing.date) {
+      // A locked line belongs to the old tip. Preserve the numeric forecast for
+      // audit but never grade it or let it override a fresh report for a new tip.
+      updatePayload.propPredictions = { updateMany: {
+        where: { leaning: { not: "void" } },
+        data: { leaning: "void", actualValue: null, hitOver: null, dnp: null, reconciledAt: null },
+      } };
+    }
+    if (existing && +tipTime < +existing.date) {
+      // Revoke any previously graded forecast issued after the corrected
+      // tip, including when the final score itself stayed unchanged.
+      const prior = updatePayload.predictions?.updateMany;
+      updatePayload.predictions = {
+        updateMany: [
+          ...(prior ? (Array.isArray(prior) ? prior : [prior]) : []),
+          {
+            where: { reconciledAt: { not: null }, predictedAt: { gte: tipTime } },
+            data: { actualTotal: null, actualHomeMargin: null, actualHomeWon: null, reconciledAt: null },
+          },
+        ],
       };
     }
     await prisma.game.upsert({

@@ -202,47 +202,34 @@ export async function ingestNbaInjuries(
   // distinct would transfer the entire history every poll. Match the
   // analyzer's 45-day window so a clearance can retire an older absence.
   const latest = await prisma.$queryRaw<Array<{
-    id: string; playerId: string; status: string; note: string | null;
+    id: string; playerId: string; status: string; note: string | null; reportedAt: Date;
   }>>`
-    SELECT DISTINCT ON (player_id) id, player_id AS "playerId", status, note
+    SELECT DISTINCT ON (player_id) id, player_id AS "playerId", status, note, reported_at AS "reportedAt"
     FROM injury_reports
     WHERE reported_at >= ${new Date(now.getTime() - 45 * 86_400_000)} AND reported_at <= ${now}
     ORDER BY player_id, reported_at DESC, created_at DESC, id DESC
   `;
-  const latestByPlayer = new Map<string, { id: string; status: string; note: string | null }>(
-    latest.map(row => [row.playerId, row]),
-  );
+  const latestByPlayer = new Map(latest.map(row => [row.playerId, row]));
 
   let injuriesWritten = 0;
-  const touchIds: string[] = [];
+  const renewals: typeof matchedInjuries = [];
   for (const m of matchedInjuries) {
     const prev = latestByPlayer.get(m.playerId);
     if (prev && prev.status === m.status && prev.note === m.note) {
-      // Status unchanged — "touch" the latest row so its reportedAt stays
-      // current. Critical for long-term injuries (OFS, multi-month recovery):
-      // the matchup analyzer filters by a recent window, so a row from weeks
-      // ago would drop out and the player would disappear from the report.
-      // Collected here and touched in ONE updateMany below — on a full
-      // slate this loop was ~100 serial UPDATEs every 3-minute poll for
-      // rows that hadn't changed. Stamped with `now` (not the feed's
-      // date, which for long-term injuries stays pinned to the original
-      // report and would drag reportedAt backwards).
-      touchIds.push(prev.id);
+      // Moving the original timestamp past tip erases the pregame report.
+      // Append at most one unchanged observation per day in one batch.
+      if (+now - +prev.reportedAt >= 86_400_000) renewals.push(m);
       continue;
     }
-    const created = await prisma.injuryReport.create({
+    await prisma.injuryReport.create({
       select: { id: true },
       data: { ...m, reportedAt: now },
     });
-    latestByPlayer.set(m.playerId, { id: created.id, status: m.status, note: m.note });
     injuriesWritten++;
   }
-  const injuriesTouched = touchIds.length;
-  if (touchIds.length > 0) {
-    await prisma.injuryReport.updateMany({
-      where: { id: { in: touchIds } },
-      data: { reportedAt: now },
-    });
+  const injuriesTouched = renewals.length;
+  if (injuriesTouched) {
+    await prisma.injuryReport.createMany({ data: renewals.map(m => ({ ...m, reportedAt: now })) });
   }
 
   // A missing team, empty group, ambiguous roster or unmatched player

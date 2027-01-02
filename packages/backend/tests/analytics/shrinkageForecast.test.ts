@@ -1,13 +1,15 @@
+import * as defender from "../../src/services/analytics/defenderResidualBaseline";
 import type { PrismaClient } from "@prisma/client";
 import {
   applyContextFactorsToProjections, buildTeamContext, finalMarginProbability,
   gaussianStatRange, projectAllStats, residualPlayoffTotalDeflator,
 } from "../../src/services/analytics/matchupAnalyzer";
 import { getSourceAccuracy } from "../../src/services/consensus/expertSourceAccuracy";
-import type { RecentBaselineContext } from "../../src/services/analytics/recentExposure";
+import type { RecentBaselineGame, RecentBaselineContext } from "../../src/services/analytics/recentExposure";
 
 const tip = new Date("2026-01-21T00:00:00Z");
-async function contributor(points: number[], threes = 2, minutes = 30, base = true, rebounds?: number[]) {
+async function contributor(points: number[], threes = 2, minutes: number | number[] = 30, base = true, rebounds?: number[],
+  windows?: Map<string, RecentBaselineGame[]>, conflicting: string[] = []) {
   const db = {
     team: { findUnique: async () => ({ name: "Home" }) },
     eloHistory: { findFirst: async () => null }, eloRating: { findUnique: async () => null },
@@ -19,21 +21,52 @@ async function contributor(points: number[], threes = 2, minutes = 30, base = tr
       reboundsPerGame: 10, assistsPerGame: 10, threesMadePerGame: 2,
     }] },
     playerGameLog: { findMany: async () => points.map((value, i) => ({
-      playerId: "p", gameId: "g"+i, minutes, points: value, rebounds: rebounds?.[i] ?? 10, assists: 10, threesMade: threes,
+      playerId: "p", gameId: "g"+i, minutes: Array.isArray(minutes) ? minutes[i] : minutes, points: value, rebounds: rebounds?.[i] ?? 10, assists: 10, threesMade: threes,
       game: { homeTeamId: "H", awayTeamId: "A", date: new Date(+tip-(i+1)*86_400_000) },
     })) },
     shot: {
       findMany: async () => [
         { playerId: "p", made: true, shotType: "2PT Field Goal", shotZone: "Restricted Area", gameId: "g0" },
       ],
-      groupBy: async () => [],
+      groupBy: async ({ by }: { by: string[] }) => by.includes("gameId") && by.includes("playerId")
+        ? conflicting.map(gameId => ({ gameId, playerId: "p" })) : [],
     },
     playerDefenderMatchup: { findMany: async () => [] }, defenderShooterEffect: { findMany: async () => [] },
   } as unknown as PrismaClient;
-  return (await buildTeamContext(db, "H", tip)).topContributors[0];
+  return (await buildTeamContext(db, "H", tip, { opponentTeamId: "A", isHome: true }, false, windows)).topContributors[0];
 }
 
 describe("season and recent evidence", () => {
+  it("uses the actual minutes-filtered baseline and excludes reversed pre-trade venues", async () => {
+    const windows = new Map<string, RecentBaselineGame[]>();
+    const p = await contributor([1, 1, 30, 20, 20, 20, 20, 20, 20, 20], 2,
+      [1, 1, 30, 30, 30, 30, 30, 30, 30, 30], true, undefined, windows, ["g2"]);
+    // Two early exits fall outside the baseline. The third game belongs
+    // to the other club and must not be attributed to tonight's matchup.
+    expect(windows.get("p")?.map(g => g.gameId)).toEqual(["g3","g4","g5","g6","g7","g8"]);
+    expect(p.splits.vsOpponent?.sample).toBe(9);
+    expect(p.splits.careerHome?.sample).toBe(9);
+  });
+
+  it("distinguishes a played zero from a DNP in every split", async () => {
+    const p = await contributor([0, 0, 20], 0, [0, 30, 30]);
+    for (const split of [p.splits?.home, p.splits?.careerHome, p.splits?.vsOpponent, p.splits?.vsOpponentHome]) {
+      expect(split).toMatchObject({ sample: 2, points: 10, minutes: 30 });
+    }
+  });
+
+  it("uses each window's own defender coverage", async () => {
+    const lookup = jest.spyOn(defender, "loadNeutralizedPointsByGame").mockResolvedValue({
+      neutralizedByGame: new Map([["g0", 22], ["g1", 22], ["g2", 22]]),
+      coverage: 0.3, dominantDefenderByGame: new Map(), adjustmentByGame: new Map(),
+    });
+    try {
+      const p = await contributor(Array(10).fill(20));
+      expect(p.ppgLast3).toBeCloseTo(21.4);
+      expect(p.ppgLast10).toBeCloseTo(20);
+    } finally { lookup.mockRestore(); }
+  });
+
   it.each([[16,16.6],[20,20],[24,23.4],[28,26.8]])("uses a single season anchor on seven %i-point games", async (v, expected) => {
     const p = await contributor(Array(7).fill(v));
     expect(p.baselinePpg).toBeCloseTo(expected);

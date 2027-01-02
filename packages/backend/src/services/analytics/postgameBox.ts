@@ -265,17 +265,21 @@ export function parsePostgameBox(data: unknown, game: PostgameGame): PostgameBox
       if (subtotal(home.quarters) !== subtotal(away.quarters)) return null;
     }
     out.overtime = home.quarters.length - 4;
-    const duration = 48 + out.overtime * 5;
-    // A missing scoreless player can escape the points check. Allow a
-    // half-minute of rounding per appearance in ESPN's integer box.
-    for (const side of [home, away]) {
-      const active = players.filter((p) => p.team === side.team && !p.dnp);
-      const total = active.reduce((n, p) => n + p.min!, 0);
-      if (active.some((p) => p.min! > duration) || Math.abs(total - 5 * duration) > active.length * 0.5) return null;
-    }
-    if (home.possessions != null && away.possessions != null) {
-      out.pace = round((((home.possessions + away.possessions) / 2) * 48) / duration);
-    }
+  }
+  // Missing scoreless players can escape the points check. Even without
+  // full linescores each team must cover at least 48 minutes per position.
+  // Allow a half-minute of rounding per appearance in ESPN's integer box.
+  const duration = 48 + (out.overtime ?? 0) * 5;
+  for (const side of [home, away]) {
+    const active = players.filter((p) => p.team === side.team && !p.dnp);
+    const total = active.reduce((n, p) => n + p.min!, 0);
+    const tolerance = active.length * 0.5;
+    if (total < 5 * duration - tolerance) return null;
+    if (out.overtime != null && (active.some((p) => p.min! > duration) || total > 5 * duration + tolerance))
+      return null;
+  }
+  if (out.overtime != null && home.possessions != null && away.possessions != null) {
+    out.pace = round((((home.possessions + away.possessions) / 2) * 48) / duration);
   }
   return out;
 }

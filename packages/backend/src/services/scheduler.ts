@@ -161,7 +161,9 @@ export function startScheduler(
 
   async function updateHistory(now: number, wide: boolean) {
     const since = (days: number) => new Date(now - days * DAY);
-    await attempt("playByPlay", () => backfillMissingPlayByPlay(prisma, { maxGames: 20, fetchImpl: boundedFeed() }));
+    await attempt("playByPlay", () => backfillMissingPlayByPlay(prisma, {
+      since: since(wide ? 14 : 7), maxGames: 20, fetchImpl: boundedFeed(),
+    }));
     await attempt("elo", replayElo);
     await attempt("finalScores", () => reconcilePredictions(prisma));
     await attempt("advancedStats", () => ingestNbaAdvancedStats());
@@ -176,7 +178,7 @@ export function startScheduler(
     await attempt("officials", () => ingestNbaGameOfficials({
       dateFrom: since(3), bailOnConsecutiveFailures: 3, fetchImpl: boundedFeed(),
     }));
-    await attempt("scheduleContext", () => recomputeTeamScheduleContext(prisma, { sinceDate: since(30) }));
+    await attempt("scheduleContext", () => recomputeTeamScheduleContext(prisma, { sinceDate: since(30), through: new Date(now + 14 * DAY) }));
     if (now - state.lastImpact >= 7 * DAY) {
       await attempt("impact", async () => {
         await refreshImpactValuesFromBpm({ fetchImpl: boundedFeed() });
@@ -333,7 +335,9 @@ export function startScheduler(
 
   async function batch(now: number) {
     flags.eloInFlight = true;
-    await database.probe();
+    // Bound the wait for the shared probe so a stalled driver cannot hold
+    // the scheduler lock forever. The usual backoff controls the next try.
+    if (!await database.healthy()) throw new Error("Database unavailable");
     if (stopped) return;
     const wide = !state.lastBatch || now - state.lastBatch > DAY;
     // Cold recovery hydrates the whole season. Steady state only compares
@@ -393,7 +397,9 @@ export function startScheduler(
         const pregame = state.games.filter(pregameDue);
         const final = state.games.filter(finalDue);
         if (pregame.length) await refreshGames(pregame, false);
-        if (final.length && !stopped) await finals(final, now);
+        // Publication can open a cooldown without throwing. Keep the
+        // completed pregame pass and defer any simultaneous final checks.
+        if (final.length && !stopped && !database.retryAfterMs) await finals(final, now);
       }
       failures = retryAt = 0;
       if (checkpointFile && !stopped) {

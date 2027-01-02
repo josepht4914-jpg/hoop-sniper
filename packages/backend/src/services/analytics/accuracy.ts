@@ -171,7 +171,10 @@ export class AccuracyLedger {
         if (projected == null || g.experimental || this.now() >= Date.parse(g.tip)) continue;
         const quote = await (this.options.quote ?? publicSpread)(f).catch(() => undefined);
         const at = this.now();
+        // A shared preview can predate this pass by up to a minute. The
+        // observation itself must fall in the final 24 hours before tip.
         if (!quote || this.data !== data || data.checked !== board.checked ||
+            quote.observed < Date.parse(g.tip) - 24 * hour ||
             !(quote.observed <= at && at - quote.observed <= 60_000 && at < Date.parse(g.tip))) continue;
         const candidate = record.safeParse({ ...g, experimental: {
           book: quote.book, homeLine: quote.homeLine, observed: new Date(quote.observed).toISOString(),

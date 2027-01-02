@@ -15,6 +15,8 @@
 // (`recomputeDefenderEffects`) reads from this table and writes to
 // `defender_shooter_effects`.
 
+import { stopOnDatabaseOutage } from "../observability/databaseAvailability";
+import type { Prisma } from "@prisma/client";
 import prisma from "../../db";
 
 const STATS_BASE = "https://stats.nba.com/stats/boxscorematchupsv3";
@@ -140,6 +142,7 @@ async function fetchMatchups(
 // Ingest one game's matchups. Idempotent: re-running on the same game
 // upserts each (defender, shooter) row.
 async function ingestOneGameMatchups(opts: {
+  refresh: boolean;
   gameDbId: string;
   gameExternalId10: string; // e.g. "0022300001"
   fetchImpl: typeof fetch;
@@ -170,7 +173,8 @@ async function ingestOneGameMatchups(opts: {
   });
   const playerIdByExt = new Map(players.map((p) => [p.externalId, p.id]));
 
-  let rowsWritten = 0;
+  const rows: Prisma.PlayerDefenderMatchupCreateManyInput[] = [];
+  const fetchedAt = new Date();
   for (const defender of allPlayers) {
     const defenderInternalId = playerIdByExt.get(`nba_player_${defender.personId}`);
     if (!defenderInternalId) continue;
@@ -194,32 +198,24 @@ async function ingestOneGameMatchups(opts: {
         blocks: stats.matchupBlocks ?? 0,
         matchupMinutes: parseMatchupMinutes(stats.matchupMinutes),
       };
-      try {
-        await prisma.playerDefenderMatchup.upsert({
-          select: { id: true },
-          where: {
-            gameId_defenderId_shooterId: {
-              gameId: gameDbId,
-              defenderId: defenderInternalId,
-              shooterId: shooterInternalId,
-            },
-          },
-          create: {
-            gameId: gameDbId,
-            defenderId: defenderInternalId,
-            shooterId: shooterInternalId,
-            ...data,
-            fetchedAt: new Date(),
-          },
-          update: { ...data, fetchedAt: new Date() },
-        });
-        rowsWritten++;
-      } catch {
-        // Per-row write errors don't sink the whole game — keep going.
-      }
+      rows.push({ gameId: gameDbId, defenderId: defenderInternalId, shooterId: shooterInternalId, ...data, fetchedAt });
     }
   }
-  return { rowsWritten };
+  if (!rows.length) return { rowsWritten: 0 };
+  // Seeing one row marks a game as ingested. Commit the entire game or none of it.
+  if (!opts.refresh) {
+    const result = await prisma.playerDefenderMatchup.createMany({ data: rows, skipDuplicates: true });
+    return { rowsWritten: result.count };
+  }
+  await prisma.$transaction(rows.map(({ gameId, defenderId, shooterId, ...data }) =>
+    prisma.playerDefenderMatchup.upsert({
+      select: { id: true },
+      where: { gameId_defenderId_shooterId: { gameId, defenderId, shooterId } },
+      create: { gameId, defenderId, shooterId, ...data },
+      update: data,
+    }),
+  ));
+  return { rowsWritten: rows.length };
 }
 
 // Entry point: walk a window of finished games, fetch matchups for
@@ -270,6 +266,7 @@ export async function ingestPlayerDefenderMatchups(opts: {
     select: {
       id: true,
       externalId: true,
+      date: true,
       defenderMatchups: { take: 1, select: { id: true } },
     },
     orderBy: { date: "asc" },
@@ -291,22 +288,24 @@ export async function ingestPlayerDefenderMatchups(opts: {
     }
     // Skip already-ingested unless within the forceRefresh window.
     if (g.defenderMatchups.length > 0) {
-      if (!refreshCutoff) {
+      if (!refreshCutoff || g.date < refreshCutoff) {
         result.gamesSkipped++;
         continue;
       }
       // Force-refresh path falls through to re-fetch.
     }
+    result.gamesProcessed++;
     try {
       const r = await ingestOneGameMatchups({
+        refresh: g.defenderMatchups.length > 0,
         gameDbId: g.id,
         gameExternalId10: raw,
         fetchImpl,
       });
       result.rowsWritten += r.rowsWritten;
       if (r.error) result.errors.push(`${g.externalId}: ${r.error}`);
-      result.gamesProcessed++;
     } catch (e) {
+      stopOnDatabaseOutage(e);
       result.errors.push(`${g.externalId}: ${(e as Error).message}`);
     }
     opts.onProgress?.({

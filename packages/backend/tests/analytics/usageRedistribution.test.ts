@@ -161,6 +161,19 @@ describe("computeUsageRedistribution", () => {
     expect(minutesChannelEntries.length).toBeLessThanOrEqual(1);
   });
 
+  it("keeps weighted availability distinct from a confirmed absence", () => {
+    const result = run(baseRoster, [{ ...kd, status: "questionable" }], { kd: 80 });
+    expect(result.sengun.reason).toContain("Durant questionable");
+    expect(result.eason.reason).toContain("Durant questionable");
+    expect(result.eason.minutesLift).toBe(2.7);
+  });
+
+  it("uses both eligible fallback slots when the injured position has no backup", () => {
+    const result = run(baseRoster, [{ ...kd, position: "C" }], { kd: 55 });
+    expect([result.eason, result.sheppard].every(r => r?.channel === "minutes")).toBe(true);
+    expect([result.eason.minutesLift, result.sheppard.minutesLift].sort((a,b) => b-a)).toEqual([10.8, 4.3]);
+  });
+
   it("populates a human-readable reason mentioning the out star", () => {
     const result = run(baseRoster, [kd], { kd: 55 });
     expect(result.sengun!.reason).toMatch(/Durant out/);

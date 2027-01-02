@@ -1,7 +1,7 @@
 import type { PrismaClient } from "@prisma/client";
 import Fastify from "fastify";
 import prisma from "../../src/db";
-import { gamesRoutes } from "../../src/routes/games";
+import { clearGameCaches, gamesRoutes } from "../../src/routes/games";
 import * as analyzer from "../../src/services/analytics/matchupAnalyzer";
 import { getLinesForGame } from "../../src/services/lines/sportsbookLines";
 import { computeBestBets } from "../../src/services/bestBets/computeBestBets";
@@ -48,14 +48,33 @@ it("never prewarms a live game with null scores or downloads full projections fo
     { ...game, matchupAnalyses: [] },
     { ...game, id: "retro", matchupAnalyses: [{ generatedAt: past, summary: "too late" }] },
     { ...game, id: "cached", date: future, matchupAnalyses: [{ generatedAt: earlier }] },
+    { ...game, id: "moved", matchupAnalyses: [{
+      generatedAt: earlier, modelProjection: { issuedTip: new Date(+past + 900000).toISOString() },
+      summary: "Wrong tip",
+    }] },
   ]);
   const result = await app.inject({ url: "/upcoming" });
   expect(result.statusCode).toBe(200);
-  expect(result.json().data.map((g: {hasAnalysis: boolean}) => g.hasAnalysis)).toEqual([false, false, true]);
+  expect(result.json().data.map((g: {hasAnalysis: boolean}) => g.hasAnalysis)).toEqual([false, false, true, false]);
+  expect(result.json().data[3].summaryPreview).toBeFalsy();
   expect(generate).not.toHaveBeenCalled();
   const select = find.mock.calls[0][0].include.matchupAnalyses.select;
   expect(select).not.toHaveProperty("playerProjections");
-  expect(select).not.toHaveProperty("modelProjection");
+  expect(select.modelProjection).toBe(true);
+  expect(result.json().data[3]).not.toHaveProperty("modelProjection");
+});
+
+it("reuses the frozen final across refreshes until invalidation", async () => {
+  (prisma.game.findUnique as jest.Mock).mockResolvedValue({ ...game, homeScore: 121, awayScore: 104 });
+  (prisma.matchupAnalysis.findUnique as jest.Mock).mockResolvedValue({ generatedAt: earlier });
+  const url = "/live/matchup?refresh=1";
+  for (let i = 0; i < 3; i++) expect((await app.inject({ url })).json().data.game.isFinal).toBe(true);
+  expect(prisma.game.findUnique).toHaveBeenCalledTimes(1);
+  expect(prisma.matchupAnalysis.findUnique).toHaveBeenCalledTimes(1);
+  clearGameCaches();
+  (prisma.game.findUnique as jest.Mock).mockResolvedValue(game);
+  expect((await app.inject({ url })).json().data.game.isFinal).toBe(false);
+  expect(prisma.game.findUnique).toHaveBeenCalledTimes(2);
 });
 
 it("serves only pregame analysis after tip even on explicit refresh", async () => {

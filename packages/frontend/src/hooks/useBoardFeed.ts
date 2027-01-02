@@ -1,3 +1,4 @@
+import { instant } from "../lib/boardPayload";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { centralSlateDay, fetchBestBets, fetchUpcomingGames } from "../api";
 
@@ -48,12 +49,29 @@ export function useBestBetsFeed(now: Date) {
   const feed = useBoardFeed(useSlateLoader(fetchBestBets, now), 1200, true);
   useVisibleRefresh(feed.value, feed.retry);
   const value = feed.value;
+  const [lastTip, setLastTip] = useState(0);
+  const asOf = Math.max(+now, Date.now(), lastTip);
+  // The minute clock handles whole-minute tips. For other starts, expire
+  // the next group of cards and its share text locally at the exact tip.
+  let nextTip = Infinity;
+  if (value) {
+    for (const picks of [value.data, value.gameBets]) {
+      for (const pick of picks) {
+        const tip = instant(pick.gameDate);
+        if (tip > asOf && tip <= asOf + 86_400_000 && tip < nextTip && tip % 60_000 !== 0) nextTip = tip;
+      }
+    }
+  }
+  useEffect(() => {
+    if (!Number.isFinite(nextTip)) return;
+    const timer = window.setTimeout(() => setLastTip(nextTip), Math.max(0, nextTip - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [nextTip]);
   const open = (pick: { gameDate: string; generatedAt?: string; observedAt?: string;
     bookSource: string; isPregame?: boolean; market?: string }) => {
-    const generated = Date.parse(pick.generatedAt ?? "");
-    const observed = Date.parse(pick.observedAt ?? "");
-    const asOf = Math.max(+now, Date.now());
-    return Date.parse(pick.gameDate) > asOf && generated <= asOf &&
+    const generated = instant(pick.generatedAt ?? "");
+    const observed = instant(pick.observedAt ?? "");
+    return instant(pick.gameDate) > asOf && generated <= asOf &&
       observed <= (pick.market ? generated : asOf) && pick.isPregame !== false &&
       typeof pick.bookSource === "string" && !!pick.bookSource.trim() && pick.bookSource.trim() !== "book" &&
       !/^(unknown|implied)$/i.test(pick.bookSource.trim());

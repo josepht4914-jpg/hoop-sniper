@@ -16,14 +16,14 @@
 //   raw = max(0, (BPM + 2) × 8)              // -2 BPM (replacement) → 0; +8 (MVP) → 80
 //   minutesScale = clamp(mpg / 25, 0.4, 1.0) // <25 MPG dampens; ≥25 full credit
 //   gamesScale = clamp(games / 30, 0.3, 1.0) // small-sample protection
-//   impactValue = round(raw × minutesScale × gamesScale)
+//   impactValue = min(100, round(raw × minutesScale × gamesScale))
 //
 // This puts:
 //   Jokic (BPM ~12, mpg 35, g 70+):    max=112 capped at 100
 //   Dort (BPM ~2, mpg 30, g 70):       32 (was 0 in manual curation)
 //   Quickley (BPM ~2.5, mpg 30, g 60): 36 (was 0 in manual curation)
 //   Ingram (BPM ~2, mpg 32, g 50):     32 (close to manual 25)
-//   Bench player (BPM 0, mpg 14, g 50): 0.56 × 0.7 × 16 ≈ 6
+//   Bench player (BPM 0, mpg 14, g 50): 0.56 × 1 × 16 ≈ 9
 //
 // Idempotent — re-running upserts impactValue. Manual curations on
 // `Player.impactValue` are overwritten because BPM is the source of
@@ -31,6 +31,7 @@
 // `Player.manualImpactOverride Float?` column and prefer that when set.
 
 import prisma from "../../db";
+import { activePlayers } from "./activeRoster";
 
 const BBR_HEADERS: Record<string, string> = {
   "User-Agent":
@@ -124,7 +125,8 @@ export function computeImpactValueFromBpm(
   mpg: number,
   games: number,
 ): number {
-  if (bpm == null) return 0;
+  if (bpm == null || !Number.isFinite(bpm) || !Number.isFinite(mpg) || mpg <= 0 ||
+      !Number.isSafeInteger(games) || games <= 0) return 0;
   // BPM scale: -2 = replacement-level; 0 = average starter; +5 = All-Star;
   // +8 = MVP candidate. Map to 0-80 base via (BPM + 2) × 8.
   const raw = Math.max(0, (bpm + 2) * 8);
@@ -135,7 +137,7 @@ export function computeImpactValueFromBpm(
   // Games scaling — protect against BPM noise on small samples
   // (e.g. a rookie with 8 games and BPM=15).
   const gamesScale = Math.max(0.3, Math.min(1.0, games / 30));
-  return Math.round(raw * minutesScale * gamesScale);
+  return Math.min(100, Math.round(raw * minutesScale * gamesScale));
 }
 
 // Lightweight name normalization for matching BBR names against our
@@ -161,8 +163,8 @@ export interface ImpactRefreshResult {
 }
 
 // Scrape the BBR advanced-stats page for the current season and
-// rewrite Player.impactValue based on BPM. Best-effort: per-player
-// errors don't fail the whole batch.
+// rewrite Player.impactValue based on BPM. Writes are idempotent. Propagate
+// failures so the scheduler never marks a partial refresh as complete.
 export async function refreshImpactValuesFromBpm(opts: {
   fetchImpl?: typeof fetch;
   seasonYear?: number;
@@ -183,29 +185,34 @@ export async function refreshImpactValuesFromBpm(opts: {
   // Aggregate per-player. BBR splits TOT/team rows for traded players
   // — keep the TOT row as the canonical full-season aggregate.
   const byName = new Map<string, AdvancedPlayerRow>();
+  const ambiguous = new Set<string>();
+  const identity = (name: string) => name.normalize("NFD").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const aggregate = (row: AdvancedPlayerRow) => /^(?:TOT|[2-9]TM)$/.test(row.team ?? "");
   for (const r of rows) {
+    if (r.bpm == null || !Number.isSafeInteger(r.games) || r.games <= 0 || r.minutesPlayed <= 0) continue;
     const key = normName(r.rawName);
-    const existing = byName.get(key);
-    if (!existing) {
-      byName.set(key, r);
+    if (!key || key === "player") continue;
+    if (ambiguous.has(key)) continue;
+    const old = byName.get(key);
+    if (old && identity(old.rawName) !== identity(r.rawName)) {
+      ambiguous.add(key);
+      byName.delete(key);
       continue;
     }
-    // Prefer the TOT (total) row, which has higher games count.
-    if ((r.team === "TOT" || r.team === "2TM" || r.team === "3TM") &&
-        existing.team !== "TOT") {
-      byName.set(key, r);
-    } else if (r.games > existing.games) {
+    if (!old || (aggregate(r) !== aggregate(old) ? aggregate(r) : r.games > old.games)) {
       byName.set(key, r);
     }
   }
+  if (!byName.size) throw new Error("No usable BPM observations");
 
-  // Pull all roster players with a name + ID for the join.
   const players = await prisma.player.findMany({
+    where: activePlayers(),
     select: { id: true, firstName: true, lastName: true, impactValue: true },
   });
-  const playerByNorm = new Map<string, typeof players[number]>();
+  const playerByNorm = new Map<string, typeof players[number] | null>();
   for (const p of players) {
-    playerByNorm.set(normName(`${p.firstName} ${p.lastName}`), p);
+    const key = normName(`${p.firstName} ${p.lastName}`);
+    playerByNorm.set(key, playerByNorm.has(key) ? null : p);
   }
 
   let matched = 0;
@@ -217,37 +224,30 @@ export async function refreshImpactValuesFromBpm(opts: {
   const allUpdates: Array<{ name: string; bpm: number; impactValue: number }> = [];
 
   for (const [normKey, row] of byName) {
-    // Skip the literal "Player" header row that some BBR table
-    // serializations include as a sticky group header.
-    if (row.rawName.toLowerCase() === "player") continue;
     const player = playerByNorm.get(normKey);
-    if (!player) {
+    if (!player || row.bpm == null) {
       if (unmatched.length < 10) unmatched.push(row.rawName);
       continue;
     }
     matched++;
-    const mpg = row.games > 0 ? row.minutesPlayed / row.games : 0;
+    const mpg = row.minutesPlayed / row.games;
     const impactValue = computeImpactValueFromBpm(row.bpm, mpg, row.games);
     if (Math.abs((player.impactValue ?? 0) - impactValue) < 0.5) {
       continue;
     }
-    try {
-      await prisma.player.update({
-        where: { id: player.id },
-        data: { impactValue },
-      });
-      updated++;
-      if (row.bpm != null) {
-        allUpdates.push({
-          name: `${player.firstName} ${player.lastName}`,
-          bpm: row.bpm,
-          impactValue,
-        });
-      }
-    } catch {
-      // Per-player write errors don't sink the batch.
-    }
+    await prisma.player.update({
+      where: { id: player.id },
+      data: { impactValue },
+      select: { id: true },
+    });
+    updated++;
+    allUpdates.push({
+      name: `${player.firstName} ${player.lastName}`,
+      bpm: row.bpm,
+      impactValue,
+    });
   }
+  if (!matched) throw new Error("BPM feed did not match any roster players");
 
   // True top-15 across all writes.
   const topUpdates = allUpdates

@@ -112,6 +112,7 @@ export function ShotChart({
     const courtBg = isLight ? "#fef3c7" : "#1a1a2e";        // light: warm hardwood; dark: deep navy
     const courtBgDeep = isLight ? "#fde68a" : "#2a2a4a";    // gradient inner
     const lineColor = isLight ? "#92400e" : "#3d3d6b";       // court lines
+    const foulLine = -47 + 190; // 19 feet from the baseline in tenths of a foot.
     const paintColor = isLight ? "#fcd34d" : "#252547";      // restricted-area / lane fill
     const restrictedArc = isLight ? "#b45309" : "#5a5a8a";   // RA arc
     const backboard = isLight ? "#475569" : "#8a8ab0";       // backboard
@@ -141,9 +142,9 @@ export function ShotChart({
     court
       .append("rect")
       .attr("x", xScale(-80))
-      .attr("y", yScale(190))
+      .attr("y", yScale(foulLine))
       .attr("width", xScale(80) - xScale(-80))
-      .attr("height", yScale(-47) - yScale(190))
+      .attr("height", yScale(-47) - yScale(foulLine))
       .attr("fill", paintColor)
       .attr("stroke", lineColor)
       .attr("stroke-width", lineWidth);
@@ -152,9 +153,9 @@ export function ShotChart({
     court
       .append("rect")
       .attr("x", xScale(-60))
-      .attr("y", yScale(190))
+      .attr("y", yScale(foulLine))
       .attr("width", xScale(60) - xScale(-60))
-      .attr("height", yScale(-47) - yScale(190))
+      .attr("height", yScale(-47) - yScale(foulLine))
       .attr("fill", "none")
       .attr("stroke", lineColor)
       .attr("stroke-width", 0.75)
@@ -171,7 +172,7 @@ export function ShotChart({
         startAngle: -Math.PI / 2,
         endAngle: Math.PI / 2,
       } as never) ?? "")
-      .attr("transform", `translate(${xScale(0)}, ${yScale(190)})`)
+      .attr("transform", `translate(${xScale(0)}, ${yScale(foulLine)})`)
       .attr("fill", "none")
       .attr("stroke", lineColor)
       .attr("stroke-width", lineWidth);
@@ -185,7 +186,7 @@ export function ShotChart({
         startAngle: Math.PI / 2,
         endAngle: Math.PI * 1.5,
       } as never) ?? "")
-      .attr("transform", `translate(${xScale(0)}, ${yScale(190)})`)
+      .attr("transform", `translate(${xScale(0)}, ${yScale(foulLine)})`)
       .attr("fill", "none")
       .attr("stroke", lineColor)
       .attr("stroke-width", lineWidth)

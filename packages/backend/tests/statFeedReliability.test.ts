@@ -42,6 +42,23 @@ test("malformed or empty tables do not trigger database reads", async () => {
   expect(players).not.toHaveBeenCalled();
 });
 
+test("duplicate dashboard columns never overwrite player or team snapshots", async () => {
+  const players = jest.spyOn(prisma.player, "findMany").mockResolvedValue([]);
+  const teams = jest.spyOn(prisma.team, "findMany").mockResolvedValue([]);
+  const playerStats = await ingestNbaPlayerStats({
+    fetchImpl: async () => table("LeagueDashPlayerStats",
+      ["PLAYER_ID", "GP", "MIN", "PTS", "PTS", "REB", "AST"], [[1, 5, 25, 0, 23, 6, 4]]),
+  });
+  const teamStats = await ingestNbaAdvancedStats({
+    fetchImpl: async () => table("LeagueDashTeamStats", [...teamHeaders, "PACE"],
+      [[1, 10, 108, 110, -2, 98, 0.54, 101]]),
+  });
+  expect(playerStats.results.every(r => r.errors.length === 1)).toBe(true);
+  expect(teamStats.results.every(r => r.errors.length === 1)).toBe(true);
+  expect(players).not.toHaveBeenCalled();
+  expect(teams).not.toHaveBeenCalled();
+});
+
 test("only complete team ratings are stored, including negative net ratings", async () => {
   jest.spyOn(prisma.team, "findMany").mockResolvedValue([{ id: "t", externalId: "nba_1" }] as never);
   const write = jest.spyOn(prisma.teamAdvancedStats, "upsert").mockResolvedValue({} as never);

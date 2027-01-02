@@ -57,7 +57,7 @@ export function DocumentHead({
   title,
   description,
   canonical,
-  ogImage,
+  ogImage = "https://hoopsniper.vercel.app/hoopsniper-logo.png",
   noIndex,
   jsonLd,
   jsonLdId,

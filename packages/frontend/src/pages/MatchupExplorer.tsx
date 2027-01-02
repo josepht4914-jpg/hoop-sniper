@@ -195,6 +195,11 @@ export function MatchupExplorer() {
               Switch to head-to-head
             </button>
           </div>
+        ) : roster.status === "unavailable" ? (
+          <div className="nba-note" role="status">
+            <span>Head-to-head history couldn't load. You can still compare players.</span>
+            <button type="button" className="dash-refresh" onClick={roster.retry}>Retry head-to-head</button>
+          </div>
         ) : null}
         <NbaComparison onInteract={() => setKeepComparison(true)} />
       </>

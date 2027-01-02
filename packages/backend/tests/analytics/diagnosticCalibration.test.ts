@@ -48,6 +48,20 @@ it("keeps overlapping residual fits and both estimates of home bias out of the l
   expect(finalMarginProbability(fixed.calibratedHomeMargin)).toBe(0.5);
 });
 
+it("scores every probability but does not turn a coin flip into a home win", async () => {
+  const pass = fixture(0.5)[0];
+  const away = fixture(0.4)[65];
+  const mixed = await getCalibrationSummary(database([pass, away]).db);
+  expect(mixed).toMatchObject({
+    rollingSampleSize: 2, rollingPickCount: 1, rollingWinPct: 1,
+    recentGames: [{ pickedWinner: null }, { pickedWinner: true }],
+  });
+  expect(mixed.rollingBrier).toBeCloseTo((0.25 + 0.16) / 2);
+  expect(await getCalibrationSummary(database([pass]).db)).toMatchObject({
+    rollingSampleSize: 1, rollingPickCount: 0, rollingWinPct: null, rollingBrier: 0.25,
+  });
+});
+
 it("reports 0.24 Brier for a reliable 60% bin without pulling it toward a coin flip", async () => {
   const { db, read } = database(fixture(0.6));
   const fit = await getCurrentCorrections(db);

@@ -111,7 +111,7 @@ export function NbaGamePage() {
       {feed.status === "unavailable" && <FeedFailure label="the latest ESPN game update" retry={retry} />}
       {feed.status === "loading" && !snapshot && <p role="status">Loading game details…</p>}
       {snapshot && <GameCard game={snapshot.data} checked={snapshot.checked} />}
-      {validNbaId(id) && <GameProjections id={id} />}
+      {validNbaId(id) && <GameProjections id={id} fixture={game} />}
     </section>
   );
 }

@@ -133,7 +133,10 @@ export async function feedbackRoutes(app: FastifyInstance): Promise<void> {
           where: { id: req.params.id },
           data: { resolvedAt: new Date(), resolvedNote: note },
         })
-        .catch(() => null);
+        .catch(error => {
+          if (error?.code === "P2025") return null;
+          throw error;
+        });
       if (!row) {
         reply.code(404);
         return { error: "not found" };

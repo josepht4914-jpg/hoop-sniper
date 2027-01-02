@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { publicFeed } from "../lib/publicFeed";
-import { isRow } from "../lib/boardPayload";
+import { instant, isRow } from "../lib/boardPayload";
 import { scoreboardDay } from "../lib/espnScoreboard";
 import { useMinuteClock } from "./useMinuteClock";
 import { validNbaId } from "./useNbaFeed";
@@ -29,8 +29,7 @@ export type Forecast = {
   players: ForecastPlayer[];
 };
 
-const time = (v: unknown): v is string => typeof v === "string" &&
-  /(Z|[+-]\d\d:\d\d)$/.test(v) && Number.isFinite(Date.parse(v));
+const time = (v: unknown): v is string => Number.isFinite(instant(v));
 const club = (v: unknown) => typeof v === "string" && /^[A-Z]{2,4}$/.test(v);
 
 const amount = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
@@ -54,7 +53,8 @@ function validModel(v: unknown) {
 
 function validGame(value: unknown): value is Forecast {
   if (!isRow(value) || !validNbaId(value.id) || !time(value.tip) || !time(value.generatedAt) ||
-      Date.parse(value.generatedAt) >= Date.parse(value.tip) || (value.checkedAt != null && !time(value.checkedAt)) ||
+      Date.parse(value.generatedAt) > Date.now() || Date.parse(value.generatedAt) >= Date.parse(value.tip) ||
+      (value.checkedAt != null && !(instant(value.checkedAt) <= Date.now())) ||
       !club(value.home) || !club(value.away) ||
       value.home === value.away || !["model", "public"].some(s => s === value.source) ||
       !["preview", "pregame", "lineup", "locked"].some(s => s === value.phase) ||
@@ -76,7 +76,7 @@ function readSlate() {
   return pending ??= publicFeed("/api/slate").then(async response => {
     if (!response.ok) throw new Error("Slate unavailable");
     const body = await response.json();
-    if (!isRow(body) || body.error || !time(body.updatedAt) || !Array.isArray(body.games))
+    if (!isRow(body) || body.error || !time(body.updatedAt) || Date.parse(body.updatedAt) > Date.now() || !Array.isArray(body.games))
       throw new Error("Invalid slate");
     const games = body.games.filter(validGame);
     if (body.games.length && !games.length) throw new Error("Invalid projections");

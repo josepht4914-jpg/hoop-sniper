@@ -1,3 +1,4 @@
+import { applyMultiDefenderEffectsToProjections, applyScenarioBaselineToProjections, type StatProjection } from "../../src/services/analytics/matchupAnalyzer";
 import type { PrismaClient } from "@prisma/client";
 import { loadDefenderEffectsForShooter, recomputeDefenderEffects } from "../../src/services/analytics/defenderEffects";
 import { computeHomeCourtResiduals, homeCourtMarginDelta } from "../../src/services/analytics/homeCourtResiduals";
@@ -99,7 +100,17 @@ it("does not count an opposite-venue game canceled by the venue correction", asy
   expect(r?.ci80).toEqual({low:10,high:10});
 });
 
+it("keeps a historical H2H replay invariant to later trades and impact revisions", async () => {
+  const db = h2h(1,120);
+  const playerLookup = jest.spyOn(db.player, "findMany");
+  const withRevision = await computeH2HMonteCarloAnchor(db, "target", 0, 205);
+  expect(playerLookup).not.toHaveBeenCalled();
+  expect(withRevision).toEqual(await computeH2HMonteCarloAnchor(h2h(1, 0), "target", 0, 205));
+});
+
+afterEach(() => jest.restoreAllMocks());
 it.each([0,25,120])("accounts for the actual venue shares after an injury difference of %i", async impact => {
+  jest.spyOn(Date, "now").mockReturnValue(+tip - 1);
   const r = await computeH2HMonteCarloAnchor(h2h(1,impact),"target",0,205);
   const w = Math.exp(-impact/25);
   const homeShare = w/(w+2) + 0.5;
@@ -118,4 +129,50 @@ it.each([0,3])("preserves single-venue shrinkage with %i matched home games", as
   expect(r?.effectiveSampleSize).toBe(3);
   expect(r?.empiricalWeight).toBeCloseTo(1/3);
   expect(r?.empiricalHomeMargin).toBe(same ? 10 : -10);
+});
+
+it("caps disjoint defender samples to one game and preserves their shares", async () => {
+  const candidates = ["first", "second"].map(id => ({
+    defenderId:id, defender:{firstName:"Defender",lastName:id}, samples:40,
+    partialPossessions:40, gamesObserved:1, shrunkPtsDelta:4, shrunkThreesDelta:1, shrunkAstDelta:2,
+  }));
+  const db = { defenderShooterEffect: { findMany: async () => candidates } } as unknown as PrismaClient;
+  const { single, all } = await loadDefenderEffectsForShooter(db, "p", "A", new Set(), 32, 100);
+  expect(single?.avgPossessionsPerGame).toBeCloseTo(60);
+  expect(all).toHaveLength(2);
+  for (const d of all) expect(d.avgPossessionsPerGame).toBeCloseTo(30, 10);
+  expect(all.reduce((sum, d) => sum + d.avgPossessionsPerGame, 0)).toBeLessThanOrEqual(60);
+});
+
+it("a defender-only scoring shift does not swallow teammate effects on other stats", () => {
+  const rows = (["points", "rebounds", "assists", "pra"] as const).map((stat, i): StatProjection => {
+    const mid = [20, 6, 5, 31][i];
+    return { stat, mid, low: mid-2, high: mid+2, baseline: mid, leaning:"neutral", factors: [] };
+  });
+  const eligible = applyScenarioBaselineToProjections(rows, {
+    samples: 4, weightedSamples: 2, matchType: "defender-only", ppg: 25, rebPg: 12,
+    astPg: 5, threesPg: 2, minutesPg: 32, useAsPrimary: true, matchedGameDates: [],
+  }, "A", new Map(), new Set());
+  expect(rows[0].mid).toBe(21);
+  expect(eligible.map(sp => sp.stat)).toEqual(["rebounds", "assists"]);
+  expect(eligible[0]).toBe(rows[1]);
+  expect(rows[1].mid).toBe(6);
+});
+
+it("replaces only the matching zone fallback when a direct defender effect actually fires", () => {
+  const stat = (stat: "points" | "threes", label: string): StatProjection => ({
+    stat, baseline: 20, low: 15, mid: 19, high: 23, leaning: "under", factors: [{ label, delta:-1, detail:"" }],
+  });
+  const points = stat("points", "Tough matchup");
+  const threes = stat("threes", "Leaky 3PT defense");
+  const defender = { defenderId:"d", defenderName:"A Defender", samples:100,
+    ptsDeltaPer100:-4, threesDeltaPer100:0, astDeltaPer100:0, source:"pair" as const,
+    avgPossessionsPerGame:30, expectedPossessions:60 };
+  applyMultiDefenderEffectsToProjections([points, threes], [defender], null);
+  expect(points.mid).toBe(18.2);
+  expect(points.factors.map(f => f.label)).toEqual(["Tough defender: Defender"]);
+  expect(threes.factors[0].label).toBe("Leaky 3PT defense");
+  applyMultiDefenderEffectsToProjections([threes], [{ ...defender, threesDeltaPer100: -2 }], null);
+  expect(threes.mid).toBe(19.1);
+  expect(threes.factors.map(f => f.label)).toEqual(["Tough defender: Defender"]);
 });

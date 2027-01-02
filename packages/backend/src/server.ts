@@ -52,6 +52,8 @@ function deploymentRevision(): string | null {
 
 const publicDatabaseRead = /^(?:\/(?:feed|sitemap)\.xml$|\/api\/(?:games|players|analytics|matchups|elo|form|picks)(?:\/|$))/;
 
+const publicDatabaseWrite = /^\/api\/(?:feedback|subscribers(?:\/identify)?|analytics\/estimate|players\/:id\/game-shots\/fetch)\/?$/;
+
 export function buildServer(
   database = new DatabaseAvailability(prisma),
   slates?: Pick<SlateService, "read">,
@@ -296,11 +298,12 @@ export function buildServer(
   // Keep liveness, explicit health probes and the operator authentication
   // checks independent. Do not serve cached predictions as fresh on outage.
   app.addHook("preHandler", async (req, reply) => {
-    if (req.method !== "GET" && req.method !== "HEAD") return;
+    const path = req.routeOptions.url ?? "";
+    const read = (req.method === "GET" || req.method === "HEAD") && publicDatabaseRead.test(path);
+    if (!read && !(req.method === "POST" && publicDatabaseWrite.test(path))) return;
     // Player search is served from the roster checkpoint, including
     // during database cooldown. Individual profiles still need SQL.
     if (/^\/api\/players\/?$/.test(req.routeOptions.url ?? "")) return;
-    if (!publicDatabaseRead.test(req.routeOptions.url ?? "")) return;
     if (await database.allowRead()) return;
     return reply.code(503).header("Cache-Control", "no-store").header("Retry-After", retryAfter()).send({
       error: true,
@@ -339,7 +342,7 @@ export function buildServer(
   // Global error handler — consistent JSON responses
   app.setErrorHandler((error, request, reply) => {
     const quota = isDatabaseQuotaError(error);
-    if ((isDatabaseUnreachable(error) || quota) && publicDatabaseRead.test(request.routeOptions.url ?? "")) {
+    if (isDatabaseUnreachable(error) || quota) {
       database.unavailable(error);
     }
     const unavailable = quota || isTransientPrismaError(error);

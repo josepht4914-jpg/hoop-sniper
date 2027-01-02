@@ -19,6 +19,7 @@
 
 import { FastifyInstance } from "fastify";
 import prisma from "../db";
+import { priorFinals } from "../services/analytics/scoreEligibility";
 import { forecastMatchesTip, savedVersion, verifiedPropQuote } from "../services/analytics/marketPair";
 import { generateLongFormAnalysis } from "../services/ai/longFormAnalysis";
 import type { SelectedPick } from "../services/ai/pickTypes";
@@ -210,7 +211,9 @@ async function loadAnalysis(
   if (!game) return { ok: false, error: "game not found" };
 
   const analysisRow = game.matchupAnalyses[0];
-  if (!analysisRow || analysisRow.generatedAt >= game.date || !forecastMatchesTip(analysisRow, game)) {
+  const asOf = Date.now();
+  if (!analysisRow || !(+analysisRow.generatedAt <= asOf && analysisRow.generatedAt < game.date) ||
+      !forecastMatchesTip(analysisRow, game, asOf)) {
     return {
       ok: false,
       error: "no analysis for this game (refresh the matchup page first)",
@@ -219,26 +222,31 @@ async function loadAnalysis(
   const players =
     (analysisRow.playerProjections as unknown as Array<Record<string, unknown>>) ??
     [];
-  const player = players.find((p) => p.playerId === playerId);
+  const player = Array.isArray(players) && players.find(p => p?.playerId === playerId);
   if (!player) return { ok: false, error: "player not in matchup" };
 
   const projections =
     (player.projections as Array<Record<string, unknown>> | undefined) ?? [];
-  const proj = projections.find((p) => p.stat === stat);
+  const proj = Array.isArray(projections) && projections.find(p => p?.stat === stat);
   if (!proj) return { ok: false, error: "stat not projected for this player" };
 
-  const bookLine =
-    (proj.bookLine as { value: number } | undefined)?.value ?? null;
-  if (bookLine === null) return { ok: false, error: "no book line for this prop" };
+  // Validate the original evidence before looking up a paid explanation,
+  // loading logs, calling the provider or persisting any text.
+  const tip = game.date.getTime();
+  const quote = verifiedPropQuote(proj.bookLine, asOf, tip);
+  if (!quote) return { ok: false, error: "No verified pregame line available" };
+  const bookLine = quote.value;
 
   const playerName = String(player.name ?? "Player");
   const teamAbbr = String(player.teamAbbr ?? "");
   const headshotUrl = (player.headshotUrl as string | null) ?? null;
   const matchup = `${game.awayTeam.abbreviation} @ ${game.homeTeam.abbreviation}`;
 
-  const modelMid = Number(proj.mid);
-  const modelLow = Number(proj.low);
-  const modelHigh = Number(proj.high);
+  const { mid: modelMid, low: modelLow, high: modelHigh } = proj;
+  if (typeof modelMid !== "number" || typeof modelLow !== "number" || typeof modelHigh !== "number" ||
+      modelLow < 0 || modelLow > modelMid || modelMid > modelHigh) {
+    return { ok: false, error: "Invalid projection range" };
+  }
   const edge = side === "over" ? modelMid - bookLine : bookLine - modelMid;
   if (![modelMid, modelLow, modelHigh, bookLine].every(Number.isFinite) || edge <= 0) {
     return { ok: false, error: "This projection no longer supports that side. Refresh the board." };
@@ -250,10 +258,7 @@ async function loadAnalysis(
     (proj.factors as Array<{ label: string; delta: number; detail: string }> | undefined) ??
     [];
 
-  const tip = game.date.getTime();
-  const capture = Date.parse((proj.bookLine as { capturedAt?: string }).capturedAt ?? "");
-  if (capture >= tip) return { ok: false, error: "No pregame line available" };
-  const sourceTime = Math.max(+analysisRow.generatedAt, Number.isFinite(capture) ? capture : 0);
+  const sourceTime = Math.max(+analysisRow.generatedAt, Date.parse(quote.capturedAt));
   const tipped = Date.now() >= tip || game.homeScore != null || game.awayScore != null;
   const stored = !opts.force || tipped
     ? await prisma.pickAnalysis.findUnique({
@@ -281,7 +286,7 @@ async function loadAnalysis(
       where: {
         playerId,
         minutes: { gt: 0 },
-        game: { homeScore: { not: null }, awayScore: { not: null }, date: { lt: new Date(Math.min(Date.now(), tip)) } },
+        game: priorFinals(new Date(Math.min(asOf, tip))),
       },
       orderBy: { game: { date: "desc" } },
       take: 10,
@@ -308,7 +313,8 @@ async function loadAnalysis(
     };
     const recentGames = logs.map((l) => ({
       value: valueOf(l),
-      label: `vs ${l.game.homeTeam.abbreviation === teamAbbr ? l.game.awayTeam.abbreviation : l.game.homeTeam.abbreviation}`,
+      label: l.game.homeTeam.abbreviation === teamAbbr ? `vs ${l.game.awayTeam.abbreviation}` :
+        l.game.awayTeam.abbreviation === teamAbbr ? `vs ${l.game.homeTeam.abbreviation}` : "prior team",
     }));
     const avg = (n: number): number | null => {
       if (logs.length < n) return null;
@@ -346,6 +352,9 @@ async function loadAnalysis(
       recentGames,
     };
 
+    if (Date.now() >= tip) {
+      return { ok: false, error: "Game started before analysis. No pregame write-up was generated." };
+    }
     try {
       const result = await generateLongFormAnalysis(pickPayload);
       analysisText = result.text;
@@ -450,13 +459,12 @@ async function loadAnalysis(
   if (cache.size >= 512) cache.delete(cache.keys().next().value!);
   // Keep provenance inside the cached entry. Looking up a new quote
   // when returning cached text would relabel the old explanation.
-  const quote = verifiedPropQuote(proj.bookLine, Date.now(), tip);
   const entry: CacheEntry = {
-    source: quote ? {
+    source: {
       gameDate: game.date.toISOString(), generatedAt: analysisRow.generatedAt.toISOString(),
       observedAt: quote.capturedAt, projectionVersion: savedVersion(player.projectionVersion),
       bookSource: quote.book, bookLine, modelLow, modelMid, modelHigh,
-    } : undefined,
+    },
     analysis: analysisText,
     experts,
     relatedExperts,

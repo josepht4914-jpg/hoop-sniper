@@ -1,3 +1,9 @@
+export function instant(value: unknown): number {
+  return typeof value === "string" &&
+    /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/.test(value)
+    ? Date.parse(value) : NaN;
+}
+
 // Treat invalid responses as failure of that feed. The schedule and the picks
 // can recover independently. Never cache a broken card or report a false zero.
 type Row = Record<string, unknown>;

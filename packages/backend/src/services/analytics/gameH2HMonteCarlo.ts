@@ -262,8 +262,11 @@ export async function computeH2HMonteCarloAnchor(
   // Distance per past game: |homeMissingThen - homeMissingNow| +
   // |awayMissingThen - awayMissingNow| (in this-game's home/away
   // orientation). Weight = exp(-distance / INJURY_SCALE).
+  // Current teams and impact values are mutable. Use equal injury weights
+  // when replaying a past tip without a point-in-time roster.
+  const historical = +cutoff === +game.date;
   const pastGameIds = priorGames.map((g) => g.id);
-  const pastGameLogs = await prisma.playerGameLog.findMany({
+  const pastGameLogs = historical ? [] : await prisma.playerGameLog.findMany({
     where: { gameId: { in: pastGameIds } },
     select: {
       gameId: true,
@@ -292,13 +295,13 @@ export async function computeH2HMonteCarloAnchor(
   // never have played).
   const home = forecastTeam(game.homeTeamId, game.date);
   const away = forecastTeam(game.awayTeamId, game.date);
-  const homeRoster = await prisma.player.findMany({
+  const homeRoster = historical ? [] : await prisma.player.findMany({
     where: home,
     select: { id: true, impactValue: true },
     orderBy: { impactValue: "desc" },
     take: TOP_ROTATION_N,
   });
-  const awayRoster = await prisma.player.findMany({
+  const awayRoster = historical ? [] : await prisma.player.findMany({
     where: away,
     select: { id: true, impactValue: true },
     orderBy: { impactValue: "desc" },
@@ -334,7 +337,7 @@ export async function computeH2HMonteCarloAnchor(
   const rosterWindowEnd = new Date(
     priorGames[0].date.getTime() + ROSTER_WINDOW_DAYS * 86_400_000,
   );
-  const rosterWindowLogs = await prisma.playerGameLog.findMany({
+  const rosterWindowLogs = historical ? [] : await prisma.playerGameLog.findMany({
     where: {
       playerId: { in: Array.from(topRosterIds) },
       minutes: { gt: 0 },
@@ -413,7 +416,7 @@ export async function computeH2HMonteCarloAnchor(
   // Tonight's missing impact: latest fresh InjuryReport per player on
   // each team where status indicates not-playing.
   const freshAfter = new Date(game.date.getTime() - INJURY_REPORT_FRESH_DAYS * 86_400_000);
-  const tonightInjuries = await prisma.injuryReport.findMany({
+  const tonightInjuries = historical ? [] : await prisma.injuryReport.findMany({
     where: {
       reportedAt: { gte: freshAfter, lte: cutoff },
       OR: [{ player: home }, { player: away }],

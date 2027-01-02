@@ -85,6 +85,7 @@ test("verified rosters retain zero-minute players, cache searches, update deltas
   const active = roster.map(ps => ps.slice());
   let fail = false;
   let withTable = false;
+  let nbaOnly = false;
   const extra: typeof active[number] = [];
   const request: typeof fetch = async url => {
     const path = new URL(String(url));
@@ -94,10 +95,10 @@ test("verified rosters retain zero-minute players, cache searches, update deltas
     }
     if (path.hostname === "stats.nba.com") {
       const i = teams.findIndex(t => t.externalId === "nba_" + path.searchParams.get("TeamID"));
-      if (i === 1 || fail) throw new Error("NBA temporarily unavailable");
+      if ((i === 1 && !nbaOnly) || fail) throw new Error("NBA temporarily unavailable");
       return Response.json(feed(i, active[i]));
     }
-    if (fail) throw new Error("ESPN temporarily unavailable");
+    if (fail || nbaOnly) throw new Error("ESPN temporarily unavailable");
     const info = (i: number) => ({ id: String(i + 1), abbreviation: i === 3 ? "NO" : codes[i] });
     if (path.pathname.endsWith("/teams"))
       return Response.json({ sports: [{ leagues: [{ teams: teams.map((_, i) => ({ team: info(i) })) }] }] });
@@ -173,6 +174,13 @@ test("verified rosters retain zero-minute players, cache searches, update deltas
     expect((await restoreRoster(file))?.exclusions).toEqual(exclusions);
     const writeCount = write.mock.calls.length;
     withTable = false;
+    // A successful NBA refresh during an ESPN outage must not discard
+    // the waiver, or the stale listing can reappear on the next fallback.
+    nbaOnly = true;
+    clock.mockReturnValue(confirmed + 6 * 3600_000);
+    await sync();
+    expect(rosterSnapshot()?.exclusions).toEqual(exclusions);
+    nbaOnly = false;
     extra.pop();
     clock.mockReturnValue(confirmed + 12 * 3600_000);
     await sync();
@@ -206,7 +214,7 @@ test("verified rosters retain zero-minute players, cache searches, update deltas
     clock.mockReturnValue(Date.now() + 37 * 3600_000);
     expect(rosterSnapshot()).toBeUndefined();
     expect((await search("9999")).statusCode).toBe(503);
-    expect(read).toHaveBeenCalledTimes(9);
+    expect(read).toHaveBeenCalledTimes(10);
   } finally {
     await app.close();
     await rm(dir, { recursive: true, force: true });

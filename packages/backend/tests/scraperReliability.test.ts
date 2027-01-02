@@ -37,9 +37,31 @@ it("handles real away labels and never shifts columns across an empty stat", asy
     .toEqual([["points",18.1,34.2],["assists",3,34.2],["threes",2.5,34.2]]);
   expect(global.fetch).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({signal: expect.any(AbortSignal)}));
 });
+it("rejects shifted projections when a whole stat cell is missing or added", async () => {
+  const db = statsDb();
+  const complete = row("at GSW");
+  const missing = complete.replace('<td class="center"></td>', "");
+  const extra = complete.replace("</tr>", '<td class="center">12</td></tr>');
+  global.fetch = jest.fn().mockResolvedValue(new Response(missing + extra));
+  const result = await ingestStatsProjections(db as unknown as PrismaClient);
+  expect(result.errors).toEqual(["Skipped 2 FantasyPros rows with unexpected stat columns"]);
+  expect(db.statsProjection.upsert).not.toHaveBeenCalled();
+});
+it("uses venue to distinguish consecutive meetings and skips ambiguous bare opponents", async () => {
+  const db = statsDb();
+  const first = { ...game, id: "home", homeTeam: game.awayTeam, awayTeam: game.homeTeam };
+  const second = { ...game, id: "away", date: new Date(+game.date + 86400000) };
+  db.game.findMany.mockResolvedValue([first, second]);
+  global.fetch = jest.fn().mockResolvedValue(new Response(
+    row("at GSW") + row("@ GSW") + row("vs. GSW") + row("GSW")));
+  const result = await ingestStatsProjections(db as unknown as PrismaClient);
+  expect(result.rowsResolvedGame).toBe(3);
+  expect(db.statsProjection.upsert.mock.calls.map(([a]) => a.create.gameId))
+    .toEqual(["away", "away", "away", "away", "away", "away", "home", "home", "home"]);
+});
 it("cannot silently substitute a different opponent or write after tip", async () => {
   const db = statsDb();
-  global.fetch = jest.fn().mockResolvedValue(new Response(row("at NYK") + row("vs GSW")));
+  global.fetch = jest.fn().mockResolvedValue(new Response(row("at NYK") + row("vs GSW") + row("at GSW")));
   db.game.findMany.mockResolvedValue([{...game,date:new Date(0)}]);
   const r = await ingestStatsProjections(db as unknown as PrismaClient);
   expect(r.rowsResolvedGame).toBe(1);

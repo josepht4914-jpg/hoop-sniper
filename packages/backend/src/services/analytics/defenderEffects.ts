@@ -396,6 +396,11 @@ export async function recomputeDefenderEffects(
 // Projection-time lookup
 // ----------------------------------------------------------------------------
 
+function expectedCoverage(minutes: number, pace: number) {
+  const volume = (minutes / 48) * pace * 0.9;
+  return Number.isFinite(volume) && volume > 0 ? volume : 0;
+}
+
 export interface DefenderEffectLookup {
   defenderId: string;
   defenderName: string;
@@ -667,7 +672,7 @@ async function deriveSingleDefenderFromCandidates(
   // Personal possessions estimate for converting per-100 to per-game.
   // (mpg / 48) × matchupPace × 0.9 (≈ team usage share). Typical
   // starter: 30/48 × 99 × 0.9 ≈ 56 personal possessions.
-  const expectedPossessions = (shooterMinutesPerGame / 48) * matchupPace * 0.9;
+  const expectedPossessions = expectedCoverage(shooterMinutesPerGame, matchupPace);
 
   if (eligible.length === 0) {
     // No eligible pair — try position-level fallback. Pick the
@@ -734,7 +739,7 @@ async function deriveSingleDefenderFromCandidates(
         samples: second.samples,
       },
       expectedPossessions,
-      avgPossessionsPerGame: volume,
+      avgPossessionsPerGame: Math.min(volume, expectedPossessions),
       preferredDefenderUnavailable,
     };
   }
@@ -750,7 +755,7 @@ async function deriveSingleDefenderFromCandidates(
       astDeltaPer100: top.shrunkAstDelta,
       source: "pair",
       expectedPossessions,
-      avgPossessionsPerGame: topAvgPerGame,
+      avgPossessionsPerGame: Math.min(topAvgPerGame, expectedPossessions),
       preferredDefenderUnavailable,
     };
   }
@@ -766,7 +771,7 @@ async function deriveSingleDefenderFromCandidates(
     astDeltaPer100: top.shrunkAstDelta,
     source: "pair",
     expectedPossessions,
-    avgPossessionsPerGame: topAvgPerGame,
+    avgPossessionsPerGame: Math.min(topAvgPerGame, expectedPossessions),
     preferredDefenderUnavailable,
   };
 }
@@ -825,7 +830,7 @@ function deriveAllDefendersFromCandidates(
   );
   if (eligible.length === 0) return [];
 
-  const expectedPossessions = (shooterMinutesPerGame / 48) * matchupPace * 0.9;
+  const expectedPossessions = expectedCoverage(shooterMinutesPerGame, matchupPace);
 
   const results: DefenderEffectLookup[] = [];
   for (const c of eligible) {
@@ -843,6 +848,13 @@ function deriveAllDefendersFromCandidates(
       expectedPossessions,
       avgPossessionsPerGame: avgPerGame,
     });
+  }
+  // Different defenders' averages can come from different games.
+  // They share one projected game, so preserve the mix without allocating
+  // more possessions than this shooter is expected to play.
+  const total = results.reduce((n, d) => n + d.avgPossessionsPerGame, 0);
+  if (total > expectedPossessions) {
+    for (const d of results) d.avgPossessionsPerGame *= expectedPossessions / total;
   }
   return results;
 }

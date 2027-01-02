@@ -143,3 +143,19 @@ test("crew adjustments ignore newer or equal-time stats on a historical replay",
   }}))}});
   expect(await loadRefereeCrewEffect(db,"g1",asOf)).toMatchObject({refsWithStats:1,teamFtaDelta:1,gameTotalDelta:4});
 });
+
+test("reuses the filtered scoring window without separate player and game lookups", async () => {
+  const findMany = jest.fn().mockResolvedValue([]);
+  const findUnique = jest.fn();
+  const db = asDb({ playerGameLog:{findMany}, player:{findUnique},
+    playerDefenderMatchup:{findMany:async()=>[]}, teamScheduleContext:{findMany:async()=>[]} });
+  const selected = [1,2,0].map(n => ({ gameId: "g"+n, date: sample(n).game.date, shooterTeamId:"H",
+    opponentTeamId:"A", isHome:true }));
+  const ctx = await loadRecentBaselineContext(db, "p", 7, asOf, selected);
+  expect(ctx.games.map(g => g.gameId)).toEqual(["g1","g2"]);
+  expect(findUnique).not.toHaveBeenCalled();
+  expect(findMany).toHaveBeenCalledTimes(1);
+  expect(findMany.mock.calls[0][0].where.gameId.in).toEqual(["g1","g2"]);
+  await loadRecentBaselineContext(db, "p", 7, asOf, []);
+  expect(findMany).toHaveBeenCalledTimes(1);
+});

@@ -591,11 +591,13 @@ export function fetchPlayerRecentGames(
   playerId: string,
   limit = 20,
   offset = 0,
+  before?: string,
 ) {
   const params = new URLSearchParams({
     limit: String(limit),
     offset: String(offset),
   });
+  if (before) params.set("before", before);
   return request<PlayerRecentGamesResponse>(
     `/players/${playerId}/recent-games?${params.toString()}`,
   );
@@ -1029,6 +1031,7 @@ export interface PlayerScoringProjection {
 }
 
 export interface ModelProjectionSummary {
+  issuedTip?: string;
   markets?: { observedAt: string; homeSpread?: number; spreadBook?: string; total?: number; totalBook?: string };
   favoredTeam: "home" | "away";
   favoriteName: string;
@@ -1097,6 +1100,7 @@ export interface BookLine {
 
 export interface GameLines {
   gameId: string;
+  tip?: string;
   homeTeam: string;
   awayTeam: string;
   spread: BookLine[];
@@ -1122,7 +1126,8 @@ export interface CalibrationSummary {
   rollingTotalMae: number;
   rollingMarginMae: number;
   rollingBrier: number;
-  rollingWinPct: number;
+  rollingPickCount?: number;
+  rollingWinPct: number | null;
   totalOffsetActive: number;
   marginScaleActive: number;
   winProbBlendActive: number;
@@ -1164,7 +1169,7 @@ export interface CalibrationSummary {
     actualTotal: number;
     predictedMargin: number;
     actualMargin: number;
-    pickedWinner: boolean;
+    pickedWinner: boolean | null;
   }>;
 }
 export function fetchCalibration() {

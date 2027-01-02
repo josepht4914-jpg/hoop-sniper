@@ -28,6 +28,13 @@ export function isDatabaseQuotaError(error: unknown): boolean {
     error instanceof Prisma.PrismaClientInitializationError) && quotaMessage(error);
 }
 
+// A single denied write must stop the entire ingest batch. Do not
+// multiply connection attempts by the number of players, stats or games.
+export function stopOnDatabaseOutage(error: unknown) {
+  const code = databaseConnectionCode(error);
+  if (code === "P1001" || code === "P1002" || isDatabaseQuotaError(error)) throw error;
+}
+
 // Shared by the API and scheduler within one worker. Healthy production reads
 // incur no extra SQL. After a connection failure, one SELECT reopens traffic.
 export class DatabaseAvailability {

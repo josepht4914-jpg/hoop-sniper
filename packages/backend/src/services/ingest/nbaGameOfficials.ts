@@ -16,6 +16,7 @@
 // have officials tagged until after tipoff — by design, as a brittleness
 // hedge.
 
+import { stopOnDatabaseOutage } from "../observability/databaseAvailability";
 import prisma from "../../db";
 
 const STATS_BASE = "https://stats.nba.com/stats/boxscoresummaryv2";
@@ -148,7 +149,8 @@ async function ingestOneGameOfficials(opts: {
         update: { role: i + 1 },
       });
       rowsWritten++;
-    } catch {
+    } catch (e) {
+      stopOnDatabaseOutage(e);
       // Per-row errors don't sink the batch.
     }
   }
@@ -200,7 +202,7 @@ export async function ingestNbaGameOfficials(opts: {
     select: {
       id: true,
       externalId: true,
-      gameOfficials: { take: 1, select: { officialId: true } },
+      gameOfficials: { take: 3, select: { officialId: true } },
     },
     orderBy: { date: "asc" },
   });
@@ -211,7 +213,7 @@ export async function ingestNbaGameOfficials(opts: {
       result.gamesSkipped++;
       continue;
     }
-    if (g.gameOfficials.length > 0) {
+    if (new Set(g.gameOfficials.map(ref => ref.officialId)).size >= 3) {
       result.gamesSkipped++;
       continue;
     }
@@ -234,6 +236,7 @@ export async function ingestNbaGameOfficials(opts: {
       if (r.rowsWritten === 0) consecutiveFailures++;
       else consecutiveFailures = 0;
     } catch (e) {
+      stopOnDatabaseOutage(e);
       const msg = (e as Error).message;
       result.errors.push(`${g.externalId}: ${msg}`);
       lastErr = msg;

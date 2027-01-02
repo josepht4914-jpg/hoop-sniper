@@ -333,7 +333,10 @@ export class SeasonRatings {
     const worker = async () => {
       for (let k = queue.shift(); k; k = queue.shift()) {
         const prev = this.blocks.get(k);
-        const live = k >= month(day(now) - DAY);
+        // The last block supplies the board's checked timestamp even in
+        // July–September. It cannot use the 72h cache when read() expires
+        // after 48h and marks the board stale after one hour.
+        const live = k === keys[keys.length - 1] || k >= month(day(now) - DAY);
         if (prev && prev.timestamp <= now && now - prev.timestamp < (live ? 20 * 60000 : 72 * hour)) {
           blocks.set(k, prev);
           continue;

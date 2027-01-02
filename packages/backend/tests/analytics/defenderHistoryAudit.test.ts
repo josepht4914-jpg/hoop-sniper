@@ -55,6 +55,40 @@ it("a newly arrived teammate's first five earlier games are not absences", async
   expect(effects.createMany).not.toHaveBeenCalled();
 });
 
+it.each([12, 28])("ignores pre-arrival scoring of %i PPG when evaluating a new teammate", async oldPoints => {
+  // P always scores 20 with the new player on the roster, including five DNPs.
+  const rows = Array.from({length:30}, (_,j) => j+1).flatMap(i => {
+    if (i > 10) return [log(i, "p", "H", oldPoints)];
+    const teammate = log(i, "new", "H");
+    const dnp = { ...teammate, minutes: 0, points: 0, rebounds: 0, assists: 0, threesMade: 0 };
+    return [log(i, "p", "H", 20), i % 2 ? dnp : teammate];
+  });
+  const {prisma, effects} = training(rows);
+  expect((await recomputeTeammateOutEffects(prisma, tip)).errors).toEqual([]);
+  expect(effects.createMany).not.toHaveBeenCalled();
+});
+
+it("requires shared appearances and estimates a supported pair from its own in and out games", async () => {
+  // P sits games 11–15, the only appearances for 'other'. The following
+  // ten games alternate between playing with 'new' and missing 'new'.
+  const rows = Array.from({length:35}, (_,j) => j+1).flatMap(i => {
+    if (i > 15) return [log(i, "p", "H", 8)];
+    if (i > 10) return [log(i, "other", "H")];
+    return i % 2 ? [log(i, "p", "H", 30)] : [log(i, "p", "H", 20), log(i, "new", "H")];
+  });
+  // This player's entire roster window predates P. Its all-unknown
+  // column must leave the supported pair's fit finite.
+  rows.push(...Array.from({length:5}, (_, i) => log(100 + i, "earlier", "H")));
+  const {prisma, effects} = training(rows);
+  expect((await recomputeTeammateOutEffects(prisma, tip)).errors).toEqual([]);
+  const data = effects.createMany.mock.calls[0][0].data;
+  expect(data).toHaveLength(1);
+  expect(data[0]).toMatchObject({beneficiaryId:"p", outTeammateId:"new", stat:"points", samples:5});
+  const weight = (days: number[]) => days.reduce((s, i) => s + 2 ** (-i/120), 0);
+  const coef = 10 / (1 + 2 / weight([1,3,5,7,9]) + 2 / weight([2,4,6,8,10]));
+  expect(data[0].shrunkDelta).toBeCloseTo(coef * 5 / 20, 8);
+});
+
 it.each([5,6])("opponent ridge honors the six-game floor for %i real appearances and drops unrelated team rows", async count => {
   const rows = Array.from({length:25}, (_,j) => j+1).flatMap(i =>
     [log(i,"p","H",i<=count ? 12 : 22), log(i,i<=count ? "opponent" : "other"+i,"A"),

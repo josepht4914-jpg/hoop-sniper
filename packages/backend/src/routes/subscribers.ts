@@ -1,3 +1,4 @@
+import { stopOnDatabaseOutage } from "../services/observability/databaseAvailability";
 // Email-gate signup endpoint. Public, unauthenticated — anyone reaching the
 // site posts an email here before they can browse. Idempotent: a returning
 // visitor's identify ping bumps `lastSeenAt` and `visits` rather than
@@ -89,6 +90,7 @@ export async function subscriberRoutes(app: FastifyInstance): Promise<void> {
         select: { id: true },
       });
     } catch (err) {
+      stopOnDatabaseOutage(err);
       // Prisma P2025 = "record to update not found" — that's the legit
       // "not a subscriber yet" case. Anything else (P1001 DB unreachable,
       // P1008 timeout, P2024 pool exhausted) is a real outage we want

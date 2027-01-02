@@ -186,8 +186,13 @@ export function ProjectionPreview({ fallback }: { fallback: ReactNode }) {
   </>;
 }
 
-export function GameProjections({ id }: { id: string }) {
+export function GameProjections({ id, fixture }: {
+  id: string;
+  fixture?: { date: string; home: { code: string }; away: { code: string } };
+}) {
   const { games, failed } = useSlate();
-  const game = games.find(g => g.id === id);
+  const game = games.find(g => g.id === id && (!fixture || (
+    g.home === fixture.home.code && g.away === fixture.away.code && Date.parse(g.tip) === Date.parse(fixture.date)
+  )));
   return game ? <Projections game={game} failed={failed} view="game" /> : null;
 }

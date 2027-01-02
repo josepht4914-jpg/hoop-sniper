@@ -101,6 +101,7 @@ const rawLog = {
   seasonTypes: [
     { displayName: "2024-25 Regular Season", categories: [{ events: [row("1"), row("2"), row("1")] }] },
     { displayName: "2024-25 Play In Regular Season", categories: [{ events: [row("4")] }] },
+    { displayName: "2023-24 Regular Season", categories: [{ events: [row("3")] }] },
     { displayName: "2024-25 Preseason", categories: [{ events: [row("3")] }] },
   ],
 };

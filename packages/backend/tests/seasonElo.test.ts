@@ -143,6 +143,27 @@ test("a live game affects tomorrow's rest without leaking the score or counting 
     );
   }
 });
+test("the final month stays fresh through the offseason without reloading the entire season", async () => {
+  let clock = Date.parse("2027-07-05T17:00:00Z");
+  const requested: string[] = [];
+  const load = async (input: Parameters<typeof fetch>[0]) => {
+    const key = new URL(String(input)).searchParams.get("dates")!;
+    requested.push(key);
+    const events = Array.from({ length: 15 }, (_, j) => ({
+      ...game(j * 2 + 1, `${key.slice(0, 4)}-${key.slice(4)}-15T19:00:00Z`),
+      id: key + j,
+    }));
+    return Response.json({ events });
+  };
+  const ratings = new SeasonRatings({ load, now: () => clock });
+  await ratings.tick();
+  expect(ratings.read()?.stale).toBe(false);
+  requested.length = 0;
+  clock += 49 * 3_600_000;
+  await ratings.tick();
+  expect(requested).toEqual(["202706"]);
+  expect(ratings.read()).toMatchObject({ stale: false, checked: new Date(clock).toISOString() });
+});
 test("completed results remain available through an outage, no Prisma or HTTP per reader, partial replay is never published", async () => {
   const dir = await mkdtemp(join(tmpdir(), "ratings-"));
   const file = join(dir, "elo.json");

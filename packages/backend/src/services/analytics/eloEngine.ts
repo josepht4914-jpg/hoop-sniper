@@ -125,12 +125,26 @@ export async function runEloBackfill(
       select: { id: true, season: true },
     });
     const seasons = new Map(lastGames.map((g) => [g.id, g.season]));
-    for (const r of existing) {
+    await Promise.all(existing.map(async (r) => {
       ratings.set(r.teamId, r.rating);
       if (r.lastGameDate) lastGameDate.set(r.teamId, r.lastGameDate);
-      const season = r.lastGameId && seasons.get(r.lastGameId);
+      let season = r.lastGameId && seasons.get(r.lastGameId);
+      // A full replay leaves the last known season unchanged when a
+      // game's season is missing. Recover that same value for this seed,
+      // even if the game predates the requested incremental window.
+      if (regressSeasons && !season && r.lastGameDate) {
+        const prior = await prisma.eloHistory.findFirst({
+          where: {
+            teamId: r.teamId, gameDate: { lt: r.lastGameDate },
+            game: { season: { not: null, notIn: [""] } },
+          },
+          orderBy: [{ gameDate: "desc" }, { gameId: "desc" }],
+          select: { game: { select: { season: true } } },
+        });
+        season = prior?.game.season;
+      }
       if (season) lastSeason.set(r.teamId, season);
-    }
+    }));
   } else if (opts.sinceDate) {
     const retained = await prisma.eloHistory.findMany({
       where: { gameDate: { lt: opts.sinceDate } },

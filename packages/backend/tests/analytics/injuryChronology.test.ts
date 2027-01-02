@@ -20,7 +20,7 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
-it("orders a change after a touched status even when ESPN retains the original injury date", async () => {
+it("preserves the pre-tip status across tip and renews unchanged injuries at most daily", async () => {
   const rows = [{ id: "old", playerId: "p", status: "questionable", note: null as string | null,
     reportedAt: new Date(now - 3600_000) }];
   const latest = () => [...rows].sort((a, b) => +b.reportedAt - +a.reportedAt)[0];
@@ -37,9 +37,18 @@ it("orders a change after a touched status even when ESPN retains the original i
   jest.advanceTimersByTime(60_000);
   await ingestNbaInjuries({ fetchImpl });
   expect(create).toHaveBeenCalledTimes(1);
-  expect(touch).toHaveBeenCalledWith(expect.objectContaining({
-    where: { id: { in: ["new"] } }, data: { reportedAt: new Date(now + 60_000) },
-  }));
+  const renew = jest.spyOn(prisma.injuryReport, "createMany").mockResolvedValue({ count: 1 });
+  jest.setSystemTime(+tip + 1000);
+  await ingestNbaInjuries({ fetchImpl });
+  expect(touch).not.toHaveBeenCalled();
+  expect(renew).not.toHaveBeenCalled();
+  jest.setSystemTime(now + 86_400_000);
+  await ingestNbaInjuries({ fetchImpl });
+  expect(renew).toHaveBeenCalledWith({ data: [expect.objectContaining({
+    playerId: "p", status: "out", reportedAt: new Date(now + 86_400_000),
+  })] });
+  expect(touch).not.toHaveBeenCalled();
+
 });
 
 it("keeps a listed OUT player off the court until a newer status clears them", () => {

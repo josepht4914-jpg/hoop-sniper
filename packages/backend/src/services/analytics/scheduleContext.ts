@@ -255,15 +255,16 @@ export interface RecomputeScheduleContextResult {
 // Batch the writes without returning every row to the worker.
 export async function recomputeTeamScheduleContext(
   prisma: PrismaClient,
-  options: { sinceDate?: Date } = {},
+  options: { sinceDate?: Date; through?: Date } = {},
 ): Promise<RecomputeScheduleContextResult> {
   const sinceDate = options.sinceDate ?? new Date(Date.now() - 365 * 86_400_000);
   const [teams, games] = await Promise.all([
     prisma.team.findMany({ select: { id: true, abbreviation: true } }),
     prisma.game.findMany({
-      where: { date: { gte: sinceDate } },
+      // Include context before the write boundary, or game one always has unknown rest.
+      where: { date: { gte: new Date(+sinceDate - 45 * 86_400_000), lte: options.through } },
       select: { id: true, date: true, homeTeamId: true, awayTeamId: true },
-      orderBy: { date: "asc" },
+      orderBy: [{ date: "asc" }, { id: "asc" }],
     }),
   ]);
   const abbreviations = new Map(teams.map(t => [t.id, t.abbreviation]));
@@ -279,8 +280,9 @@ export async function recomputeTeamScheduleContext(
       byTeam.set(teamId, sequence);
     }
   }
+  const target = new Set(games.filter(g => g.date >= sinceDate).map(g => g.id));
   const rows = teams.flatMap(t =>
-    computeTeamScheduleSequence(t.id, t.abbreviation, byTeam.get(t.id) ?? []),
+    computeTeamScheduleSequence(t.id, t.abbreviation, byTeam.get(t.id) ?? []).filter(row => target.has(row.gameId)),
   );
   let rowsWritten = 0;
   const chunkSize = 250;
@@ -302,6 +304,12 @@ export async function recomputeTeamScheduleContext(
         altitude_flag = EXCLUDED.altitude_flag,
         is_day_game = EXCLUDED.is_day_game,
         computed_at = CURRENT_TIMESTAMP
+      WHERE (team_schedule_context.days_of_rest, team_schedule_context.road_trip_leg,
+             team_schedule_context.home_streak_length, team_schedule_context.tz_shift_from_prev,
+             team_schedule_context.altitude_flag, team_schedule_context.is_day_game)
+        IS DISTINCT FROM
+            (EXCLUDED.days_of_rest, EXCLUDED.road_trip_leg, EXCLUDED.home_streak_length,
+             EXCLUDED.tz_shift_from_prev, EXCLUDED.altitude_flag, EXCLUDED.is_day_game)
     `;
   }
   return { teamsProcessed: teams.length, rowsWritten };

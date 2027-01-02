@@ -37,7 +37,8 @@ function parseSeason(data: Row, player: string, year: string): GameLog {
   for (const group of rows(data.seasonTypes)) {
     // Match the regular-season label exactly. ESPN also calls one section
     // "Play In Regular Season". It must not change regular-season averages.
-    if (!/^(?:\d{4}-\d{2} )?Regular Season$/i.test(text(group.displayName))) continue;
+    const season = /^(?:(\d{4})-(\d{2}) )?Regular Season$/i.exec(text(group.displayName));
+    if (!season || (season[1] && (+season[1] + 1 !== +value || season[2] !== value.slice(-2)))) continue;
     for (const category of rows(group.categories)) for (const item of rows(category.events)) {
       const id = text(item.eventId);
       const event = row(events[id]);

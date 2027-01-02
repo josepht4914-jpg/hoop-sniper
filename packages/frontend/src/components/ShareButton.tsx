@@ -33,6 +33,7 @@ interface ShareButtonProps {
 export function ShareButton({ text, url, title, label, tColor }: ShareButtonProps) {
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [manualCopy, setManualCopy] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
   // Close the fallback dropdown on outside click / Escape so it
@@ -76,11 +77,11 @@ export function ShareButton({ text, url, title, label, tColor }: ShareButtonProp
   const copyLink = async () => {
     try {
       await navigator.clipboard.writeText(url);
+      setManualCopy(false);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1500);
     } catch {
-      // Clipboard API requires HTTPS or localhost; on http we
-      // silently fail. Not worth a banner.
+      setManualCopy(true);
     }
   };
 
@@ -197,6 +198,11 @@ export function ShareButton({ text, url, title, label, tColor }: ShareButtonProp
             </span>
             <span>{copied ? "Copied!" : "Copy link"}</span>
           </button>
+          {manualCopy && <label style={{ padding: 8, fontSize: "0.8rem" }}>
+            Select and copy this link
+            <input readOnly autoFocus value={url} onFocus={e => e.currentTarget.select()}
+              style={{ width: "100%", boxSizing: "border-box" }} />
+          </label>}
         </div>
       )}
     </div>

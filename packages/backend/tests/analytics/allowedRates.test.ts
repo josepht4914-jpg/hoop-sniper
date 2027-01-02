@@ -1,5 +1,7 @@
 import { PrismaClient, type Prisma } from "@prisma/client";
+import { recomputeTeamScheduleContext } from "../../src/services/analytics/scheduleContext";
 import { reconcileExpertPicks } from "../../src/services/consensus/expertSourceAccuracy";
+import { reconcilePlayerPropPredictions } from "../../src/services/analytics/playerPropCalibration";
 import { reconcilePredictions } from "../../src/services/analytics/calibration";
 import { computeAllowedRatesAgainst, projectAllStats } from "../../src/services/analytics/matchupAnalyzer";
 
@@ -189,4 +191,40 @@ integration("expert grading honors a price edit between the box-score read and t
   } finally {
     await db.$disconnect();
   }
+});
+
+integration("a day-20 box correction updates only the wrong grade and leaves a repeat read idle", async () => {
+  const db = new PrismaClient({ datasourceUrl: url!, log: [{ level: "query", emit: "event" }] });
+  const statements: string[] = [];
+  db.$on("query", e => statements.push(e.query));
+  const rollback = new Error("Isolated grade correction fixture");
+  const played = new Date(Date.now() - 20 * 86400000);
+  try {
+    await expect(db.$transaction(async tx => {
+      await tx.team.createMany({ data: ["TH", "TA"].map(id => ({ id, name: id, externalId: id, abbreviation: id })) });
+      await tx.game.create({ data: { id: "late", externalId: "late", homeTeamId: "TH", awayTeamId: "TA",
+        date: played, homeScore: 100, awayScore: 99 } });
+      await tx.player.create({ data: { id: "late-p", externalId: "late-p", firstName: "Test", lastName: "Player" } });
+      const keys = { gameId: "late", playerId: "late-p" };
+      await tx.playerGameLog.create({ data: { ...keys, points: 21, rebounds: 3, assists: 5, threesMade: 4,
+        minutes: 32, fgMade: 8, fgAttempted: 15, ftMade: 1, ftAttempted: 1 } });
+      await tx.playerPropPrediction.createMany({ data: ["points", "pra"].map(stat => ({
+        ...keys, stat, predictedLow: 18, predictedMid: 22, predictedHigh: 26, baseline: 20, minutesPerGame: 30,
+        predictedAt: new Date(+played - 3600000), bookLine: 20.5, leaning: "over", dnp: false,
+        actualValue: stat === "points" ? 19 : 29, hitOver: stat === "pra",
+        reconciledAt: new Date(+played + 5 * 3600000),
+      })) });
+      const client = tx as unknown as PrismaClient;
+      const window = { sinceDate: played, through: played };
+      expect((await recomputeTeamScheduleContext(client, window)).rowsWritten).toBe(2);
+      expect((await recomputeTeamScheduleContext(client, window)).rowsWritten).toBe(0);
+      expect((await reconcilePlayerPropPredictions(client)).reconciled).toBe(1);
+      expect(await tx.playerPropPrediction.findFirst({ where: { ...keys, stat: "points" } }))
+        .toMatchObject({ actualValue: 21, hitOver: true, predictedMid: 22 });
+      statements.length = 0;
+      expect((await reconcilePlayerPropPredictions(client)).reconciled).toBe(0);
+      expect(statements.some(q => /^UPDATE|FROM "public"\."player_game_logs"/.test(q))).toBe(false);
+      throw rollback;
+    })).rejects.toBe(rollback);
+  } finally { await db.$disconnect(); }
 });

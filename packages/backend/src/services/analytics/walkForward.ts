@@ -82,6 +82,11 @@ function score(g: Game, correction: number): Score {
   return result;
 }
 
+function validValue(market: string, x: number) {
+  return Number.isFinite(x) &&
+    (market === "winner" ? x >= 0 && x <= 1 : Math.abs(x) <= 600 && (market === "margin" || x >= 0));
+}
+
 function evaluate(model: string, market: string, games: Game[]): CalibrationResult {
   const rows = games.flatMap(g => [...g.targets.values()]);
   const paired = rows.some(r => r.challenger !== undefined);
@@ -93,7 +98,9 @@ function evaluate(model: string, market: string, games: Game[]): CalibrationResu
     candidate: 0, adjustment: 0, status: "collecting",
   };
   // Never fill holes in a stored challenger with a fitted correction.
-  if (paired && rows.some(r => r.challenger === undefined)) return { ...result, status: "rejected" };
+  if (paired && rows.some(r => r.challenger === undefined || !validValue(market, r.challenger))) {
+    return { ...result, status: "rejected" };
+  }
 
   // Freeze one candidate when enough independent fixtures are settled.
   // Sort by result availability, including simultaneous updates as a batch.
@@ -181,9 +188,9 @@ export function assessCalibration(rows: readonly CalibrationRow[], asOf = Date.n
     const issued = row.generated == null ? captured : Date.parse(row.generated);
     if (!model || !gameId || !targetId || !Object.hasOwn(cap, market) ||
         !(issued <= captured && captured < tip && tip < settled && settled <= asOf)) continue;
-    const valid = (x: number) => Number.isFinite(x) &&
-      (market === "winner" ? x >= 0 && x <= 1 : Math.abs(x) <= 600 && (market === "margin" || x >= 0));
-    if (!valid(actual) || !valid(predicted) || (challenger !== undefined && !valid(challenger)) ||
+    // Keep an otherwise eligible outcome even if the candidate is corrupt.
+    // Dropping that game would allow a challenger to select its holdout.
+    if (!validValue(market, actual) || !validValue(market, predicted) ||
         (market === "winner" && actual !== 0 && actual !== 1)) continue;
 
     const key = JSON.stringify([model, market]);

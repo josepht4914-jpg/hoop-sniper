@@ -3,6 +3,13 @@ import { z } from "zod";
 import { PLAYER_PROJECTION_VERSION } from "../analytics/projectionVersion";
 import { forecastMatchesTip } from "../analytics/marketPair";
 
+export function checkpoint(remaining: number) {
+  const minute = 60_000, hour = 60 * minute;
+  if (remaining <= 0) return "locked";
+  if (remaining <= 30 * minute) return "lineup";
+  if (remaining <= 3 * hour) return "pregame";
+  return remaining <= 24 * hour ? "preview" : "early";
+}
 const code = z.string().regex(/^[A-Z]{2,4}$/);
 const id = z.string().regex(/^[1-9]\d{0,11}$/);
 const stat = z.number().finite().nonnegative();
